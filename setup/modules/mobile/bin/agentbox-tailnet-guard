@@ -22,15 +22,15 @@
 # Exceptions: /etc/agentbox/tailnet-allow (root-owned), one tailnet device the agents may reach per
 # line, as `<tailnet IPv4>:<tcp port>` (e.g. `100.108.255.122:8888` for a forward proxy on a Pi), with
 # `#` comments. Each line opens exactly that address and port, outbound only; nothing else on the
-# tailnet becomes reachable and nothing inbound changes. A bad line means no exceptions at all (reported;
+# tailnet becomes reachable, and only replies come back in. A bad line means no exceptions at all (reported;
 # the guard itself still loads). After editing it: `sudo agentbox-tailnet-guard`. The device should still refuse everything
 # else from this machine itself, and the tailnet ACL should allow only that port.
 set -euo pipefail
 
 ALLOW_FILE="${AGENTBOX_TAILNET_ALLOW:-/etc/agentbox/tailnet-allow}"
 
-# The nft accept rules for the allow file, one per line, or nothing. Exits non-zero on a bad line.
-allow_rules() {
+# The allow file's entries as "<ip> <port>" lines, or nothing. Exits non-zero on a bad line.
+allow_entries() {
   [ -f "$ALLOW_FILE" ] || return 0
   local line ip port n=0 a b c d
   while IFS= read -r line || [ -n "$line" ]; do
@@ -48,7 +48,7 @@ allow_rules() {
     if (( port < 1 || port > 65535 )); then echo "tailnet-allow: bad port $port" >&2; return 1; fi
     ip="$a.$b.$c.$d"
     (( ++n <= 32 )) || { echo "tailnet-allow: more than 32 entries" >&2; return 1; }
-    printf '    oifname "tailscale0" ip daddr %s tcp dport %s accept\n' "$ip" "$port"
+    printf '%s %s\n' "$ip" "$port"
   done <"$ALLOW_FILE"
 }
 
@@ -59,10 +59,17 @@ present() {
 }
 
 apply() {
-  local allow
+  local entries ip port out="" in=""
   # A bad allow file opens nothing (and is reported) but never stops the guard loading: tailscaled
   # needs the guard, and the owner's way in is over the tailnet.
-  allow="$(allow_rules)" || { echo "agentbox tailnet guard: ignoring $ALLOW_FILE (no exceptions loaded)" >&2; allow=""; }
+  entries="$(allow_entries)" || { echo "agentbox tailnet guard: ignoring $ALLOW_FILE (no exceptions loaded)" >&2; entries=""; }
+  # Per entry: new connections out to that address and port, and only their replies back in (the
+  # input chain drops everything else, so the device still can't open anything to this machine).
+  while read -r ip port; do
+    [ -n "$ip" ] || continue
+    out+="    oifname \"tailscale0\" ip daddr $ip tcp dport $port accept"$'\n'
+    in+="    iifname \"tailscale0\" ip saddr $ip tcp sport $port ct state established,related accept"$'\n'
+  done <<<"$entries"
   # One transaction: create-if-missing, delete, recreate. Never a moment without the rules.
   nft -f - <<NFT
 table inet agentbox_tailnet
@@ -70,19 +77,18 @@ delete table inet agentbox_tailnet
 table inet agentbox_tailnet {
   chain input {
     type filter hook input priority -10; policy accept;
-    iifname "tailscale0" counter drop
+${in}    iifname "tailscale0" counter drop
   }
   chain output {
     type filter hook output priority -10; policy accept;
     oifname "tailscale0" ct state established,related accept
-${allow}
-    oifname "tailscale0" counter drop
+${out}    oifname "tailscale0" counter drop
   }
 }
 NFT
 }
 
-if [ "${1:-}" = "--print-allow" ]; then allow_rules; exit; fi
+if [ "${1:-}" = "--print-allow" ]; then allow_entries; exit; fi
 
 if [ "${1:-}" = "--ensure" ]; then
   if present; then exit 0; fi

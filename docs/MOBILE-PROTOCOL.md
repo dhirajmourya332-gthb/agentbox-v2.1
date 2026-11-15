@@ -296,11 +296,12 @@ the raw text and `cleaned: false`. Tests: `server/test/voice-clean.test.ts`.
   (`Requires=`/`After=agentbox-tailnet-guard.service`) means Tailscale doesn't run without it.
 - **Letting agents reach one tailnet device** (e.g. a forward proxy on a Raspberry Pi): put
   `<tailnet IPv4>:<tcp port>` lines in `/etc/agentbox/tailnet-allow` (root-owned, `#` comments,
-  at most 32) and run `sudo agentbox-tailnet-guard`. Each line is one outbound accept rule before
-  the drop; nothing else on the tailnet opens and inbound is unchanged. Only `100.64.0.0/10`
+  at most 32) and run `sudo agentbox-tailnet-guard`. Each line opens new connections out to that
+  address and port, and lets in only their replies (from that address and port, on connections
+  this machine opened); nothing else on the tailnet opens, and the device still can't connect in. Only `100.64.0.0/10`
   addresses are accepted; a bad line means no exceptions at all (reported), never a guard that
   fails to load (tailscaled needs it, and the owner's way in is the tailnet).
-  `agentbox-tailnet-guard --print-allow` shows the rules it would add. The device itself should
+  `agentbox-tailnet-guard --print-allow` lists the entries it would open. The device itself should
   accept only that port over the tailnet, and the tailnet ACL should allow `tag:agentbox` only
   that port on it.
 - **No `tcp dport 443 accept` rule.** `tailscale serve` terminates inside tailscaled. In kernel-TUN
