@@ -294,6 +294,15 @@ the raw text and `cleaned: false`. Tests: `server/test/voice-clean.test.ts`.
   can't dial other tailnet devices. A 60 s timer (`agentbox-tailnet-guard-watch.timer`) reloads the
   table if it or its drop rules go missing, and a tailscaled drop-in
   (`Requires=`/`After=agentbox-tailnet-guard.service`) means Tailscale doesn't run without it.
+- **Letting agents reach one tailnet device** (e.g. a forward proxy on a Raspberry Pi): put
+  `<tailnet IPv4>:<tcp port>` lines in `/etc/agentbox/tailnet-allow` (root-owned, `#` comments,
+  at most 32) and run `sudo agentbox-tailnet-guard`. Each line is one outbound accept rule before
+  the drop; nothing else on the tailnet opens and inbound is unchanged. Only `100.64.0.0/10`
+  addresses are accepted; a bad line means no exceptions at all (reported), never a guard that
+  fails to load (tailscaled needs it, and the owner's way in is the tailnet).
+  `agentbox-tailnet-guard --print-allow` shows the rules it would add. The device itself should
+  accept only that port over the tailnet, and the tailnet ACL should allow `tag:agentbox` only
+  that port on it.
 - **No `tcp dport 443 accept` rule.** `tailscale serve` terminates inside tailscaled. In kernel-TUN
   mode, tailscaled's netstack intercepts TCP to the node's own Tailscale IPs on serve ports
   (`wgengine/netstack`: `shouldProcessInbound` → `ShouldInterceptTCPPort`) before the packet is

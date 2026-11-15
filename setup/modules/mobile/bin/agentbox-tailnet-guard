@@ -18,8 +18,39 @@
 # would fail to connect (fail closed) and nothing else would be exposed.
 #
 # Agents have sudo, so the tailnet ACL is the real control; this is defence in depth.
+#
+# Exceptions: /etc/agentbox/tailnet-allow (root-owned), one tailnet device the agents may reach per
+# line, as `<tailnet IPv4>:<tcp port>` (e.g. `100.108.255.122:8888` for a forward proxy on a Pi), with
+# `#` comments. Each line opens exactly that address and port, outbound only; nothing else on the
+# tailnet becomes reachable and nothing inbound changes. A bad line means no exceptions at all (reported;
+# the guard itself still loads). After editing it: `sudo agentbox-tailnet-guard`. The device should still refuse everything
+# else from this machine itself, and the tailnet ACL should allow only that port.
 set -euo pipefail
 
+ALLOW_FILE="${AGENTBOX_TAILNET_ALLOW:-/etc/agentbox/tailnet-allow}"
+
+# The nft accept rules for the allow file, one per line, or nothing. Exits non-zero on a bad line.
+allow_rules() {
+  [ -f "$ALLOW_FILE" ] || return 0
+  local line ip port n=0 a b c d
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"; line="${line//[[:space:]]/}"
+    [ -n "$line" ] || continue
+    if [[ "$line" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([0-9]{1,5})$ ]]; then
+      a=$((10#${BASH_REMATCH[1]})); b=$((10#${BASH_REMATCH[2]})); c=$((10#${BASH_REMATCH[3]})); d=$((10#${BASH_REMATCH[4]})); port=$((10#${BASH_REMATCH[5]}))
+    else
+      echo "tailnet-allow: \"$line\" isn't <tailnet IPv4>:<port>" >&2; return 1
+    fi
+    # Tailscale's addresses are 100.64.0.0/10 (CGNAT); anything else isn't a tailnet device.
+    if (( a != 100 || b < 64 || b > 127 || c > 255 || d > 255 )); then
+      echo "tailnet-allow: $a.$b.$c.$d isn't a tailnet address (100.64.0.0/10)" >&2; return 1
+    fi
+    if (( port < 1 || port > 65535 )); then echo "tailnet-allow: bad port $port" >&2; return 1; fi
+    ip="$a.$b.$c.$d"
+    (( ++n <= 32 )) || { echo "tailnet-allow: more than 32 entries" >&2; return 1; }
+    printf '    oifname "tailscale0" ip daddr %s tcp dport %s accept\n' "$ip" "$port"
+  done <"$ALLOW_FILE"
+}
 
 present() {
   local out
@@ -28,8 +59,12 @@ present() {
 }
 
 apply() {
+  local allow
+  # A bad allow file opens nothing (and is reported) but never stops the guard loading: tailscaled
+  # needs the guard, and the owner's way in is over the tailnet.
+  allow="$(allow_rules)" || { echo "agentbox tailnet guard: ignoring $ALLOW_FILE (no exceptions loaded)" >&2; allow=""; }
   # One transaction: create-if-missing, delete, recreate. Never a moment without the rules.
-  nft -f - <<'NFT'
+  nft -f - <<NFT
 table inet agentbox_tailnet
 delete table inet agentbox_tailnet
 table inet agentbox_tailnet {
@@ -40,11 +75,14 @@ table inet agentbox_tailnet {
   chain output {
     type filter hook output priority -10; policy accept;
     oifname "tailscale0" ct state established,related accept
+${allow}
     oifname "tailscale0" counter drop
   }
 }
 NFT
 }
+
+if [ "${1:-}" = "--print-allow" ]; then allow_rules; exit; fi
 
 if [ "${1:-}" = "--ensure" ]; then
   if present; then exit 0; fi
