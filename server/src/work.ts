@@ -1,4 +1,5 @@
 import { all, now, run } from "./db.ts";
+import { publish } from "./bus.ts";
 import { KEEP_DONE_MS, dmThreadOf, getAgent, instanceTree, listAgents, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { agentStatus, openTasksOf, sendMessage } from "./runner.ts";
 import { bindRepo, deleteRoomWorktrees, getRepo, roleAllowed } from "./repos.ts";
@@ -124,7 +125,10 @@ export function finishTree(rootId: string) {
 export async function closeTree(rootId: string) {
   const out = finishTree(rootId);
   run(`UPDATE agents SET closed_at = COALESCE(closed_at, ?), kept = 0 WHERE id = ?`, now(), rootId);
+  // Tell the portal now (retire events fire before closed_at is set, and a done room has none), and again once the worktrees are gone.
+  publish({ type: "agent.updated", agent: getAgent(rootId)! });
   const worktrees = await deleteRoomWorktrees(rootId);
+  publish({ type: "agent.updated", agent: getAgent(rootId)! });
   return { ...out, closed: true, worktrees };
 }
 

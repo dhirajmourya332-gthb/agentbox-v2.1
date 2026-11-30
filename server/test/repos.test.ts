@@ -330,7 +330,14 @@ test("close: 'Mark done and close' deletes the whole tree's worktrees now and hi
   assert.equal(W.roomView(closed.t.id).root.id, closed.t.id);
   // "Close now" on the already-done, kept room, even if the owner pinned it.
   A.setInstanceMeta(plain.t.id, { kept: true });
+  assert.ok(inRoom(plain.t.id, "done"));
+  const seen: any[] = [];
+  const off = subscribe((e: any) => { if (e.type === "agent.updated" && e.agent?.id === plain.t.id) seen.push(e.agent); });
   await W.closeTree(plain.t.id);
+  off();
+  assert.ok(seen.length >= 1 && seen.every((a) => a.closed_at), "agent.updated is published with closed_at set");
+  assert.equal(W.workList().done.some((r) => r.root.id === plain.t.id), false);
+  assert.ok(W.roomView(plain.t.id).root.closed_at);
   assert.ok(!fs.existsSync(plain.w.path!));
   assert.equal(R.getWorktree(plain.w.id)!.status, "removed");
   assert.ok(!inRoom(plain.t.id, "done"));
