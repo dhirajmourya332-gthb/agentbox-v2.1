@@ -123,14 +123,29 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
     ]);
   }, [running]);
 
+  const finish = useCallback((close: boolean) => {
+    if (!root) return;
+    api.finishTask(root.id, close ? { close: true } : undefined).then(load, (e: unknown) => showDialog(close ? "Couldn't close" : "Couldn't finish", e instanceof Error ? e.message : ""));
+  }, [root, load]);
+
   const markDone = useCallback(() => {
     if (!root) return;
-    showDialog("Mark the whole room done?", `Finishes ${root.label ?? root.name} and every task in it. History stays. "Mark done and close" also removes it from Work and deletes its worktrees now, including unpushed work.`, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Mark done and close", style: "destructive", onPress: () => { api.finishTask(root.id, { close: true }).then(load, (e: unknown) => showDialog("Couldn't close", e instanceof Error ? e.message : "")); } },
-      { text: "Mark done", onPress: () => { api.finishTask(root.id).then(load, (e: unknown) => showDialog("Couldn't finish", e instanceof Error ? e.message : "")); } },
-    ]);
-  }, [root, load]);
+    showDialog("Mark the whole room done?",
+      `Finishes ${root.label ?? root.name} and every task in it. History stays.\n\n` +
+      "Mark done: leaves Work after 24 hours.\n" +
+      "Mark done and close: leaves Work and deletes its worktrees now. Uncommitted or unpushed work is lost.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Mark done", onPress: () => finish(false) },
+        { text: "Mark done and close", style: "destructive", onPress: () => finish(true) },
+      ]);
+  }, [root, finish]);
+
+  const closeNow = useCallback(() => {
+    showDialog("Close this room now?",
+      "Removes it from Work and deletes its worktrees now. Uncommitted or unpushed work is lost. History stays.",
+      [{ text: "Cancel", style: "cancel" }, { text: "Close now", style: "destructive", onPress: () => finish(true) }]);
+  }, [finish]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -140,10 +155,11 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
           {memberRows.length > 0 && <MemberStack members={memberRows} onPress={() => setSheet(true)} />}
           {running.length > 0 && <Button small variant="danger" label="Stop" onPress={stopAll} />}
           {root && !done && <Button small label="Done" onPress={markDone} />}
+          {root && done && !root.closed_at && <Button small variant="danger" label="Close" onPress={closeNow} />}
         </View>
       ),
     });
-  }, [navigation, root, done, running.length, stopAll, markDone, route.params.title, memberRows]);
+  }, [navigation, root, done, running.length, stopAll, markDone, closeNow, route.params.title, memberRows]);
 
   if (error && !view) return <Screen style={{ padding: 16 }}><ErrorBox text={error} /></Screen>;
   if (!view || !root) return <Screen style={{ justifyContent: "center" }}><ActivityIndicator color={p.muted} /></Screen>;

@@ -21,7 +21,7 @@ export function instanceSummary(a: Agent) {
   const running = open.find((t) => t.status === "running");
   return {
     id: a.id, name: a.name, label: a.label, role_id: a.base_agent_id, color: a.color, parent_instance_id: a.parent_instance_id,
-    created_by: a.created_by, created_at: a.created_at, retired_at: a.retired_at, kept: !!a.kept, tags: tagsOf(a),
+    created_by: a.created_by, created_at: a.created_at, retired_at: a.retired_at, closed_at: a.closed_at ?? null, kept: !!a.kept, tags: tagsOf(a),
     status: a.retired_at ? "done" : agentStatus(a.id).status, current: running?.title ?? null, queued: open.length - (running ? 1 : 0),
   };
 }
