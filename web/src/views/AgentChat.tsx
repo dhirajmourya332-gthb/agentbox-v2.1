@@ -424,6 +424,26 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
   );
 }
 
+/** Why a queued turn hasn't started: the agent is busy, everything is paused, or every run slot is taken. */
+function QueuedReason({ agent }: { agent: Agent }) {
+  const { paused } = useStore();
+  const [slots, setSlots] = useState<{ running: number; max?: number } | null>(null);
+  const busy = agent.status === "working";
+  useEffect(() => {
+    if (paused || busy) return;
+    let gone = false;
+    const load = () => api.control().then((c) => { if (!gone) setSlots({ running: c.running, max: c.max_running }); }).catch(() => {});
+    load();
+    const t = setInterval(load, 10_000);
+    return () => { gone = true; clearInterval(t); };
+  }, [paused, busy]);
+  if (paused) return <>Queued — all work is paused; starts when you resume.</>;
+  if (busy) return <>Queued — starts when {agent.name} finishes the current task.</>;
+  if (slots?.max && slots.running >= slots.max)
+    return <>Queued — all {slots.max} run slots are busy with other agents; starts when one frees up.</>;
+  return <>Queued — starting shortly.</>;
+}
+
 function Turn({ agent, task, steps, reply, live }: { agent: Agent; task: Task; steps: Step[]; reply?: Message; live?: string }) {
   const running = task.status === "running";
   const content = reply?.content ?? live ?? "";
@@ -438,7 +458,7 @@ function Turn({ agent, task, steps, reply, live }: { agent: Agent; task: Task; s
 
         {task.status === "queued" && (
           <p className="msg-note">
-            Queued — starts when {agent.name} finishes the current task.
+            <QueuedReason agent={agent} />
             <button className="btn ghost sm" onClick={() => api.stop(task.id)}>Cancel</button>
           </p>
         )}
