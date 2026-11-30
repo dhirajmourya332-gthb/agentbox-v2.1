@@ -137,6 +137,8 @@ export function pauseAll(stopRunning: boolean) {
 }
 
 export const runningCount = () => aborts.size;
+/** The run-slot limit, and how many queued turns are waiting for a slot right now (not for their agent). */
+export const slotState = () => ({ max_running: MAX_RUNNING, waiting_for_slot: waitingForSlot.length });
 
 /** Tasks an agent is running or has queued. */
 export const openTasksOf = (agentId: string) =>

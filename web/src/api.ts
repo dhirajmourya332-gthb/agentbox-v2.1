@@ -425,7 +425,7 @@ export const api = {
   retireReplica: (id: string) => call("POST", `/api/agents/${id}/retire`),
   pauseAll: (stopRunning: boolean) => call("POST", "/api/pause", { stopRunning }),
   resumeAll: () => call("POST", "/api/resume"),
-  control: () => call<{ paused: boolean; display: DisplayHolder; running: number }>("GET", "/api/control"),
+  control: () => call<{ paused: boolean; display: DisplayHolder; running: number; max_running?: number; waiting_for_slot?: number }>("GET", "/api/control"),
   takeDisplay: () => call("POST", "/api/display/take"),
   releaseDisplay: () => call("POST", "/api/display/release"),
   activity: (agent?: string) => call<ActivityItem[]>("GET", `/api/activity${agent ? `?agent=${agent}` : ""}`),

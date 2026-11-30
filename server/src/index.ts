@@ -16,7 +16,7 @@ import { allDocuments, allowed, contentType, documentsForWork, listDocuments } f
 import { registerTagRoutes } from "./tags.ts";
 import { closeTree, finishTree, roomDocuments, roomView, startOwnerWork, workList } from "./work.ts";
 import { migrateToInstances } from "./migrate.ts";
-import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, stopTask, threadView } from "./runner.ts";
+import { openTasksOf, pauseAll, runningCount, slotState, agentStatus, currentUsage, resetSession, sendMessage, stopTask, threadView } from "./runner.ts";
 import { TEMPLATES, coreQuestions, draft, followUps } from "./interview.ts";
 import {
   compactRoutine, createRoutine, deleteRoutine, describeCron, freshRoutine, forgetAgentRoutines, getRoutine, listRoutines, routineRuns, runRoutine, startRoutines,
@@ -138,7 +138,7 @@ app.post("/api/resume", async () => {
   setPaused(false);
   return { paused: false };
 });
-app.get("/api/control", async () => ({ paused: isPaused(), display: DISPLAY ? screen() : null, running: runningCount() }));
+app.get("/api/control", async () => ({ paused: isPaused(), display: DISPLAY ? screen() : null, running: runningCount(), ...slotState() }));
 // The shared screen lock exists only with the display module.
 if (DISPLAY) {
   app.post("/api/display/take", async () => {
