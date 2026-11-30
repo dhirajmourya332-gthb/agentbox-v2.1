@@ -276,29 +276,39 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLButtonElement>(null);
+  const closedText = useRef<HTMLSpanElement>(null);
+  // Where focus goes once the room's new state renders (the buttons change with it): "Close now" after Mark done, "Closed" after a close.
+  const refocus = useRef<"done" | "closed" | null>(null);
   useEffect(() => { if (confirm) first.current?.focus(); }, [confirm]);
+  useEffect(() => {
+    if (refocus.current === "closed" && root.closed_at) closedText.current?.focus();
+    else if (refocus.current === "done" && root.retired_at && !root.closed_at) trigger.current?.focus();
+    else return;
+    refocus.current = null;
+  }, [root.retired_at, root.closed_at]);
   const dismiss = () => { setConfirm(false); trigger.current?.focus(); };
   const act = async (close: boolean) => {
     setError(null); setBusy(close ? "close" : "done");
-    try { await api.finishTask(root.id, close ? { close: true } : undefined); setConfirm(false); } catch (e: any) { setError(e.message); }
+    refocus.current = close ? "closed" : "done";
+    try { await api.finishTask(root.id, close ? { close: true } : undefined); setConfirm(false); } catch (e: any) { refocus.current = null; setError(e.message); }
     setBusy(null);
   };
   const onKey = (e: React.KeyboardEvent) => { if (e.key === "Escape") dismiss(); };
   const closeButton = (label: string) => (
     <button className="btn sm danger" disabled={!!busy} onClick={() => act(true)}>{busy === "close" ? "Closing…" : label}</button>
   );
-  if (root.closed_at) return <span className="hint">Closed</span>;
+  if (root.closed_at) return <span className="hint" ref={closedText} tabIndex={-1}>Closed</span>;
   if (root.retired_at) {
     const hides = work.done.find((w) => w.root.id === root.id)?.hides_at;
     return (
-      <span className="hint popover-anchor" style={{ display: "inline-flex", gap: 8, alignItems: "center" }} onKeyDown={onKey}>
-        {root.kept ? "Kept" : hides ? `Hidden from Work ${relTime(hides)}` : "Done"}
+      <div className="popover-anchor" style={{ display: "inline-flex", gap: 8, alignItems: "center" }} onKeyDown={onKey}>
+        <span className="hint">{root.kept ? "Kept" : hides ? `Hidden from Work ${relTime(hides)}` : "Done"}</span>
         <button className="btn sm" onClick={() => api.setTaskMeta(root.id, { kept: !root.kept })}>{root.kept ? "Stop keeping" : "Keep"}</button>
         <button ref={trigger} className="btn sm danger" onClick={() => { setError(null); setConfirm(!confirm); }}>Close now</button>
         {confirm && (
           <div className="popover" role="dialog" aria-label="Close task room" aria-describedby="close-room-text">
             <strong>Close this room now?</strong>
-            <p className="hint" id="close-room-text">Removes {root.label} from Work and deletes its worktrees now. Uncommitted or unpushed work in them is lost. History stays readable by link.</p>
+            <p className="hint" id="close-room-text">Removes {root.label ?? root.name} from Work and deletes its worktrees now. Uncommitted or unpushed work in them is lost. History stays readable by link.</p>
             {error && <div className="error-box">{error}</div>}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {closeButton("Close now")}
@@ -306,7 +316,7 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
             </div>
           </div>
         )}
-      </span>
+      </div>
     );
   }
   return (
@@ -316,7 +326,7 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
         <div className="popover" role="dialog" aria-label="Finish task room" aria-describedby="finish-room-text">
           <strong>Mark the whole room done?</strong>
           <div id="finish-room-text">
-            <p className="hint">Finishes {root.label} and every task in it. History stays readable by link.</p>
+            <p className="hint">Finishes {root.label ?? root.name} and every task in it. History stays readable by link.</p>
             <p className="hint"><strong>Mark done:</strong> leaves Work after 24 hours unless you keep it.</p>
             <p className="hint"><strong>Mark done and close:</strong> leaves Work now and deletes its worktrees now. Uncommitted or unpushed work in them is lost.</p>
           </div>

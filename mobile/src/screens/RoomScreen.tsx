@@ -143,9 +143,9 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
 
   const closeNow = useCallback(() => {
     showDialog("Close this room now?",
-      "Removes it from Work and deletes its worktrees now. Uncommitted or unpushed work is lost. History stays.",
+      `Removes ${root?.label ?? root?.name ?? "it"} from Work and deletes its worktrees now. Uncommitted or unpushed work is lost. History stays.`,
       [{ text: "Cancel", style: "cancel" }, { text: "Close now", style: "destructive", onPress: () => finish(true) }]);
-  }, [finish]);
+  }, [finish, root]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
