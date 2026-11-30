@@ -14,7 +14,7 @@ import { activity, graph } from "./activity.ts";
 import { checkAttachments, displayWithAttachments, saveUpload } from "./uploads.ts";
 import { allDocuments, allowed, contentType, documentsForWork, listDocuments } from "./documents.ts";
 import { registerTagRoutes } from "./tags.ts";
-import { finishTree, roomDocuments, roomView, startOwnerWork, workList } from "./work.ts";
+import { closeTree, finishTree, roomDocuments, roomView, startOwnerWork, workList } from "./work.ts";
 import { migrateToInstances } from "./migrate.ts";
 import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, stopTask, threadView } from "./runner.ts";
 import { TEMPLATES, coreQuestions, draft, followUps } from "./interview.ts";
@@ -245,7 +245,10 @@ app.get("/api/work/:id/documents", async (req) => roomDocuments((req.params as a
 app.post("/api/agents/:id/done", async (req) => {
   const a = mustAgent((req.params as any).id);
   if (!a.base_agent_id) throw new HttpError(400, "Only tasks (instances) can be marked done");
-  try { return finishTree(a.id); } catch (e: any) { throw new HttpError(409, e.message); }
+  // { close: true }: "Mark done and close", also on a room that's already done ("Close now").
+  const close = (req.body as any)?.close === true;
+  if (close && a.parent_instance_id) throw new HttpError(400, "Only a whole task can be closed");
+  try { return close ? await closeTree(a.id) : finishTree(a.id); } catch (e: any) { throw new HttpError(409, e.message); }
 });
 app.patch("/api/agents/:id/meta", async (req) => {
   const b = req.body as any;

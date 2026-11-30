@@ -279,6 +279,7 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
       <span className="hint" style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
         {root.kept ? "Kept" : hides ? `Hidden from Work ${relTime(hides)}` : "Done"}
         <button className="btn sm" onClick={() => api.setTaskMeta(root.id, { kept: !root.kept })}>{root.kept ? "Stop keeping" : "Keep"}</button>
+        <button className="btn sm" title="Leave Work and delete its worktrees now, unpushed work included" onClick={async () => { try { await api.finishTask(root.id, { close: true }); } catch (e: any) { alert(e.message); } }}>Close now</button>
       </span>
     );
   }
@@ -288,10 +289,11 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
       {confirm && (
         <div className="popover" role="dialog" aria-label="Finish task room">
           <strong>Mark the whole room done?</strong>
-          <p className="hint">Finishes {root.label} and every task in it. They leave Work after 24 hours unless you keep them; history stays.</p>
+          <p className="hint">Finishes {root.label} and every task in it. They leave Work after 24 hours unless you keep them; history stays. "Mark done and close" removes them from Work and deletes their worktrees now, including unpushed work.</p>
           {error && <div className="error-box">{error}</div>}
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn sm primary" onClick={async () => { try { await api.finishTask(root.id); setConfirm(false); } catch (e: any) { setError(e.message); } }}>Mark done</button>
+            <button className="btn sm" title="Leaves Work now; deletes the worktrees now, unpushed work included" onClick={async () => { try { await api.finishTask(root.id, { close: true }); setConfirm(false); } catch (e: any) { setError(e.message); } }}>Mark done and close</button>
             <button className="btn sm ghost" onClick={() => setConfirm(false)}>Cancel</button>
           </div>
         </div>

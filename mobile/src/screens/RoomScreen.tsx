@@ -125,8 +125,9 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
 
   const markDone = useCallback(() => {
     if (!root) return;
-    showDialog("Mark the whole room done?", `Finishes ${root.label ?? root.name} and every task in it. History stays.`, [
+    showDialog("Mark the whole room done?", `Finishes ${root.label ?? root.name} and every task in it. History stays. "Mark done and close" also removes it from Work and deletes its worktrees now, including unpushed work.`, [
       { text: "Cancel", style: "cancel" },
+      { text: "Mark done and close", style: "destructive", onPress: () => { api.finishTask(root.id, { close: true }).then(load, (e: unknown) => showDialog("Couldn't close", e instanceof Error ? e.message : "")); } },
       { text: "Mark done", onPress: () => { api.finishTask(root.id).then(load, (e: unknown) => showDialog("Couldn't finish", e instanceof Error ? e.message : "")); } },
     ]);
   }, [root, load]);

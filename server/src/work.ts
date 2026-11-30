@@ -1,7 +1,7 @@
 import { all, now, run } from "./db.ts";
 import { KEEP_DONE_MS, dmThreadOf, getAgent, instanceTree, listAgents, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { agentStatus, openTasksOf, sendMessage } from "./runner.ts";
-import { bindRepo, getRepo, roleAllowed } from "./repos.ts";
+import { bindRepo, deleteRoomWorktrees, getRepo, roleAllowed } from "./repos.ts";
 import { setGate } from "./plans.ts";
 import { documentsInFolder, documentsForWork } from "./documents.ts";
 import { normalizeTags, tagsOf } from "./tags.ts";
@@ -49,7 +49,7 @@ export function workList() {
   const done = all<Agent>(
     `SELECT * FROM agents WHERE base_agent_id IS NOT NULL AND parent_instance_id IS NULL AND retired_at IS NOT NULL
        AND (created_by IS NULL OR (created_by NOT LIKE 'routine:%' AND created_by NOT LIKE 'group:%'))
-       AND (retired_at >= ? OR kept = 1)
+       AND closed_at IS NULL AND (retired_at >= ? OR kept = 1)
      ORDER BY retired_at DESC LIMIT 50`,
     cutoff,
   ).map((a) => ({ ...room(a), hides_at: a.kept ? null : new Date(new Date(a.retired_at!).getTime() + KEEP_DONE_MS).toISOString() }));
@@ -115,6 +115,17 @@ export function finishTree(rootId: string) {
   if (busy.length) throw new Error(`Still working: ${busy.map((a) => `${a.name} (${a.label})`).join(", ")}. Stop them first.`);
   for (const a of tree.reverse()) retireReplica(a.id);
   return { finished: tree.length, at: now() };
+}
+
+/**
+ * "Mark done and close": finish the room (if it isn't yet), take it off the Work list and delete all
+ * its worktrees now, unpushed work included. Its history stays viewable by link.
+ */
+export async function closeTree(rootId: string) {
+  const out = finishTree(rootId);
+  run(`UPDATE agents SET closed_at = COALESCE(closed_at, ?), kept = 0 WHERE id = ?`, now(), rootId);
+  const worktrees = await deleteRoomWorktrees(rootId);
+  return { ...out, closed: true, worktrees };
 }
 
 /**
