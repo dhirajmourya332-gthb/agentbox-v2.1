@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
 import { paths } from "./config.ts";
-import { KEEP_DONE_MS, dmThreadOf, getAgent, listAgents, rootOf, slugify, spawnInstance, type Agent } from "./agents.ts";
+import { KEEP_DONE_MS, dmThreadOf, getAgent, instanceTree, listAgents, rootOf, slugify, spawnInstance, type Agent } from "./agents.ts";
 import { redactSecrets } from "./redact.ts";
 import { crewIdOf, crewName, getCrew } from "./crews.ts";
 import { setupRole } from "./setup.ts";
@@ -693,9 +693,10 @@ export async function expireWorktrees(at = Date.now()): Promise<number> {
   for (const row of all<Worktree>(`SELECT * FROM repo_worktrees WHERE status IN ('pending', 'active', 'kept', 'error')`)) {
     const a = getAgent(row.instance_id);
     if (a && !a.retired_at) continue;                       // still open
-    if (a && a.retired_at! > cutoff) continue;              // done less than 24 hours ago
+    if (a && rootOf(a).closed_at) { /* closed by the owner: no waiting */ }
+    else if (a && a.retired_at! > cutoff) continue;         // done less than 24 hours ago
     if (!a && (row.closed_at ?? row.created_at) > cutoff) continue;
-    if (a && (a.kept || rootOf(a).kept)) continue;          // the owner kept this work
+    if (a && !rootOf(a).closed_at && (a.kept || rootOf(a).kept)) continue;  // the owner kept this work
     const repo = getRepoById(row.repo_id);
     if (!repo) continue;
     await withLock(repo.id, () => deleteWorktreeFolder(row, repo));
@@ -704,7 +705,26 @@ export async function expireWorktrees(at = Date.now()): Promise<number> {
   return n;
 }
 
-async function deleteWorktreeFolder(row: Worktree, repo: Repo) {
+/**
+ * "Mark done and close": delete every worktree of a finished room's whole tree now (kept ones, dirty
+ * or unpushed work included), the same way the 24-hour expiry does.
+ */
+export async function deleteRoomWorktrees(rootId: string): Promise<number> {
+  let n = 0;
+  for (const inst of instanceTree(rootId)) {
+    await closeWorktrees(inst.id);   // settle what the retire event may still be closing
+    for (const row of worktreesFor(inst.id)) {
+      if (!["pending", "active", "kept", "error"].includes(row.status)) continue;
+      const repo = getRepoById(row.repo_id);
+      if (!repo) continue;
+      await withLock(repo.id, () => deleteWorktreeFolder(row, repo, "deleted when the task was closed"));
+      n++;
+    }
+  }
+  return n;
+}
+
+async function deleteWorktreeFolder(row: Worktree, repo: Repo, note = "deleted 24 hours after the task was done") {
   if (row.path) {
     let p: string | null = null;
     try { p = inside(worktreesRoot(), path.relative(worktreesRoot(), row.path)); } catch { p = null; }
@@ -719,7 +739,7 @@ async function deleteWorktreeFolder(row: Worktree, repo: Repo) {
       if (hasClone) await git(["worktree", "prune"], { cwd: canon });
     }
   }
-  run(`UPDATE repo_worktrees SET status = 'removed', closed_at = COALESCE(closed_at, ?), note = 'deleted 24 hours after the task was done' WHERE id = ?`, now(), row.id);
+  run(`UPDATE repo_worktrees SET status = 'removed', closed_at = COALESCE(closed_at, ?), note = ? WHERE id = ?`, now(), note, row.id);
   changed(repo.id);
 }
 

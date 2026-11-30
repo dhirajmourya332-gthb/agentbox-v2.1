@@ -298,6 +298,51 @@ test("worktrees: deleted 24 hours after the task is done, unpushed work or not; 
   assert.equal(R.getWorktree(pinned.w.id)!.status, "kept");
 });
 
+test("close: 'Mark done and close' deletes the whole tree's worktrees now and hides the room; plain done is unchanged; busy is refused", async () => {
+  const W = await import("../src/work.ts");
+  const mk = async (label: string) => {
+    const t = task(coder.id, label);
+    const w = await R.ensureWorktree(t, "web");
+    fs.writeFileSync(path.join(w.path!, "dirty.txt"), "y\n");
+    return { t, w };
+  };
+  const inRoom = (id: string, list: "live" | "done") => W.workList()[list].some((r) => r.root.id === id);
+  // Plain done: the room stays listed and the worktree is kept (dirty).
+  const plain = await mk("Plain done");
+  W.finishTree(plain.t.id);
+  await waitFor(() => R.getWorktree(plain.w.id)!.status === "kept");
+  assert.ok(inRoom(plain.t.id, "done"));
+  assert.ok(fs.existsSync(plain.w.path!));
+  // Busy: refused, nothing changes.
+  const busy = await mk("Busy");
+  RU.sendMessage(busy.t.id, A.dmThreadOf(busy.t.id)!, "work on it");
+  await assert.rejects(W.closeTree(busy.t.id), /Still working/);
+  assert.ok(fs.existsSync(busy.w.path!));
+  assert.ok(inRoom(busy.t.id, "live"));
+  // Close on a live room: finish + gone from the list + worktree deleted, history still there.
+  const closed = await mk("Closed");
+  const r = await W.closeTree(closed.t.id);
+  assert.equal(r.closed, true);
+  assert.ok(!fs.existsSync(closed.w.path!));
+  assert.equal(R.getWorktree(closed.w.id)!.status, "removed");
+  assert.match(R.getWorktree(closed.w.id)!.note!, /task was closed/);
+  assert.ok(!inRoom(closed.t.id, "live") && !inRoom(closed.t.id, "done"));
+  assert.equal(W.roomView(closed.t.id).root.id, closed.t.id);
+  // "Close now" on the already-done, kept room, even if the owner pinned it.
+  A.setInstanceMeta(plain.t.id, { kept: true });
+  assert.ok(inRoom(plain.t.id, "done"));
+  const seen: any[] = [];
+  const off = subscribe((e: any) => { if (e.type === "agent.updated" && e.agent?.id === plain.t.id) seen.push(e.agent); });
+  await W.closeTree(plain.t.id);
+  off();
+  assert.ok(seen.length >= 1 && seen.every((a) => a.closed_at), "agent.updated is published with closed_at set");
+  assert.equal(W.workList().done.some((r) => r.root.id === plain.t.id), false);
+  assert.ok(W.roomView(plain.t.id).root.closed_at);
+  assert.ok(!fs.existsSync(plain.w.path!));
+  assert.equal(R.getWorktree(plain.w.id)!.status, "removed");
+  assert.ok(!inRoom(plain.t.id, "done"));
+});
+
 // --- guards -------------------------------------------------------------------------------------
 test("guard: the canonical clone is read-only (edit tools and shell); worktrees are fine", async () => {
   const canon = R.clonePath("web");

@@ -191,7 +191,7 @@ export const api = {
   send: (threadId: string, text: string, images?: string[]) =>
     json<unknown>("POST", `/m/v1/threads/${seg(threadId)}/messages`, { text, images }),
   stop: (taskId: string) => json<unknown>("POST", `/m/v1/tasks/${seg(taskId)}/stop`),
-  finishTask: (instanceId: string) => json<{ finished: number }>("POST", `/m/v1/agents/${seg(instanceId)}/done`),
+  finishTask: (instanceId: string, opts?: { close?: boolean }) => json<{ finished: number }>("POST", `/m/v1/agents/${seg(instanceId)}/done`, opts?.close ? { close: true } : undefined),
   pauseAll: (stopRunning: boolean) => json<unknown>("POST", "/m/v1/pause", { stopRunning }),
   resumeAll: () => json<unknown>("POST", "/m/v1/resume"),
   runRoutine: (id: string) => json<{ started: boolean; routine: Routine }>("POST", `/m/v1/routines/${seg(id)}/run`),

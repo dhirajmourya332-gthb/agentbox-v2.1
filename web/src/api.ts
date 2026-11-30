@@ -117,7 +117,7 @@ export const fileUrl = (path: string, download = false) =>
   `/api/file?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`;
 export type InstanceSummary = {
   id: string; name: string; label: string | null; role_id: string; color: string; parent_instance_id: string | null;
-  created_by: string | null; created_at: string; retired_at: string | null; kept: boolean;
+  created_by: string | null; created_at: string; retired_at: string | null; closed_at: string | null; kept: boolean;
   /** The owner's tags on the work (meaningful on a room's root). */
   tags: string[];
   status: AgentStatus | "done"; current: string | null; queued: number;
@@ -418,7 +418,7 @@ export const api = {
   groupWorkspaces: (groupId: string) => call<{ lead_instance_id: string | null; workspaces: GroupWorkspace[] }>("GET", `/api/groups/${groupId}/workspaces`),
   groupDocuments: (groupId: string) => call<(DocumentInfo & { author: string | null })[]>("GET", `/api/groups/${groupId}/documents`),
   allDocuments: () => call<(DocumentInfo & { role: string })[]>("GET", "/api/documents"),
-  finishTask: (instanceId: string) => call<{ finished: number }>("POST", `/api/agents/${instanceId}/done`),
+  finishTask: (instanceId: string, opts?: { close?: boolean }) => call<{ finished: number }>("POST", `/api/agents/${instanceId}/done`, opts?.close ? { close: true } : undefined),
   setTaskMeta: (instanceId: string, meta: { label?: string; kept?: boolean }) => call<Agent>("PATCH", `/api/agents/${instanceId}/meta`, meta),
   documents: (agentId: string) => call<DocumentInfo[]>("GET", `/api/agents/${agentId}/documents`),
   spawnReplica: (baseId: string) => call<Agent>("POST", `/api/agents/${baseId}/replicas`),

@@ -165,6 +165,7 @@ for (const [col, type] of [
   ["context_tokens", "INTEGER"],   // instances: size of the conversation after its last turn
   ["crew_id", "TEXT"],             // agents (roles): the crew it's in (crews.ts); instances follow their role
   ["tags", "TEXT"],                // work roots: the owner's tags, a JSON array (tags.ts)
+  ["closed_at", "TEXT"],           // work roots: "Mark done and close" (leaves the Work list, worktrees deleted at once)
 ] as const) {
   if (!columns("agents").includes(col)) db.exec(`ALTER TABLE agents ADD COLUMN ${col} ${type}`);
 }
