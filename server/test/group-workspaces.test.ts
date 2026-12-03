@@ -50,7 +50,11 @@ const mk = (name: string, scale = false) => {
 const techLead = mk("tech-lead", true);
 const coder = mk("coder");
 const cad = mk("cad");
-C.createCrew({ name: "Software", members: [techLead.id, coder.id] });
+const software = C.createCrew({ name: "Software", members: [techLead.id, coder.id] });
+const qaLead = mk("qa-lead");
+const opsLead = mk("ops-lead");
+C.createCrew({ name: "QA", members: [qaLead.id] });
+C.createCrew({ name: "Ops", members: [opsLead.id] });
 C.createCrew({ name: "Robotics", members: [cad.id] });
 const group = G.createGroup({ name: "code-quality", purpose: "Code quality rework", members: [techLead.id, coder.id], lead: techLead.id });
 const lead = G.groupInstance(group, techLead.id);
@@ -70,21 +74,23 @@ const program = () => RM.roadmapsOf(lead.id)[0];
 const step = (id: string) => RM.itemsOf(program().id).find((i) => i.id === id)!;
 let ws: any;
 
-test("only the group's members launch; other work can't; notes differ for lead and member", async () => {
+test("only the group lead and crew leads launch; other work and ordinary members can't; notes differ", async () => {
   const solo = A.spawnInstance(techLead.id, { label: "Solo", createdBy: "owner" });
   assert.equal((await call(solo, "launch_workspace", { title: "x", brief: "y" }, A.dmThreadOf(solo.id)!)).error, true);
   assert.match(GW.groupLeadNote(lead), /You lead #code-quality/);
   assert.match(GW.groupLeadNote(lead), /any member's workspace too/);
-  assert.match(GW.groupLeadNote(member), /member of #code-quality/);
+  assert.equal(GW.groupLeadNote(member), "", "an ordinary member (not a crew lead) gets no workspace note");
+  assert.match(GW.groupLeadNote(G.groupInstance(G.getGroup(group.id)!, techLead.id)), /You lead/);
   assert.equal(GW.groupLeadNote(solo), "");
 });
 
-test("tools are visible to every group member, not to other work", () => {
+test("tools are visible to the group lead and crew leads only", async () => {
   const visible = (a: any) => ((TM.teamServer(a, taskIn(a.id, group.id)) as any).instance._registeredTools ?? {});
   const has = (a: any) => Object.keys(visible(a)).filter((n) => /workspace|post_to_group/.test(n)).sort();
   const all5 = ["finish_workspace", "launch_workspace", "list_workspaces", "message_workspace", "post_to_group"];
   assert.deepEqual(has(lead), all5);
-  assert.deepEqual(has(member), all5);
+  assert.deepEqual(has(member), [], "an ordinary member");
+  assert.match((await call(member, "launch_workspace", { title: "x", brief: "y" })).text, /Only the group's lead or a crew lead in #code-quality launches workspaces/);
   assert.deepEqual(has(A.spawnInstance(coder.id, { label: "Solo2", createdBy: "owner" })), []);
 });
 
@@ -159,11 +165,11 @@ test("the owner finishing a workspace moves its step too; at most 8 live", async
   assert.ok(RU); // runner loaded (instructions include the notes)
 });
 
-test("a non-lead member launches: recorded, linked, its questions and reports go to it; control is the launcher's and the lead's", async () => {
+test("a crew lead (not the group lead) launches: recorded, linked, its questions and reports go to it; control is the launcher's and the lead's", async () => {
   // Fresh group so the earlier 8-live limit doesn't apply.
-  const g2 = G.createGroup({ name: "qa", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
+  const g2 = G.createGroup({ name: "qa", purpose: "", members: [techLead.id, coder.id, qaLead.id, opsLead.id], lead: techLead.id });
   const lead2 = G.groupInstance(g2, techLead.id);
-  const m1 = G.groupInstance(g2, coder.id);
+  const m1 = G.groupInstance(g2, qaLead.id);
   const r = await call(m1, "launch_workspace", { title: "Flaky tests", brief: "Fix flaky tests" }, g2.id);
   assert.equal(r.error, false, r.text);
   const w = A.listAgents().find((a) => a.label === "Flaky tests")!;
@@ -171,10 +177,10 @@ test("a non-lead member launches: recorded, linked, its questions and reports go
   assert.equal(row.launched_by, m1.id);
   const first = get<any>(`SELECT * FROM tasks WHERE agent_id = ? ORDER BY created_at LIMIT 1`, w.id);
   assert.equal(first.from_agent_id, m1.id, "first report goes to the launcher");
-  assert.match(first.prompt, /Workspace from coder#\d+, a member of #qa/);
+  assert.match(first.prompt, /Workspace from qa-lead#\d+, a member of #qa/);
   assert.equal(L.linksOf(m1.id).links.some((l: any) => l.work.id === w.id), true);
   assert.equal(L.linksOf(lead2.id).links.some((l: any) => l.work.id === w.id), false);
-  assert.match(GW.workspaceNote(w), /launched by coder#\d+, a member of #qa.*tech-lead, the group's lead, oversees it too/s);
+  assert.match(GW.workspaceNote(w), /launched by qa-lead#\d+, a member of #qa.*tech-lead, the group's lead, oversees it too/s);
   // The lead's own launch uses the lead wording.
   await call(lead2, "launch_workspace", { title: "Lead's item", brief: "b" }, g2.id);
   const lw = A.listAgents().find((a) => a.label === "Lead's item")!;
@@ -182,16 +188,16 @@ test("a non-lead member launches: recorded, linked, its questions and reports go
   // The roadmap may belong to either; the step still moves (m1 made the program).
   const prog = RM.roadmapsOf(m1.id)[0];
   assert.equal(RM.itemsOf(prog.id).find((i) => i.id === "flaky-tests")!.status, "doing");
-  assert.match((await call(lead2, "list_workspaces", {}, g2.id)).text, /Flaky tests.*launched by coder#\d+/);
+  assert.match((await call(lead2, "list_workspaces", {}, g2.id)).text, /Flaky tests.*launched by qa-lead#\d+/);
 
-  // A second non-lead member (another instance of a member role) is refused with the launcher named.
-  const m2role = mk("reviewer");
-  G.updateGroup(g2.id, { name: "qa", purpose: "", members: [techLead.id, coder.id, m2role.id], lead: techLead.id });
-  const m2 = G.groupInstance(G.getGroup(g2.id)!, m2role.id);
-  C.createCrew({ name: "Rev", members: [m2role.id] });
+  // An ordinary member can't launch; another crew lead can't steer this one (the launcher is named).
+  const plain = G.groupInstance(g2, coder.id);
+  assert.match((await call(plain, "launch_workspace", { title: "Nope", brief: "b" }, g2.id)).text, /Only the group's lead or a crew lead in #qa/);
+  assert.match((await call(plain, "list_workspaces", {}, g2.id)).text, /Only the group's lead or a crew lead/);
+  const m2 = G.groupInstance(g2, opsLead.id);
   const refused = await call(m2, "message_workspace", { workspace: "flaky", text: "x" }, g2.id);
   assert.equal(refused.error, true);
-  assert.match(refused.text, /launched by coder#\d+/);
+  assert.match(refused.text, /launched by qa-lead#\d+/);
   assert.equal((await call(m2, "finish_workspace", { workspace: "flaky" }, g2.id)).error, true);
   assert.equal(get<any>(`SELECT COUNT(*) n FROM tasks WHERE agent_id = ? AND source = 'agent' AND title LIKE 'From #%'`, w.id).n, 0);
   // The launcher steers it; the lead steers any.
@@ -202,15 +208,18 @@ test("a non-lead member launches: recorded, linked, its questions and reports go
   assert.equal((await call(m1, "message_workspace", { workspace: "lead's", text: "x" }, g2.id)).error, true);
 
   // A question goes to the launcher, not the lead.
-  const helper = A.spawnInstance(coder.id, { label: "Piece2", createdBy: w.id, parentInstanceId: w.id });
+  const helper = A.spawnInstance(qaLead.id, { label: "Piece2", createdBy: w.id, parentInstanceId: w.id });
   const q = await call(helper, "ask_owner", { question: "Use vitest?" }, A.dmThreadOf(helper.id)!);
-  assert.match(q.text, /went to coder#\d+/);
+  assert.match(q.text, /went to qa-lead#\d+/);
   assert.equal(get<any>(`SELECT COUNT(*) n FROM tasks WHERE agent_id = ? AND title LIKE 'Question from%'`, m1.id).n, 1);
   assert.equal(get<any>(`SELECT COUNT(*) n FROM tasks WHERE agent_id = ? AND title LIKE 'Question from%'`, lead2.id).n, 0);
 
-  // Launcher gone: the question falls back to the group lead.
-  run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), m1.id);
-  const helper2 = A.spawnInstance(coder.id, { label: "Piece3", createdBy: w.id, parentInstanceId: w.id });
+  // The launcher stops being its crew's lead (checked live): its powers go, its workspace and questions fall back to the group lead.
+  C.setRoleCrew(qaLead.id, software.id, false);
+  assert.match((await call(m1, "launch_workspace", { title: "Late", brief: "b" }, g2.id)).text, /Only the group's lead or a crew lead/);
+  assert.equal((await call(m1, "message_workspace", { workspace: "flaky", text: "x" }, g2.id)).error, true);
+  assert.deepEqual(Object.keys((TM.teamServer(m1, taskIn(m1.id, g2.id)) as any).instance._registeredTools ?? {}).filter((n) => /workspace|post_to_group/.test(n)), []);
+  const helper2 = A.spawnInstance(qaLead.id, { label: "Piece3", createdBy: w.id, parentInstanceId: w.id });
   assert.match((await call(helper2, "ask_owner", { question: "And jest?" }, A.dmThreadOf(helper2.id)!)).text, /went to tech-lead#\d+/);
   assert.equal(get<any>(`SELECT COUNT(*) n FROM tasks WHERE agent_id = ? AND title LIKE 'Question from%'`, lead2.id).n, 1);
 
@@ -220,8 +229,10 @@ test("a non-lead member launches: recorded, linked, its questions and reports go
 });
 
 test("a workspace's retirement frees the launcher's reading link", async () => {
-  const g4 = G.createGroup({ name: "links", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
-  const m = G.groupInstance(g4, coder.id);
+  const solo = mk("solo-lead");
+  C.createCrew({ name: "Solo", members: [solo.id] });
+  const g4 = G.createGroup({ name: "links", purpose: "", members: [techLead.id, coder.id, solo.id], lead: techLead.id });
+  const m = G.groupInstance(g4, solo.id);
   await call(m, "launch_workspace", { title: "Linked", brief: "b" }, g4.id);
   const w = A.listAgents().find((a) => a.label === "Linked")!;
   assert.equal(L.linksOf(m.id).links.some((l: any) => l.work.id === w.id), true);

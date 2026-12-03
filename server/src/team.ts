@@ -244,7 +244,7 @@ export function teamServer(agent: Agent, taskId: string) {
     instructions: "agentbox team tools: how agents on this team hand work to each other.",
     // The helper proposes skills with its own tool (straight to an approval card), not as a draft.
     tools: teamTools(agent, taskId).filter((t) => !(isSetupAgent(agent) && t.name === "propose_skill"))
-      // Every group member runs workspaces from its group; nobody else sees those tools.
+      // The group's lead and crew leads run workspaces from its group; nobody else sees those tools.
       .filter((t) => !GROUP_MEMBER_TOOLS.has(t.name) || !!memberGroup(agent))
       .filter((t) => !DEPARTMENT_TOOLS.has(t.name) || (() => { const g = ledGroup(agent); return !!g && connectionsOf(g.id).length > 0; })()),
   });
@@ -308,7 +308,7 @@ export function teamTools(agent: Agent, taskId: string) {
       // --- a group's lead: workspaces launched from the group (groupWork.ts) ---
       tool(
         "launch_workspace",
-        "Group members only (in the group): turn one independent item the owner asked for into its own workspace (a task room under Work), led by an agent of your crew. It becomes a step on the group's roadmap. Its lead's first reply comes back to you, and you oversee it.",
+        "Group lead or crew lead only (in the group): turn one independent item the owner asked for into its own workspace (a task room under Work), led by an agent of your crew. It becomes a step on the group's roadmap. Its lead's first reply comes back to you, and you oversee it.",
         {
           title: z.string().describe("Short title (the roadmap step), e.g. 'Payments: remove dead code'"),
           brief: z.string().describe("Everything its lead needs: goal, scope, constraints, repos, what done looks like, how to report"),
@@ -323,13 +323,13 @@ export function teamTools(agent: Agent, taskId: string) {
           } catch (e: any) { return refuse(e.message); }
         },
       ),
-      tool("list_workspaces", "Group members only: the group's workspaces and where each stands (lead, who launched it, status, roadmap, questions waiting on its launcher).", {}, async () => {
+      tool("list_workspaces", "Group lead or crew lead only: the group's workspaces and where each stands (lead, who launched it, status, roadmap, questions waiting on its launcher).", {}, async () => {
         const g = memberGroup(agent);
-        return g ? text(describeWorkspaces(g.id)) : refuse("Only a group's members have workspaces.");
+        return g ? text(describeWorkspaces(g.id)) : refuse("Only the group's lead or a crew lead in the group has workspaces.");
       }),
       tool(
         "message_workspace",
-        "Group members only: instructions, a correction or an answer to the lead of a workspace you launched (the group lead can steer any). Their reply comes back to you.",
+        "Group lead or crew lead only: instructions, a correction or an answer to the lead of a workspace you launched (the group lead can steer any). Their reply comes back to you.",
         { workspace: z.string().describe("Its title, step id or lead's name"), text: z.string() },
         async ({ workspace, text: body }) => {
           try { const to = messageWorkspace(agent, taskId, workspace, body); return text(`Sent to ${to.name}; their reply comes back to you.`); }
@@ -338,7 +338,7 @@ export function teamTools(agent: Agent, taskId: string) {
       ),
       tool(
         "finish_workspace",
-        "Group members only: mark a workspace you launched (the group lead: any) done once its work is really finished (its PRs merged, nothing running). Its step on the roadmap is done; its history stays.",
+        "Group lead or crew lead only: mark a workspace you launched (the group lead: any) done once its work is really finished (its PRs merged, nothing running). Its step on the roadmap is done; its history stays.",
         { workspace: z.string() },
         async ({ workspace }) => {
           try { const r = finishWorkspace(agent, workspace); return text(`"${r.title}" is done.`); } catch (e: any) { return refuse(e.message); }
@@ -346,7 +346,7 @@ export function teamTools(agent: Agent, taskId: string) {
       ),
       tool(
         "post_to_group",
-        "Group members only: post a short note to the group (a status, a finished item, a decision you need), from outside it, e.g. after a workspace's report. Nobody is woken.",
+        "Group lead or crew lead only: post a short note to the group (a status, a finished item, a decision you need), from outside it, e.g. after a workspace's report. Nobody is woken.",
         { text: z.string() },
         async ({ text: body }) => {
           try { postToGroup(agent, body); return text("Posted."); } catch (e: any) { return refuse(e.message); }
