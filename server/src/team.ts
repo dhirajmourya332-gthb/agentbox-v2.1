@@ -17,7 +17,7 @@ import { isOrchestrator } from "./roleGuards.ts";
 import { crewIdOf, crewName, crewmates, sameCrew } from "./crews.ts";
 import { linksOf, readLinked } from "./linkedWork.ts";
 import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from "./departments.ts";
-import { askGroupLead, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
+import { askGroupLead, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
 import { cachedIntegrations, isConnected, mappedIntegrations } from "./integrations.ts";
 import { LIMITS as PLAN_LIMITS, decidePlan, getPlan, plansFor, submitPlan, type Decision } from "./plans.ts";
@@ -30,7 +30,7 @@ import { LIMITS as RM_LIMITS, STATUSES as RM_STATUSES, createRoadmap, itemsOf as
  */
 
 export const LIMITS = { depth: 3, handoffsPerTurn: 6 };
-const GROUP_LEAD_TOOLS = new Set(["launch_workspace", "list_workspaces", "message_workspace", "finish_workspace", "post_to_group"]);
+const GROUP_MEMBER_TOOLS = new Set(["launch_workspace", "list_workspaces", "message_workspace", "finish_workspace", "post_to_group"]);
 // A department's lead with connected departments (departments.ts).
 const DEPARTMENT_TOOLS = new Set(["read_department", "ask_department", "delegate_to_department", "report_to_department"]);
 
@@ -99,6 +99,8 @@ function check(h: Handoff): string | Agent {
   if (!role?.builtin && !isSetupAgent(h.from) && !sameCrew(h.from, target)) {
     return `${target.name} is in ${crewName(crewIdOf(target))}, not your crew (${crewName(crewIdOf(h.from))}), so you can't hand it work or message it. Your crew: ${names}. If this needs another crew's skills, say so in your reply to the owner.`;
   }
+  // Inside a workspace a group launched, only the creator's crew can be staffed.
+  if (!role?.builtin && !isSetupAgent(h.from)) { const refusal = staffRefusal(h.from, target); if (refusal) return refusal; }
   // A message to an agent goes to its live instance in your work, if there's exactly one.
   if (h.kind === "message" && !target.base_agent_id) {
     const live = listAgents().filter((a) => a.base_agent_id === target!.id && a.created_by === h.from.id);
@@ -138,6 +140,8 @@ export function handOff(h: Handoff) {
     if (!repo || repo.status === "archived") throw new Error(`No repo called "${name}"`);
     if (repo.status !== "ready") throw new Error(`${repo.name} isn't ready (${repo.status})`);
     if (!roleAllowed(repo, role)) throw new Error(`${role.name} isn't allowed to use ${repo.name}`);
+    const refusal = repoRefusal(h.from, repo);
+    if (refusal) throw new Error(refusal);
   }
   // Delegating to an agent (role) starts a fresh instance for this one task; delegating to an
   // instance sends it a follow-up in its own conversation. A planning agent (tech-lead) is
@@ -244,8 +248,8 @@ export function teamServer(agent: Agent, taskId: string) {
     instructions: "agentbox team tools: how agents on this team hand work to each other.",
     // The helper proposes skills with its own tool (straight to an approval card), not as a draft.
     tools: teamTools(agent, taskId).filter((t) => !(isSetupAgent(agent) && t.name === "propose_skill"))
-      // A group's lead runs its workspaces; nobody else sees those tools.
-      .filter((t) => !GROUP_LEAD_TOOLS.has(t.name) || !!ledGroup(agent))
+      // The group's lead and crew leads run workspaces from its group; nobody else sees those tools.
+      .filter((t) => !GROUP_MEMBER_TOOLS.has(t.name) || !!memberGroup(agent))
       .filter((t) => !DEPARTMENT_TOOLS.has(t.name) || (() => { const g = ledGroup(agent); return !!g && connectionsOf(g.id).length > 0; })()),
   });
 }
@@ -308,7 +312,7 @@ export function teamTools(agent: Agent, taskId: string) {
       // --- a group's lead: workspaces launched from the group (groupWork.ts) ---
       tool(
         "launch_workspace",
-        "Group lead only: turn one independent item the owner asked for into its own workspace (a task room under Work), led by an agent of your crew. It becomes a step on the group's roadmap. Its lead's first reply comes back to you.",
+        "Group lead or crew lead only (in the group): turn one independent item the owner asked for into its own workspace (a task room under Work), led by an agent of your crew. It becomes a step on the group's roadmap. Its lead's first reply comes back to you, and you oversee it.",
         {
           title: z.string().describe("Short title (the roadmap step), e.g. 'Payments: remove dead code'"),
           brief: z.string().describe("Everything its lead needs: goal, scope, constraints, repos, what done looks like, how to report"),
@@ -323,13 +327,13 @@ export function teamTools(agent: Agent, taskId: string) {
           } catch (e: any) { return refuse(e.message); }
         },
       ),
-      tool("list_workspaces", "Group lead only: the group's workspaces and where each stands (lead, status, roadmap, questions waiting on you).", {}, async () => {
-        const g = ledGroup(agent);
-        return g ? text(describeWorkspaces(g.id)) : refuse("Only a group's lead has workspaces.");
+      tool("list_workspaces", "Group lead or crew lead only: the group's workspaces and where each stands (lead, who launched it, status, roadmap, questions waiting on its launcher).", {}, async () => {
+        const g = memberGroup(agent);
+        return g ? text(describeWorkspaces(g.id)) : refuse("Only the group's lead or a crew lead in the group has workspaces.");
       }),
       tool(
         "message_workspace",
-        "Group lead only: instructions, a correction or an answer to a workspace's lead. Their reply comes back to you.",
+        "Group lead or crew lead only: instructions, a correction or an answer to the lead of a workspace you launched (the group lead can steer any). Their reply comes back to you.",
         { workspace: z.string().describe("Its title, step id or lead's name"), text: z.string() },
         async ({ workspace, text: body }) => {
           try { const to = messageWorkspace(agent, taskId, workspace, body); return text(`Sent to ${to.name}; their reply comes back to you.`); }
@@ -338,7 +342,7 @@ export function teamTools(agent: Agent, taskId: string) {
       ),
       tool(
         "finish_workspace",
-        "Group lead only: mark a workspace done once its work is really finished (its PRs merged, nothing running). Its step on the roadmap is done; its history stays.",
+        "Group lead or crew lead only: mark a workspace you launched (the group lead: any) done once its work is really finished (its PRs merged, nothing running). Its step on the roadmap is done; its history stays.",
         { workspace: z.string() },
         async ({ workspace }) => {
           try { const r = finishWorkspace(agent, workspace); return text(`"${r.title}" is done.`); } catch (e: any) { return refuse(e.message); }
@@ -346,7 +350,7 @@ export function teamTools(agent: Agent, taskId: string) {
       ),
       tool(
         "post_to_group",
-        "Group lead only: post a short note to the group (a status, a finished item, a decision you need), from outside it, e.g. after a workspace's report. Nobody is woken.",
+        "Group lead or crew lead only: post a short note to the group (a status, a finished item, a decision you need), from outside it, e.g. after a workspace's report. Nobody is woken.",
         { text: z.string() },
         async ({ text: body }) => {
           try { postToGroup(agent, body); return text("Posted."); } catch (e: any) { return refuse(e.message); }
@@ -592,6 +596,7 @@ export function teamTools(agent: Agent, taskId: string) {
         async ({ name }) => {
           if (!agent.base_agent_id) return refuse("Repos are used by tasks (instances).");
           let repo: Repo | undefined = getRepo(name);
+          { const found = getRepo(name); const refusal = found && repoRefusal(agent, found); if (refusal) return refuse(refusal); }
           if (repo && repo.status === "ready" && roleAllowed(repo, agent) && (!repo.last_fetch_at || Date.now() - Date.parse(repo.last_fetch_at) > 5 * 60_000)) {
             // Can agentbox still fetch it? If not, ask for access (the worktree still works from the last fetch).
             try { repo = await fetchRepo(name); } catch (e: any) {

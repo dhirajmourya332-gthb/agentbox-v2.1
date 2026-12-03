@@ -5,8 +5,8 @@ import { dmThreadOf, getAgent, listAgents, rootOf, spawnInstance, type Agent } f
 import { enqueueTask, taskRow } from "./runner.ts";
 import { getGroup, groupInstance, type Group } from "./groups.ts";
 import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
-import { bindRepo, getRepo, roleAllowed } from "./repos.ts";
-import { crewIdOf, crewName, sameCrew } from "./crews.ts";
+import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
+import { crewIdOf, crewLead, crewName, sameCrew } from "./crews.ts";
 import { addLink, linksOf, removeLink } from "./linkedWork.ts";
 import { finishTree, instanceSummary } from "./work.ts";
 
@@ -30,6 +30,7 @@ run(`CREATE TABLE IF NOT EXISTS group_workspaces (
   question_task TEXT,                  -- the group lead's task answering it
   created_at TEXT NOT NULL
 )`);
+if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "launched_by")) run(`ALTER TABLE group_workspaces ADD COLUMN launched_by TEXT`); // instance id; NULL = the group lead
 run(`CREATE TABLE IF NOT EXISTS group_programs (
   group_id TEXT PRIMARY KEY,
   roadmap_id TEXT NOT NULL             -- the group's roadmap (one step per workspace)
@@ -38,7 +39,7 @@ run(`CREATE TABLE IF NOT EXISTS group_programs (
 export const LIMITS = { live: 8, brief: 20_000 };
 export const CREATOR = "glead:";
 
-type Row = { id: string; group_id: string; root_id: string; item_id: string; title: string; question: string | null; question_task: string | null; created_at: string };
+type Row = { id: string; group_id: string; root_id: string; item_id: string; title: string; question: string | null; question_task: string | null; created_at: string; launched_by: string | null };
 
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const changed = (groupId: string) => publish({ type: "group.workspaces", groupId });
@@ -49,6 +50,72 @@ export function ledGroup(agent: Agent): Group | undefined {
   if (!agent.base_agent_id || !by.startsWith("group:")) return undefined;
   const g = getGroup(by.slice(6));
   return g && g.lead_agent_id === agent.base_agent_id ? g : undefined;
+}
+
+/**
+ * The group an instance may run workspaces from: its group conversation's instance of the group's lead, or of
+ * a member role that leads its crew (checked live, never cached; a role with no crew is never a crew lead).
+ */
+export function memberGroup(agent: Agent): Group | undefined {
+  const by = agent.created_by ?? "";
+  if (!agent.base_agent_id || !by.startsWith("group:")) return undefined;
+  const g = getGroup(by.slice(6));
+  if (!g || !g.members.includes(agent.base_agent_id)) return undefined;
+  if (g.lead_agent_id === agent.base_agent_id) return g;
+  const role = getAgent(agent.base_agent_id);
+  const crew = role ? crewIdOf(role) : null;
+  return crew && crewLead(crew)?.id === agent.base_agent_id ? g : undefined;
+}
+
+const groupOfInstance = (a: Agent) => (a.created_by?.startsWith("group:") ? getGroup(a.created_by.slice(6)) : undefined);
+const NOT_ALLOWED = (g?: Group) => `Only the group's lead or a crew lead${g ? ` in #${g.name}` : " in a group"} launches workspaces.`;
+
+/** The group lead's instance in its group, if it has one. */
+const leadInstanceOf = (g: Group) => g.lead_agent_id ? listAgents().find((a) => a.base_agent_id === g.lead_agent_id && a.created_by === `group:${g.id}`) : undefined;
+
+/** Who launched a workspace: the instance recorded, else (older rows, or it's gone) the group lead's. */
+function launcherOf(row: Row): Agent | undefined {
+  const a = row.launched_by ? getAgent(row.launched_by) : undefined;
+  if (a && !a.retired_at && memberGroup(a)?.id === row.group_id) return a;
+  const g = getGroup(row.group_id);
+  return g ? leadInstanceOf(g) : undefined;
+}
+
+/** May this agent steer the workspace: its launcher, or the group lead (oversight). */
+function mustControl(agent: Agent, group: Group, row: Row) {
+  if (ledGroup(agent)?.id === group.id || row.launched_by === agent.id) return;
+  const by = launcherOf(row);
+  throw new Error(`"${row.title}" was launched by ${by?.name ?? "another member"}, who steers it (so does the group lead): ask them, or post in #${group.name}.`);
+}
+
+/**
+ * What a workspace's creator limits it to, for any instance in its tree: the crew it may be staffed from and the
+ * repos it may use. The creator is its launcher's role (the group lead's role for older rows); read live.
+ */
+export function workspaceLimits(agent: Agent): { creator: Agent; crewId: string | null; crewName: string } | undefined {
+  const row = workspaceOf(agent);
+  if (!row) return undefined;
+  const g = getGroup(row.group_id);
+  const roleId = (row.launched_by ? getAgent(row.launched_by)?.base_agent_id : null) ?? g?.lead_agent_id;
+  const creator = roleId ? getAgent(roleId) : undefined;
+  if (!creator) return undefined;
+  const crewId = crewIdOf(creator);
+  return { creator, crewId, crewName: crewName(crewId) };
+}
+
+/** A refusal when the workspace's creator can't use this repo (null: fine, or not workspace work). */
+export function repoRefusal(agent: Agent, repo: Repo): string | null {
+  const lim = workspaceLimits(agent);
+  if (!lim || roleAllowed(repo, lim.creator)) return null;
+  return `${repo.name} isn't available in this workspace: ${lim.creator.name}, who launched it, isn't allowed to use it, so work launched from the group can't either.`;
+}
+addRepoGuard(repoRefusal);
+
+/** A refusal when a workspace's agent tries to staff someone outside the creator's crew (null: fine). */
+export function staffRefusal(from: Agent, target: Agent): string | null {
+  const lim = workspaceLimits(from);
+  if (!lim || crewIdOf(target) === lim.crewId) return null;
+  return `${target.name} is in ${crewName(crewIdOf(target))}. This workspace was launched by ${lim.creator.name}, who leads ${lim.crewName}, so it can only be staffed from ${lim.crewName}.`;
 }
 
 /** The workspace (row) an instance works in, if its work was launched from a group. */
@@ -96,8 +163,9 @@ function mustWorkspace(group: Group, ref: string): Row {
 }
 
 export function launchWorkspace(agent: Agent, taskId: string, input: { title?: unknown; brief?: unknown; lead?: unknown; repos?: unknown; after?: unknown }) {
-  const group = ledGroup(agent);
-  if (!group) throw new Error("Only a group's lead, in its group, launches workspaces.");
+  const group = memberGroup(agent);
+  if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
+  const isLead = ledGroup(agent) !== undefined;
   const title = String(input.title ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
   const brief = String(input.brief ?? "").trim();
   if (!title) throw new Error("Give the workspace a short title (it's the roadmap step too)");
@@ -111,13 +179,14 @@ export function launchWorkspace(agent: Agent, taskId: string, input: { title?: u
     ? listAgents().find((a) => !a.base_agent_id && !a.builtin && (a.slug === ref || a.name.toLowerCase() === ref))
     : getAgent(agent.base_agent_id!);
   if (!role || role.base_agent_id || role.builtin) throw new Error(`No agent called "${input.lead}"`);
-  if (!sameCrew(agent, role)) throw new Error(`${role.name} is in ${crewName(crewIdOf(role))}, not your crew: staff workspaces from your own crew`);
+  if (!sameCrew(agent, role)) throw new Error(`${role.name} is in ${crewName(crewIdOf(role))}, not the crew you lead (${crewName(crewIdOf(agent))}): staff workspaces from your own crew`);
   const repos = [...new Set((Array.isArray(input.repos) ? input.repos : []).map((x) => String(x).trim()).filter(Boolean))];
   for (const n of repos) {
     const repo = getRepo(n);
     if (!repo || repo.status === "archived") throw new Error(`No repo called "${n}"`);
     if (repo.status !== "ready") throw new Error(`${repo.name} isn't ready (${repo.status})`);
     if (!roleAllowed(repo, role)) throw new Error(`${role.name} isn't allowed to use ${repo.name}`);
+    if (!roleAllowed(repo, agent)) throw new Error(`${repo.name}: you aren't allowed to use it, so a workspace you launch can't either`);
   }
 
   // The step first (it can fail on a bad "after"), then the workspace.
@@ -137,13 +206,13 @@ export function launchWorkspace(agent: Agent, taskId: string, input: { title?: u
     run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), inst.id);
     throw e;
   }
-  run(`INSERT INTO group_workspaces (id, group_id, root_id, item_id, title, created_at) VALUES (?, ?, ?, ?, ?, ?)`, newId(), group.id, inst.id, item, title, now());
+  run(`INSERT INTO group_workspaces (id, group_id, root_id, item_id, title, created_at, launched_by) VALUES (?, ?, ?, ?, ?, ?, ?)`, newId(), group.id, inst.id, item, title, now(), agent.id);
   for (const n of repos) bindRepo(inst, n);
-  // The group lead reads it like linked work (progress, conversation, documents).
+  // The launcher reads it like linked work (progress, conversation, documents).
   try { addLink(agent.id, inst.id); } catch (e) { console.error("groupWork: link", e); }
   enqueueTask({
     agentId: inst.id, threadId: dmThreadOf(inst.id)!, source: "agent", title,
-    prompt: `[agentbox] Workspace from ${agent.name}, the lead of #${group.name} (${agent.title})
+    prompt: `[agentbox] Workspace from ${agent.name}, ${isLead ? "the lead of" : "a member of"} #${group.name} (${agent.title})
 
 Title: ${title}
 
@@ -167,6 +236,7 @@ export function workspacesView(groupId: string) {
     const maps = root ? roadmapsOf(root.id).map((m: any) => ({ title: m.title, ...counts(itemsOf(m.id)) })) : [];
     return {
       id: r.id, title: r.title, root_id: r.root_id, item_id: r.item_id, created_at: r.created_at,
+      launched_by: launcherOf(r)?.name ?? null,
       question: r.question, step: items.find((i) => i.id === r.item_id)?.status ?? null,
       lead: root ? instanceSummary(root) : null, roadmaps: maps,
     };
@@ -180,22 +250,23 @@ function describe(groupId: string) {
     const l = w.lead;
     const state = !l ? "deleted" : l.status === "done" ? "finished" : `${l.status}${l.current ? `, on "${l.current}"` : ""}${l.queued ? `, ${l.queued} queued` : ""}`;
     const maps = w.roadmaps.map((m) => `${m.title} ${m.done}/${m.total}${m.blocked ? ` (${m.blocked} blocked)` : ""}`).join("; ");
-    return `- "${w.title}" — ${l?.name ?? "?"}: ${state}${maps ? ` · roadmap ${maps}` : ""}${w.question ? ` · ASKS YOU: ${w.question}` : ""} (id ${w.root_id})`;
+    return `- "${w.title}" — ${l?.name ?? "?"} (launched by ${w.launched_by ?? "?"}): ${state}${maps ? ` · roadmap ${maps}` : ""}${w.question ? ` · ASKS YOU: ${w.question}` : ""} (id ${w.root_id})`;
   }).join("\n");
 }
 
 /** Instructions or an answer to a workspace's lead, as a task: its reply comes back to the group lead. */
 export function messageWorkspace(agent: Agent, taskId: string, ref: string, text: string) {
-  const group = ledGroup(agent);
-  if (!group) throw new Error("Only a group's lead, in its group, does this.");
+  const group = memberGroup(agent);
+  if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
   const row = mustWorkspace(group, ref);
+  mustControl(agent, group, row);
   const root = getAgent(row.root_id);
   if (!root || root.retired_at) throw new Error(`"${row.title}" is finished`);
   const body = String(text ?? "").trim();
   if (!body) throw new Error("Say what they should do");
   enqueueTask({
     agentId: root.id, threadId: dmThreadOf(root.id)!, source: "agent", title: `From #${group.name}: ${body.split("\n")[0].slice(0, 80)}`,
-    prompt: `[agentbox] From ${agent.name}, the lead of #${group.name}, who oversees this workspace:\n\n${body}\n\nYour reply goes back to ${agent.name}.`,
+    prompt: `[agentbox] From ${agent.name}, ${ledGroup(agent) ? "the lead of" : "a member of"} #${group.name}, who ${row.launched_by === agent.id ? "launched and oversees" : "oversees"} this workspace:\n\n${body}\n\nYour reply goes back to ${agent.name}.`,
     fromAgentId: agent.id, parentTaskId: null, depth: 1,
     input: { author: agent.id, content: body },
   });
@@ -205,19 +276,20 @@ export function messageWorkspace(agent: Agent, taskId: string, ref: string, text
 }
 
 export function finishWorkspace(agent: Agent, ref: string) {
-  const group = ledGroup(agent);
-  if (!group) throw new Error("Only a group's lead, in its group, does this.");
+  const group = memberGroup(agent);
+  if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
   const row = mustWorkspace(group, ref);
+  mustControl(agent, group, row);
   finishTree(row.root_id);
   setStep(row, { status: "done", note: "" });
   changed(group.id);
   return row;
 }
 
-/** The group lead's note in the group: posted as itself, nobody woken. */
+/** A member's note in the group: posted as itself, nobody woken. */
 export function postToGroup(agent: Agent, text: string) {
-  const group = ledGroup(agent);
-  if (!group) throw new Error("Only a group's lead does this.");
+  const group = memberGroup(agent);
+  if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
   const content = String(text ?? "").trim();
   if (!content) throw new Error("Nothing to post");
   const message = { id: newId(), thread_id: group.id, author: agent.id, task_id: null, content, created_at: now() };
@@ -237,13 +309,14 @@ export function askGroupLead(agent: Agent, taskId: string, question: string): st
   if (!row) return null;
   const group = getGroup(row.group_id);
   if (!group?.lead_agent_id) return null;
-  let lead: Agent;
-  try { lead = groupInstance(group, group.lead_agent_id); } catch { return null; }
+  // The launcher answers first; when its instance is gone, the group lead.
+  let lead: Agent | undefined = launcherOf(row);
+  if (!lead) { try { lead = groupInstance(group, group.lead_agent_id); } catch { return null; } }
   if (lead.id === agent.id) return null;
   const from = taskRow(taskId);
   const t = enqueueTask({
     agentId: lead.id, threadId: dmThreadOf(lead.id)!, source: "agent", title: `Question from "${row.title}"`,
-    prompt: `[agentbox] ${agent.name} (${agent.title}) in the workspace "${row.title}" (one #${group.name} launched) needs a decision:
+    prompt: `[agentbox] ${agent.name} (${agent.title}) in the workspace "${row.title}" (one ${lead.id === leadInstanceOf(group)?.id ? "" : "a member of "}#${group.name} launched) needs a decision:
 
 ${question}
 
@@ -262,20 +335,21 @@ ${agent.name} with what to do meanwhile.`,
 
 // --- what the agents are told ----------------------------------------------------------------------
 
-/** For the lead of a group: how to run workspaces from it. In its instructions every turn. */
+/** For the group's lead and its crew leads, in the group: how to run workspaces from it (the lead's variant adds oversight). */
 export function groupLeadNote(agent: Agent): string {
-  const group = ledGroup(agent);
+  const group = memberGroup(agent);
   if (!group) return "";
+  const isLead = ledGroup(agent) !== undefined;
   const ws = rowsOf(group.id).filter(isLive).length;
-  return `## You lead #${group.name}
-The owner sets the direction in #${group.name}; you turn it into work and run it. When the owner asks for items or
+  return `## ${isLead ? `You lead #${group.name}` : `You're a crew lead in #${group.name}`}
+The owner sets the direction in #${group.name}; ${isLead ? "you turn it into work and run it" : "you, as a crew lead, can turn it into work and run it"}. When the owner asks for items or
 areas to be worked on, give each independent one its own **workspace**: \`mcp__team__launch_workspace\` (a short
 title, a complete brief, who leads it from your crew, repos). Each is a step on the group's roadmap, which agentbox
-keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live at once (now ${ws}).
+keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live at once for the whole group (now ${ws}).
 - Follow them: \`mcp__team__list_workspaces\`, and \`mcp__team__read_linked_work\` for one's progress or conversation.
-- Steer them: \`mcp__team__message_workspace\` (their reply comes back to you). Close one that's done with
-  \`mcp__team__finish_workspace\`.
-- Their questions come to you first. Decide what you can; only the owner's own calls go to \`mcp__team__ask_owner\`.
+- Steer the ones you launched: \`mcp__team__message_workspace\` (their reply comes back to you). Close one that's done with
+  \`mcp__team__finish_workspace\`.${isLead ? " As the group's lead you can steer and finish any member's workspace too." : " Other crew leads' workspaces are theirs (and the lead's) to steer."}
+- Questions from a workspace you launched come to you first. Decide what you can; only the owner's own calls go to \`mcp__team__ask_owner\`.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
@@ -286,10 +360,12 @@ export function workspaceNote(agent: Agent): string {
   const row = workspaceOf(agent);
   if (!row) return "";
   const group = getGroup(row.group_id);
+  const by = launcherOf(row);
   const lead = group?.lead_agent_id ? getAgent(group.lead_agent_id) : undefined;
+  const who = by?.name ?? lead?.name ?? "the group's lead";
   return `## This workspace comes from #${group?.name ?? "a group"}
-"${row.title}" was launched by ${lead?.name ?? "the group's lead"}, who leads #${group?.name ?? "the group"} for the owner and oversees this work.
-mcp__team__ask_owner reaches ${lead?.name ?? "that lead"} first; they answer, or take it to the owner if it's truly theirs.
+"${row.title}" was launched by ${who}, a member of #${group?.name ?? "the group"} (it works for the owner), who oversees this work${lead && by && by.base_agent_id !== group?.lead_agent_id ? `; ${lead.name}, the group's lead, oversees it too` : ""}.
+mcp__team__ask_owner reaches ${who} first; they answer, or take it to the owner if it's truly theirs.
 `;
 }
 
@@ -301,10 +377,10 @@ subscribe((e) => {
     const row = get<Row>(`SELECT * FROM group_workspaces WHERE root_id = ?`, e.agentId);
     if (row) {
       setStep(row, { status: "done", note: "" });
-      // The group lead's reading link frees up for the next workspace (links are capped).
+      // The launcher's (and the lead's) reading link frees up for the next workspace (links are capped).
       const g = getGroup(row.group_id);
-      const lead = g?.lead_agent_id ? listAgents().find((a) => a.base_agent_id === g.lead_agent_id && a.created_by === `group:${g.id}`) : undefined;
-      if (lead) for (const l of linksOf(lead.id).links.filter((l) => l.work.id === row.root_id && !l.via_group && !l.via_department)) { try { removeLink(l.id); } catch { /* already gone */ } }
+      const holders = [row.launched_by ? getAgent(row.launched_by) : undefined, g ? leadInstanceOf(g) : undefined].filter((a): a is Agent => !!a);
+      for (const lead of holders) for (const l of linksOf(lead.id).links.filter((l) => l.work.id === row.root_id && !l.via_group && !l.via_department)) { try { removeLink(l.id); } catch { /* already gone */ } }
       changed(row.group_id);
     }
   }
