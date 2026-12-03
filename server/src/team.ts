@@ -17,7 +17,7 @@ import { isOrchestrator } from "./roleGuards.ts";
 import { crewIdOf, crewName, crewmates, sameCrew } from "./crews.ts";
 import { linksOf, readLinked } from "./linkedWork.ts";
 import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from "./departments.ts";
-import { askGroupLead, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
+import { askGroupLead, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
 import { cachedIntegrations, isConnected, mappedIntegrations } from "./integrations.ts";
 import { LIMITS as PLAN_LIMITS, decidePlan, getPlan, plansFor, submitPlan, type Decision } from "./plans.ts";
@@ -99,6 +99,8 @@ function check(h: Handoff): string | Agent {
   if (!role?.builtin && !isSetupAgent(h.from) && !sameCrew(h.from, target)) {
     return `${target.name} is in ${crewName(crewIdOf(target))}, not your crew (${crewName(crewIdOf(h.from))}), so you can't hand it work or message it. Your crew: ${names}. If this needs another crew's skills, say so in your reply to the owner.`;
   }
+  // Inside a workspace a group launched, only the creator's crew can be staffed.
+  if (!role?.builtin && !isSetupAgent(h.from)) { const refusal = staffRefusal(h.from, target); if (refusal) return refusal; }
   // A message to an agent goes to its live instance in your work, if there's exactly one.
   if (h.kind === "message" && !target.base_agent_id) {
     const live = listAgents().filter((a) => a.base_agent_id === target!.id && a.created_by === h.from.id);
@@ -138,6 +140,8 @@ export function handOff(h: Handoff) {
     if (!repo || repo.status === "archived") throw new Error(`No repo called "${name}"`);
     if (repo.status !== "ready") throw new Error(`${repo.name} isn't ready (${repo.status})`);
     if (!roleAllowed(repo, role)) throw new Error(`${role.name} isn't allowed to use ${repo.name}`);
+    const refusal = repoRefusal(h.from, repo);
+    if (refusal) throw new Error(refusal);
   }
   // Delegating to an agent (role) starts a fresh instance for this one task; delegating to an
   // instance sends it a follow-up in its own conversation. A planning agent (tech-lead) is
@@ -592,6 +596,7 @@ export function teamTools(agent: Agent, taskId: string) {
         async ({ name }) => {
           if (!agent.base_agent_id) return refuse("Repos are used by tasks (instances).");
           let repo: Repo | undefined = getRepo(name);
+          { const found = getRepo(name); const refusal = found && repoRefusal(agent, found); if (refusal) return refuse(refusal); }
           if (repo && repo.status === "ready" && roleAllowed(repo, agent) && (!repo.last_fetch_at || Date.now() - Date.parse(repo.last_fetch_at) > 5 * 60_000)) {
             // Can agentbox still fetch it? If not, ask for access (the worktree still works from the last fetch).
             try { repo = await fetchRepo(name); } catch (e: any) {

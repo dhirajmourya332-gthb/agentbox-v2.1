@@ -501,6 +501,11 @@ export function updateRepo(name: string, patch: RepoPatch): Repo {
 const shortId = (instanceId: string) => instanceId.replace(/-/g, "").slice(0, 8);
 const live = (instanceId: string) => { const a = getAgent(instanceId); return !!a && !a.retired_at; };
 
+/** Extra limits on who may bind a repo (group workspaces: the creator's access); returns a refusal or null. */
+type RepoGuard = (agent: Agent, repo: Repo) => string | null;
+const guards: RepoGuard[] = [];
+export const addRepoGuard = (g: RepoGuard) => { guards.push(g); };
+
 function mustUsable(repo: Repo | undefined, name: string, agent: Agent): Repo {
   if (!repo || repo.status === "archived") {
     const names = listRepos({ archived: false }).filter((r) => r.status === "ready" && roleAllowed(r, agent)).map((r) => r.name);
@@ -508,6 +513,7 @@ function mustUsable(repo: Repo | undefined, name: string, agent: Agent): Repo {
   }
   if (!agent.base_agent_id) throw new Error("Repos are used by tasks (instances), not by roles");
   if (!roleAllowed(repo, agent)) throw new Error(`${getAgent(roleOf(agent))?.name ?? "This role"} isn't allowed to use ${repo.name} (the owner limits it to: ${repo.allowed_roles.map((id) => getAgent(id)?.name ?? id).join(", ")})`);
+  for (const g of guards) { const refusal = g(agent, repo); if (refusal) throw new Error(refusal); }
   if (repo.status !== "ready") throw new Error(`${repo.name} isn't ready (${repo.status}${repo.error ? `: ${repo.error}` : ""})`);
   return repo;
 }

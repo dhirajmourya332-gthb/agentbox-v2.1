@@ -37,6 +37,7 @@ const RM = await import("../src/roadmaps.ts");
 const W = await import("../src/work.ts");
 const L = await import("../src/linkedWork.ts");
 const RU = await import("../src/runner.ts");
+const RP = await import("../src/repos.ts");
 const Fastify = (await import("fastify")).default;
 const app = Fastify();
 GW.registerGroupWorkRoutes(app);
@@ -95,7 +96,7 @@ test("tools are visible to the group lead and crew leads only", async () => {
 });
 
 test("launching: a top-level workspace led from the crew, a step on the group roadmap, a brief, a link to read it", async () => {
-  assert.match((await call(lead, "launch_workspace", { title: "CAD", brief: "x", lead: "cad" })).text, /not your crew/);
+  assert.match((await call(lead, "launch_workspace", { title: "CAD", brief: "x", lead: "cad" })).text, /not the crew you lead/);
   const r = await call(lead, "launch_workspace", { title: "Payments: dead code", brief: "Remove dead code in payments. Done = PR merged." });
   assert.equal(r.error, false, r.text);
   ws = A.listAgents().find((a) => a.label === "Payments: dead code")!;
@@ -239,4 +240,57 @@ test("a workspace's retirement frees the launcher's reading link", async () => {
   run(`UPDATE tasks SET status = 'done' WHERE agent_id = ?`, w.id);
   W.finishTree(w.id);
   assert.equal(L.linksOf(m.id).links.some((l: any) => l.work.id === w.id), false);
+});
+
+test("a workspace is staffed and given repos only from what its creator (a crew lead) has", async () => {
+  const devLead = mk("dev-lead"), devHelper = mk("dev-helper"), ext = mk("ext-agent");
+  C.createCrew({ name: "Dev", members: [devLead.id, devHelper.id] });
+  C.createCrew({ name: "Ext", members: [ext.id] });
+  C.updateCrew(A.getAgent(devLead.id)!.crew_id as string, { lead_role_id: devLead.id });
+  const repo = (name: string, roles: string[]) => run(`INSERT INTO repos (id, name, url, provider, status, allowed_roles, created_at) VALUES (?, ?, 'https://x/r.git', 'github', 'ready', ?, ?)`, newId(), name, JSON.stringify(roles), now());
+  repo("open-repo", []);
+  repo("dev-repo", [devLead.id, devHelper.id]);
+  repo("locked-repo", [devHelper.id, techLead.id]); // the helper may use it, the crew lead (creator) may not
+  const g5 = G.createGroup({ name: "dev", purpose: "", members: [techLead.id, devLead.id], lead: techLead.id });
+  const creator = G.groupInstance(g5, devLead.id);
+
+  // At launch: staff from the creator's crew, repos the creator can use.
+  assert.match((await call(creator, "launch_workspace", { title: "Ext", brief: "b", lead: "ext-agent" }, g5.id)).text, /not the crew you lead/);
+  const bad = await call(creator, "launch_workspace", { title: "Locked", brief: "b", lead: "dev-helper", repos: ["locked-repo"] }, g5.id);
+  assert.equal(bad.error, true);
+  assert.match(bad.text, /locked-repo: you aren't allowed to use it/);
+  assert.equal((await call(creator, "launch_workspace", { title: "Dev work", brief: "b", repos: ["dev-repo"] }, g5.id)).error, false);
+  const w = A.listAgents().find((a) => a.label === "Dev work")!;
+  const wsLead = w;
+
+  // Inside the workspace: in-crew delegation works, out-of-crew (the Software crew, another crew) is refused naming the crew.
+  const inWs = async (name: string, args: any) => call(wsLead, name, args, A.dmThreadOf(wsLead.id)!);
+  const ok = await inWs("delegate_task", { to: "dev-helper", title: "Do it", instructions: "x" });
+  assert.equal(ok.error, false, ok.text);
+  const out = await inWs("delegate_task", { to: "coder", title: "Do it", instructions: "x" });
+  assert.equal(out.error, true);
+  assert.match(out.text, /not your crew|can only be staffed from Dev/);
+  const hand = A.listAgents().find((a) => a.base_agent_id === devHelper.id && a.created_by === wsLead.id)!;
+  // The same rule holds one level down (the helper delegating on), and with the creator's crew named.
+  const deeper = await call(hand, "delegate_task", { to: "tech-lead", title: "x", instructions: "x" }, A.dmThreadOf(hand.id)!);
+  assert.equal(deeper.error, true);
+  assert.match(deeper.text, /Dev/);
+  assert.match(GW.staffRefusal(hand, A.getAgent(ext.id)!)!, /launched by dev-lead#?\d*.*leads Dev.*only be staffed from Dev|can only be staffed from Dev/s);
+  assert.equal(GW.staffRefusal(hand, A.getAgent(devHelper.id)!), null);
+
+  // Repos inside the workspace: refused when the creator can't use it, even though the helper's own role can.
+  const useLocked = await call(hand, "use_repo", { name: "locked-repo" }, A.dmThreadOf(hand.id)!);
+  assert.equal(useLocked.error, true);
+  assert.match(useLocked.text, /isn't available in this workspace: dev-lead/);
+  assert.throws(() => RP.bindRepo(hand, "locked-repo"), /isn't available in this workspace/);
+  assert.equal((await inWs("delegate_task", { to: "dev-helper", title: "Again", instructions: "x", repos: ["locked-repo"] })).error, true);
+  assert.ok(RP.bindRepo(hand, "dev-repo"), "a repo the creator can use binds");
+
+  // Outside a workspace nothing changes: the helper may bind the locked repo, and crew-level delegation is as before.
+  const own = A.spawnInstance(devHelper.id, { label: "Own", createdBy: "owner" });
+  assert.ok(RP.bindRepo(own, "locked-repo"));
+  const ownLead = A.spawnInstance(devLead.id, { label: "OwnLead", createdBy: "owner" });
+  assert.equal((await call(ownLead, "delegate_task", { to: "dev-helper", title: "t", instructions: "x" }, A.dmThreadOf(ownLead.id)!)).error, false);
+  assert.match((await call(ownLead, "delegate_task", { to: "coder", title: "t", instructions: "x" }, A.dmThreadOf(ownLead.id)!)).text, /not your crew/);
+  assert.equal((await call(lead, "delegate_task", { to: "coder", title: "t", instructions: "x" }, A.dmThreadOf(lead.id)!)).error, false);
 });

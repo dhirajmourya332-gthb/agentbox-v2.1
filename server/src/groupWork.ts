@@ -5,7 +5,7 @@ import { dmThreadOf, getAgent, listAgents, rootOf, spawnInstance, type Agent } f
 import { enqueueTask, taskRow } from "./runner.ts";
 import { getGroup, groupInstance, type Group } from "./groups.ts";
 import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
-import { bindRepo, getRepo, roleAllowed } from "./repos.ts";
+import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
 import { crewIdOf, crewLead, crewName, sameCrew } from "./crews.ts";
 import { addLink, linksOf, removeLink } from "./linkedWork.ts";
 import { finishTree, instanceSummary } from "./work.ts";
@@ -88,6 +88,36 @@ function mustControl(agent: Agent, group: Group, row: Row) {
   throw new Error(`"${row.title}" was launched by ${by?.name ?? "another member"}, who steers it (so does the group lead): ask them, or post in #${group.name}.`);
 }
 
+/**
+ * What a workspace's creator limits it to, for any instance in its tree: the crew it may be staffed from and the
+ * repos it may use. The creator is its launcher's role (the group lead's role for older rows); read live.
+ */
+export function workspaceLimits(agent: Agent): { creator: Agent; crewId: string | null; crewName: string } | undefined {
+  const row = workspaceOf(agent);
+  if (!row) return undefined;
+  const g = getGroup(row.group_id);
+  const roleId = (row.launched_by ? getAgent(row.launched_by)?.base_agent_id : null) ?? g?.lead_agent_id;
+  const creator = roleId ? getAgent(roleId) : undefined;
+  if (!creator) return undefined;
+  const crewId = crewIdOf(creator);
+  return { creator, crewId, crewName: crewName(crewId) };
+}
+
+/** A refusal when the workspace's creator can't use this repo (null: fine, or not workspace work). */
+export function repoRefusal(agent: Agent, repo: Repo): string | null {
+  const lim = workspaceLimits(agent);
+  if (!lim || roleAllowed(repo, lim.creator)) return null;
+  return `${repo.name} isn't available in this workspace: ${lim.creator.name}, who launched it, isn't allowed to use it, so work launched from the group can't either.`;
+}
+addRepoGuard(repoRefusal);
+
+/** A refusal when a workspace's agent tries to staff someone outside the creator's crew (null: fine). */
+export function staffRefusal(from: Agent, target: Agent): string | null {
+  const lim = workspaceLimits(from);
+  if (!lim || crewIdOf(target) === lim.crewId) return null;
+  return `${target.name} is in ${crewName(crewIdOf(target))}. This workspace was launched by ${lim.creator.name}, who leads ${lim.crewName}, so it can only be staffed from ${lim.crewName}.`;
+}
+
 /** The workspace (row) an instance works in, if its work was launched from a group. */
 export function workspaceOf(agent: Agent): Row | undefined {
   if (!agent.base_agent_id) return undefined;
@@ -149,13 +179,14 @@ export function launchWorkspace(agent: Agent, taskId: string, input: { title?: u
     ? listAgents().find((a) => !a.base_agent_id && !a.builtin && (a.slug === ref || a.name.toLowerCase() === ref))
     : getAgent(agent.base_agent_id!);
   if (!role || role.base_agent_id || role.builtin) throw new Error(`No agent called "${input.lead}"`);
-  if (!sameCrew(agent, role)) throw new Error(`${role.name} is in ${crewName(crewIdOf(role))}, not your crew: staff workspaces from your own crew`);
+  if (!sameCrew(agent, role)) throw new Error(`${role.name} is in ${crewName(crewIdOf(role))}, not the crew you lead (${crewName(crewIdOf(agent))}): staff workspaces from your own crew`);
   const repos = [...new Set((Array.isArray(input.repos) ? input.repos : []).map((x) => String(x).trim()).filter(Boolean))];
   for (const n of repos) {
     const repo = getRepo(n);
     if (!repo || repo.status === "archived") throw new Error(`No repo called "${n}"`);
     if (repo.status !== "ready") throw new Error(`${repo.name} isn't ready (${repo.status})`);
     if (!roleAllowed(repo, role)) throw new Error(`${role.name} isn't allowed to use ${repo.name}`);
+    if (!roleAllowed(repo, agent)) throw new Error(`${repo.name}: you aren't allowed to use it, so a workspace you launch can't either`);
   }
 
   // The step first (it can fail on a bad "after"), then the workspace.
