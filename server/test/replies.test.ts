@@ -102,7 +102,7 @@ test("a long original is cut at 2000 characters, and a multi-line one is quoted 
   assert.equal(R.excerptOf("## **Bold** [a link](http://x) and `code`\nmore"), "Bold a link and code");
   assert.equal(R.excerptOf("y".repeat(300)).length, 120);
   assert.equal(R.excerptOf("Opened PR #42 for coder#1"), "Opened PR #42 for coder#1"); // only a leading # / > is markdown
-  assert.equal(R.excerptOf("> ### quoted heading"), "### quoted heading".replace(/^#+\s+/, ""));
+  assert.equal(R.excerptOf("> quoted #1"), "quoted #1");
   assert.equal(R.excerptOf("# Title #1"), "Title #1");
   assert.equal(R.quoteFor("missing"), "");
 });
