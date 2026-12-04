@@ -16,6 +16,8 @@ import { useStore } from "../store.tsx";
 import { Avatar, Icon, Markdown, Spinner, StatusGlyph, relTime, useEscToStop } from "../components/ui.tsx";
 import { WorkLog } from "./AgentChat.tsx";
 import { DocumentReader } from "./Documents.tsx";
+import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
+import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
 
 /**
@@ -35,6 +37,7 @@ export function Room({ id }: { id: string }) {
     try { localStorage.setItem("room.filters", next ? "open" : "closed"); } catch { /* fine without it */ }
   };
   const [panel, setPanel] = useState(true);
+  const [reply, setReply] = useReplyTarget(id);
 
   // Membership comes from the server; refetch when the work list changes (tasks started/finished).
   const signature = JSON.stringify([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m.status]) ?? []);
@@ -116,10 +119,13 @@ export function Room({ id }: { id: string }) {
           ))}
         </nav>
 
-        <RoomTimeline>
-          <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
-            taskById={taskById} visible={visible} />
-        </RoomTimeline>
+        <ReplyProvider arm={setReply} has={(mid) => merged.msgs.some((m) => m.id === mid)}
+          jump={(mid) => { setFilter(null); jumpTo(mid); }}>
+          <RoomTimeline>
+            <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
+              taskById={taskById} visible={visible} />
+          </RoomTimeline>
+        </ReplyProvider>
 
         <LiveBar
           items={Object.values(progress).filter((p) => p.root_id === id && visible(p.agent_id))}
@@ -128,7 +134,7 @@ export function Room({ id }: { id: string }) {
           labelOf={members.length > 1 ? (aid) => member(aid)?.label : undefined}
         />
 
-        {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} />}
+        {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} reply={reply} onReplyDone={() => setReply(null)} onShow={(mid) => { setFilter(null); jumpTo(mid); }} />}
         {done && <p className="composer-hint" style={{ padding: "12px 24px 20px", margin: 0, maxWidth: "none", textAlign: "center" }}>This task room is done; its history stays readable.</p>}
       </section>
       {panel && <RoomPanel id={id} members={members} workspace={view.workspace} onClose={() => setPanel(false)} />}
@@ -167,7 +173,7 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
             // A guest the owner shared this work with (shares.ts): "guest:<name>".
             const guest = m.author.startsWith("guest:") ? m.author.slice(6) : null;
             return (
-              <div key={m.id} className="msg" data-msg-id={m.id} data-author={m.author}>
+              <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author={m.author}>
                 {m.author === "user"
                   ? <span className="avatar you-avatar" style={{ width: 28, height: 28, fontSize: 12 }} aria-hidden="true">You</span>
                   : guest ? <span className="avatar you-avatar guest-avatar" style={{ width: 28, height: 28, fontSize: 12 }} aria-hidden="true">{guest.slice(0, 1).toUpperCase()}</span>
@@ -181,7 +187,9 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
                     {!isReply && task?.source === "agent" && <span className="hint">handed off</span>}
                     {!isReply && task?.source === "result" && <span className="hint">reported back</span>}
                     <time dateTime={m.created_at}>{relTime(m.created_at)}</time>
+                    <ReplyButton id={m.id} author={m.author === "user" ? "You" : guest ? `${guest} (guest)` : author?.name ?? "agent"} content={m.content} />
                   </div>
+                  <QuoteChip message={m} />
                   {isReply && task && <WorkLog task={task} steps={steps.filter((s) => s.task_id === task.id)} />}
                   <div className={!isReply && task && task.source !== "user" ? "handoff" : undefined}>
                     <Markdown text={m.content} home={author?.home} />
@@ -223,6 +231,7 @@ export function RoomTimeline({ children }: { children: React.ReactNode }) {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
+  useFocusMessage(stick);
   return (
     <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions"
       onScroll={() => { const el = ref.current!; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
@@ -232,7 +241,8 @@ export function RoomTimeline({ children }: { children: React.ReactNode }) {
   );
 }
 
-function RoomComposer({ threadId, lead }: { threadId: string; lead: InstanceSummary }) {
+function RoomComposer({ threadId, lead, reply, onReplyDone, onShow }: { threadId: string; lead: InstanceSummary; reply: ReplyTarget | null; onReplyDone: () => void; onShow: (id: string) => void }) {
+  const [sending, setSending] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -242,23 +252,29 @@ function RoomComposer({ threadId, lead }: { threadId: string; lead: InstanceSumm
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [text]);
+  useEffect(() => { if (reply) ref.current?.focus(); }, [reply?.id]);
   const att = useAttachments();
   const voice = useVoice({ input: ref, text, setText, purpose: "message", agentId: lead.id });
   const send = async () => {
     const v = text.trim();
     const images = att.paths;
     if ((!v && !images.length) || att.uploading) return;
-    setText(""); setError(null);
-    try { await api.send(threadId, v, images); att.clear(); } catch (e: any) { setError(e.message); setText(v); }
+    setText(""); setError(null); setSending(true);
+    try { await api.send(threadId, v, images, reply?.id); att.clear(); onReplyDone(); scrollToLatest(); } catch (e: any) { setError(e.message); setText(v); }
+    setSending(false);
   };
   return (
     <div className="composer-wrap">
+      <ReplyBar target={reply} onCancel={onReplyDone} onShow={onShow} busy={sending} />
       <AttachmentStrip a={att} />
       <VoiceStatus v={voice} />
       <div className={`composer${att.dragging ? " dropping" : ""}`} {...att.dropProps}>
-        <textarea ref={ref} rows={1} value={text} placeholder={`Message the room's lead (${lead.name})…`} aria-label="Message the room's lead"
+        <textarea ref={ref} rows={1} value={text} aria-describedby={reply ? "reply-bar-text" : undefined} placeholder={`Message the room's lead (${lead.name})…`} aria-label="Message the room's lead"
           onChange={(e) => setText(e.target.value)} onPaste={att.onPaste}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && reply) { e.preventDefault(); onReplyDone(); return; }
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+          }} />
         <AttachButton a={att} />
         <MicButton v={voice} />
         <button className="btn primary sm" style={{ minHeight: 34 }} disabled={(!text.trim() && !att.paths.length) || att.uploading} onClick={send} aria-label="Send"><Icon name="send" size={14} /></button>

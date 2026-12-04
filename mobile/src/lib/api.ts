@@ -188,8 +188,8 @@ export const api = {
     json<Agent>("POST", "/m/v1/work", { role_id: roleId, text, title, images, tags: tags?.length ? tags : undefined }),
   workTags: () => json<{ tags: { tag: string; n: number }[] }>("GET", "/m/v1/work-tags"),
   setWorkTags: (workId: string, tags: string[]) => json<{ id: string; tags: string[] }>("PATCH", `/m/v1/work/${seg(workId)}/tags`, { tags }),
-  send: (threadId: string, text: string, images?: string[]) =>
-    json<unknown>("POST", `/m/v1/threads/${seg(threadId)}/messages`, { text, images }),
+  send: (threadId: string, text: string, images?: string[], replyTo?: string) =>
+    json<unknown>("POST", `/m/v1/threads/${seg(threadId)}/messages`, { text, images, reply_to: replyTo }),
   stop: (taskId: string) => json<unknown>("POST", `/m/v1/tasks/${seg(taskId)}/stop`),
   finishTask: (instanceId: string, opts?: { close?: boolean }) => json<{ finished: number }>("POST", `/m/v1/agents/${seg(instanceId)}/done`, opts?.close ? { close: true } : undefined),
   pauseAll: (stopRunning: boolean) => json<unknown>("POST", "/m/v1/pause", { stopRunning }),

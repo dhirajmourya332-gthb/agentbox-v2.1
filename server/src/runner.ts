@@ -14,6 +14,7 @@ import { groupLeadNote, workspaceNote } from "./groupWork.ts";
 import { departmentNote } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
 import { afterAgentReply, groupPrompt, isNoReply } from "./groups.ts";
+import { quoteFor, withPreview } from "./replies.ts";
 import { displayState, releaseDisplay, setPaused, useDisplay, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
@@ -85,7 +86,7 @@ export type NewTask = {
   parentTaskId?: string | null;
   depth?: number;
   /** What shows in the thread as the thing the agent is responding to (null: already posted, e.g. groups). */
-  input: { author: string; content: string } | null;
+  input: { author: string; content: string; replyTo?: string | null } | null;
 };
 
 /** Queue a turn for an agent. Turns for one agent run one at a time, in order. */
@@ -103,12 +104,12 @@ export function enqueueTask(t: NewTask) {
     task.parent_task_id, task.depth, task.status, task.created_at,
   );
   if (t.input) {
-    const message = { id: newId(), thread_id: t.threadId, author: t.input.author, task_id: task.id, content: t.input.content, created_at: now() };
+    const message = { id: newId(), thread_id: t.threadId, author: t.input.author, task_id: task.id, content: t.input.content, created_at: now(), reply_to: t.input.replyTo ?? null };
     run(
-      `INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-      message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at,
+      `INSERT INTO messages (id, thread_id, author, task_id, content, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
     );
-    publish({ type: "message.created", message });
+    publish({ type: "message.created", message: withPreview(message) });
   }
   publish({ type: "task.updated", task: taskRow(task.id) });
 
@@ -120,13 +121,13 @@ export function enqueueTask(t: NewTask) {
 }
 
 /** The owner talking to an agent. */
-export function sendMessage(agentId: string, threadId: string, text: string, images: string[] = []) {
+export function sendMessage(agentId: string, threadId: string, text: string, images: string[] = [], replyTo: string | null = null) {
   const firstLine = text.split("\n")[0] || (images.length > 1 ? `${images.length} attachments` : "Attachment");
   const content = displayWithAttachments(text, images);
   return enqueueTask({
-    agentId, threadId, source: "user", prompt: attachmentsForAgent(content),
+    agentId, threadId, source: "user", prompt: quoteFor(replyTo) + attachmentsForAgent(content),
     title: firstLine.length > 80 ? firstLine.slice(0, 77) + "…" : firstLine,
-    input: { author: "user", content },
+    input: { author: "user", content, replyTo },
   });
 }
 
@@ -748,7 +749,7 @@ function postAgentMessage(agent: Agent, task: any, content: string) {
 }
 
 export function threadView(threadId: string) {
-  const messages = all(`SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at, rowid`, threadId);
+  const messages = all<any>(`SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at, rowid`, threadId).map(withPreview);
   const tasks = all(`SELECT * FROM tasks WHERE thread_id = ? ORDER BY created_at`, threadId);
   // Same caps as task rooms: step logs for running and the most recent tasks only.
   const recent = new Set((tasks as any[]).slice(-30).map((t) => t.id));

@@ -1,8 +1,9 @@
-import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { ActivityIndicator, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { ActivityIndicator, BackHandler, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Attachments } from "./Attachments";
 import { T } from "./kit";
+import { ReplyBar, type ReplyTarget } from "./Reply";
 import { usePalette, type Palette } from "./theme";
 import { clock, MicGlyph, type Voice } from "./Voice";
 
@@ -20,7 +21,7 @@ const LINE = 22;
 const BTN = 44;
 
 export function Composer({
-  text, setText, att, voice, onSend, busy, error, placeholder, inputLabel, sendLabel, disabled, above, maxLines = 6,
+  text, setText, att, voice, onSend, busy, error, placeholder, inputLabel, sendLabel, disabled, above, maxLines = 6, reply,
 }: {
   text: string;
   setText: Dispatch<SetStateAction<string>>;
@@ -37,7 +38,17 @@ export function Composer({
   /** Rendered just above the pill (e.g. @mention suggestions). */
   above?: ReactNode;
   maxLines?: number;
+  /** The message being replied to: shows a bar above the pill and focuses the field. */
+  reply?: { target: ReplyTarget; onCancel: () => void; onPress: () => void } | null;
 }) {
+  const input = useRef<TextInput>(null);
+  useEffect(() => { if (reply) input.current?.focus(); }, [reply?.target.id]);
+  // Android back cancels an armed reply before it leaves the screen.
+  useEffect(() => {
+    if (!reply) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => { reply.onCancel(); return true; });
+    return () => sub.remove();
+  }, [reply]);
   const p = usePalette();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardShown();
@@ -83,6 +94,7 @@ export function Composer({
   const status = error ?? pickError;
   return (
     <View style={[st.wrap, { backgroundColor: p.bg, paddingBottom: 8 + (keyboard ? 0 : insets.bottom) }]}>
+      {reply && <ReplyBar target={reply.target} onCancel={reply.onCancel} onPress={reply.onPress} />}
       {above}
       <View style={[st.pill, { backgroundColor: p.surface, borderColor: p.border }]}>
         {att.items.length > 0 && <Thumbs a={att} p={p} />}
@@ -120,6 +132,7 @@ export function Composer({
           <View style={st.row}>
             <RoundButton label="Add images" onPress={() => setSheet(true)} p={p} disabled={busy}><Plus color={p.text} /></RoundButton>
             <TextInput
+              ref={input}
               value={text}
               onChangeText={setText}
               multiline

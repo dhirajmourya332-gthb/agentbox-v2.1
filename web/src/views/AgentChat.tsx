@@ -14,7 +14,8 @@ import { PlanCard, PlanChip } from "../components/Plan.tsx";
 import { ChangesButton, ReviewCard } from "./Changes.tsx";
 import { RoadmapCard, RoadmapStrip } from "../components/Roadmap.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
-import { onFocusRequest } from "../components/focusMessage.ts";
+import { onFocusRequest, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
+import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { SaveSelection } from "../components/Notes.tsx";
 import { LinkWorkButton, LinkedStrip } from "../components/LinkedWork.tsx";
 
@@ -56,6 +57,7 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
   const threadId = threadParam ?? agent.dm_thread_id ?? undefined;
   const isMain = !threadParam || threadParam === agent.dm_thread_id;
   const thread = threadId ? threads[threadId] : undefined;
+  const [reply, setReply] = useReplyTarget(threadId ?? "");
   const [panel, setPanel] = useState(() => {
     try { return localStorage.getItem("agentbox.panel") !== "closed"; } catch { return true; }
   });
@@ -119,10 +121,14 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
         {!isSetup && <RoadmapStrip instanceId={agent.id} />}
         {!isSetup && agent.base_agent_id && <LinkedStrip instanceId={agent.id} />}
         {threadList.length > 1 && <ThreadTabs agent={agent} threads={threadList} current={threadId} />}
-        {thread ? <Timeline agent={agent} thread={thread} live={live} focus={msgParam} /> : <div className="timeline" />}
+        {thread ? (
+          <ReplyProvider arm={setReply} has={(id) => thread.messages.some((m) => m.id === id)} jump={jumpTo}>
+            <Timeline agent={agent} thread={thread} live={live} focus={msgParam} />
+          </ReplyProvider>
+        ) : <div className="timeline" />}
         {/* The work log is already in the timeline here: the bar only says what's happening, and flags a stall. */}
         <LiveBar items={Object.values(progress).filter((p) => p.agent_id === agent.id)} log={false} />
-        {threadId && isMain && !done && <Composer agent={agent} threadId={threadId} empty={!thread || thread.messages.length === 0} />}
+        {threadId && isMain && !done && <Composer agent={agent} threadId={threadId} empty={!thread || thread.messages.length === 0} reply={reply} onReplyDone={() => setReply(null)} />}
         {done && (
           <p className="composer-hint" style={{ padding: "12px 24px 20px", margin: 0, maxWidth: "none", textAlign: "center" }}>
             This task is done; its history stays here. <a href={`#/new/${agent.base_agent_id}`}>Start a new task for {role?.name ?? "this agent"}</a>
@@ -282,26 +288,7 @@ export function Timeline({ agent, thread, live, focus }: {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
-  // A linked message: bring it into view and flash it once it's rendered (then stop following the
-  // bottom). Asked again (the same link clicked after scrolling away), it does it again.
-  const want = useRef<string | null>(focus ?? null);
-  const [, again] = useState(0);
-  useEffect(() => { want.current = focus ?? null; again((n) => n + 1); }, [focus]);
-  useEffect(() => onFocusRequest((id) => { want.current = id; again((n) => n + 1); }), []);
-  useLayoutEffect(() => {
-    const id = want.current;
-    if (!id) return;
-    const el = document.getElementById(`msg-${id}`);
-    if (!el) return; // not rendered yet: tried again after the next render
-    want.current = null;
-    stick.current = false;
-    // Instant: a smooth scroll starts at the bottom, where "follow new output" would pull it back.
-    el.scrollIntoView({ block: "center" });
-    el.classList.remove("msg-flash");
-    void el.offsetWidth; // restart the flash animation
-    el.classList.add("msg-flash");
-    setTimeout(() => el.classList.remove("msg-flash"), 2600);
-  });
+  useFocusMessage(stick, focus);
   const onScroll = () => {
     const el = ref.current!;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -345,6 +332,8 @@ const SOURCE_LABEL: Record<string, string> = { agent: "handed off a task", messa
 function Input({ message, task, active }: { message: Message; task?: Task; active: boolean }) {
   const { everyone } = useStore();
   const [open, setOpen] = useState(task?.source !== "result");
+  // A quote chip pointing at a collapsed report opens it.
+  useEffect(() => task?.source === "result" ? onFocusRequest((id) => { if (id === message.id) setOpen(true); }) : undefined, [message.id, task?.source]);
   // Setup agent cards: an integration's steps, or a proposal waiting for the owner.
   if (["integration", "approval", "setup_request", "plan", "review", "roadmap"].includes(message.author)) {
     return (
@@ -360,10 +349,11 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
   }
   if (message.author === "user") {
     return (
-      <div className="msg" data-msg-id={message.id} data-author="user">
+      <div className="msg" id={`msg-${message.id}`} tabIndex={-1} data-msg-id={message.id} data-author="user">
         <span className="avatar you-avatar" style={{ width: 28, height: 28, fontSize: 12 }} aria-hidden="true">You</span>
         <div>
-          <div className="msg-meta"><strong>You</strong><time dateTime={message.created_at}>{relTime(message.created_at)}</time></div>
+          <div className="msg-meta"><strong>You</strong><time dateTime={message.created_at}>{relTime(message.created_at)}</time><ReplyButton id={message.id} author="You" content={message.content} /></div>
+          <QuoteChip message={message} />
           <div className="prose" style={{ whiteSpace: "pre-wrap" }}>{message.content}</div>
         </div>
       </div>
@@ -373,10 +363,11 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
     // A guest the owner shared this work with (shares.ts).
     const name = message.author.slice(6);
     return (
-      <div className="msg" data-msg-id={message.id} data-author={message.author}>
+      <div className="msg" id={`msg-${message.id}`} tabIndex={-1} data-msg-id={message.id} data-author={message.author}>
         <span className="avatar you-avatar guest-avatar" style={{ width: 28, height: 28, fontSize: 12 }} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
         <div style={{ minWidth: 0 }}>
-          <div className="msg-meta"><strong>{name}</strong><span className="tag">guest</span><time dateTime={message.created_at}>{relTime(message.created_at)}</time></div>
+          <div className="msg-meta"><strong>{name}</strong><span className="tag">guest</span><time dateTime={message.created_at}>{relTime(message.created_at)}</time><ReplyButton id={message.id} author={`${name} (guest)`} content={message.content} /></div>
+          <QuoteChip message={message} />
           <Markdown text={message.content} />
         </div>
       </div>
@@ -400,7 +391,7 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
   }
   const from = everyone.find((a) => a.id === message.author);
   return (
-    <div className="msg" data-msg-id={message.id} data-author={message.author}>
+    <div className="msg" id={`msg-${message.id}`} tabIndex={-1} data-msg-id={message.id} data-author={message.author}>
       {from ? <Avatar name={from.name} color={from.color} size={28} /> : <span className="avatar you-avatar" style={{ width: 28, height: 28 }} />}
       <div style={{ minWidth: 0 }}>
         <div className="msg-meta">
@@ -408,6 +399,7 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
           <span className="hint">{SOURCE_LABEL[task?.source ?? ""] ?? ""}</span>
           <time dateTime={message.created_at}>{relTime(message.created_at)}</time>
           {task && <a className="hint" href={`#/tasks/${task.id}`}>task</a>}
+          <ReplyButton id={message.id} author={from?.name ?? "Deleted agent"} content={message.content} />
         </div>
         <div className={`handoff ${task?.source ?? ""}`}>
           {task?.source === "result" && (
@@ -428,12 +420,13 @@ function Turn({ agent, task, steps, reply, live }: { agent: Agent; task: Task; s
   const running = task.status === "running";
   const content = reply?.content ?? live ?? "";
   return (
-    <div className="msg" id={reply ? `msg-${reply.id}` : undefined} data-msg-id={reply?.id} data-author={agent.id}>
+    <div className="msg" id={reply ? `msg-${reply.id}` : undefined} tabIndex={reply ? -1 : undefined} data-msg-id={reply?.id} data-author={agent.id}>
       <Avatar name={agent.name} color={agent.color} size={28} />
       <div style={{ minWidth: 0 }}>
         <div className="msg-meta">
           <strong>{agent.name}</strong>
           <time dateTime={task.started_at ?? task.created_at}>{relTime(task.started_at ?? task.created_at)}</time>
+          {reply && <ReplyButton id={reply.id} author={agent.name} content={reply.content} />}
         </div>
 
         {task.status === "queued" && (
@@ -522,9 +515,12 @@ function StepRow({ step }: { step: Step }) {
   );
 }
 
-export function Composer({ agent, threadId, empty, starters = STARTERS, placeholder }: {
+export function Composer({ agent, threadId, empty, starters = STARTERS, placeholder, reply = null, onReplyDone }: {
   agent: Agent; threadId: string; empty: boolean; starters?: string[]; placeholder?: string;
+  /** The message being replied to (Reply on a message), and how to clear it once sent or cancelled. */
+  reply?: ReplyTarget | null; onReplyDone?: () => void;
 }) {
+  const [sending, setSending] = useState(false);
   const [text, setText] = useState("");
   const att = useAttachments();
   const [error, setError] = useState<string | null>(null);
@@ -532,6 +528,7 @@ export function Composer({ agent, threadId, empty, starters = STARTERS, placehol
   const voice = useVoice({ input: ref, text, setText, purpose: "message", agentId: agent.id });
 
   useEffect(() => ref.current?.focus(), [agent.id]);
+  useEffect(() => { if (reply) ref.current?.focus(); }, [reply?.id]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -545,15 +542,20 @@ export function Composer({ agent, threadId, empty, starters = STARTERS, placehol
     if ((!v && !images.length) || att.uploading) return;
     setError(null);
     setText("");
+    setSending(true);
     try {
-      await api.send(threadId, v, images);
+      await api.send(threadId, v, images, reply?.id);
       att.clear();
+      onReplyDone?.();
+      scrollToLatest();
     } catch (e: any) {
       setError(e.message);
       setText(v);
     }
+    setSending(false);
   }
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && reply && onReplyDone) { e.preventDefault(); onReplyDone(); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       send();
@@ -567,10 +569,12 @@ export function Composer({ agent, threadId, empty, starters = STARTERS, placehol
           {starters.map((s) => <button key={s} className="pill" onClick={() => send(s)}>{s}</button>)}
         </div>
       )}
+      <ReplyBar target={reply} onCancel={() => onReplyDone?.()} busy={sending} />
       <AttachmentStrip a={att} />
       <VoiceStatus v={voice} />
       <div className={`composer${att.dragging ? " dropping" : ""}`} {...att.dropProps}>
         <textarea ref={ref} rows={1} value={text} placeholder={placeholder ?? `Message ${agent.name}…`} aria-label={`Message ${agent.name}`}
+          aria-describedby={reply ? "reply-bar-text" : undefined}
           onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={att.onPaste} />
         <AttachButton a={att} />
         <MicButton v={voice} />

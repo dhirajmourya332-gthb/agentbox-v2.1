@@ -12,6 +12,7 @@ import { showDialog } from "../ui/dialog";
 import { Avatar, Button, ErrorBox, Screen, Segmented, T } from "../ui/kit";
 import { DocumentsList } from "../ui/Live";
 import { Markdown } from "../ui/Markdown";
+import { canReply, QuoteChip, Replyable, useReplyTarget, type ReplyA11y, type ReplyApi, type ReplyTarget } from "../ui/Reply";
 import { relTime, usePalette } from "../ui/theme";
 import { NOT_AVAILABLE, useFetch } from "../ui/useFetch";
 import { useVoice } from "../ui/Voice";
@@ -54,6 +55,10 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
   const thread = shown.find((t) => t.id === threadId);
   const running = (data?.tasks ?? []).filter((t) => t.status === "running");
   const tasks = useMemo(() => new Map((data?.tasks ?? []).map((t) => [t.id, t])), [data]);
+  const [reply, setReply] = useReplyTarget(threadId);
+  const replyApi: ReplyApi = {
+    arm: setReply, has: (mid) => !!data?.messages.some((m) => m.id === mid), jump: (mid, author) => { chat.current?.scrollToId(mid, author); },
+  };
 
   const rows: Row[] = useMemo(() => {
     if (!data) return [];
@@ -137,27 +142,34 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
                 if (m.author === "system") return <T muted size={13} style={{ textAlign: "center" }}>{m.content}</T>;
                 const mine = m.author === "user";
                 const task = m.task_id ? tasks.get(m.task_id) : undefined;
+                const author = mine ? "You" : nameOf(m.author) ?? "Agent";
                 return (
-                  <View style={[st.msg, mine && { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
-                    <Meta name={mine ? "You" : nameOf(m.author) ?? "Agent"} color={mine ? undefined : colorOf(m.author)} time={m.created_at} />
-                    {mine ? <T selectable>{m.content}</T> : <Markdown text={m.content} />}
-                    {task?.status === "failed" && <T size={13} style={{ color: p.bad }}>✕ {task.error ?? "Failed"}</T>}
-                  </View>
+                  <Replyable api={canReply(m.author) ? replyApi : undefined} id={m.id} author={author} content={m.content}>
+                    {(a11y) => (
+                    <View style={[st.msg, mine && { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
+                      <Meta name={author} color={mine ? undefined : colorOf(m.author)} time={m.created_at} a11y={a11y} />
+                      <QuoteChip m={m} api={replyApi} />
+                      {mine ? <T selectable>{m.content}</T> : <Markdown text={m.content} />}
+                      {task?.status === "failed" && <T size={13} style={{ color: p.bad }}>✕ {task.error ?? "Failed"}</T>}
+                    </View>
+                    )}
+                  </Replyable>
                 );
               }}
             />
           ) : null}
-          {thread?.kind === "dm" && agent && <AgentComposer threadId={thread.id} agentId={agent.id} name={agent.name} onSent={() => chat.current?.scrollToBottom()} />}
+          {thread?.kind === "dm" && agent && <AgentComposer threadId={thread.id} agentId={agent.id} name={agent.name} onSent={() => chat.current?.scrollToBottom()}
+            reply={reply} onReplyDone={() => setReply(null)} onShowReply={(mid, author) => { chat.current?.scrollToId(mid, author); }} />}
         </KeyboardAvoidingView>
       )}
     </Screen>
   );
 }
 
-function Meta({ name, color, note, time }: { name: string; color?: string; note?: string; time?: string }) {
+function Meta({ name, color, note, time, a11y }: { name: string; color?: string; note?: string; time?: string; a11y?: ReplyA11y }) {
   const p = usePalette();
   return (
-    <View style={st.meta}>
+    <View style={st.meta} {...a11y}>
       {color ? <Avatar name={name} color={color} size={18} /> : null}
       <T weight="600" size={14}>{name}</T>
       {note && <T muted size={12}>· {note}</T>}
@@ -166,7 +178,10 @@ function Meta({ name, color, note, time }: { name: string; color?: string; note?
   );
 }
 
-function AgentComposer({ threadId, agentId, name, onSent }: { threadId: string; agentId: string; name: string; onSent: () => void }) {
+function AgentComposer({ threadId, agentId, name, onSent, reply, onReplyDone, onShowReply }: {
+  threadId: string; agentId: string; name: string; onSent: () => void;
+  reply: ReplyTarget | null; onReplyDone: () => void; onShowReply: (id: string, author?: string) => void;
+}) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -179,7 +194,8 @@ function AgentComposer({ threadId, agentId, name, onSent }: { threadId: string; 
     setBusy(true);
     setError(null);
     try {
-      await api.send(threadId, text.trim(), att.paths);
+      await api.send(threadId, text.trim(), att.paths, reply?.id);
+      onReplyDone();
       setText("");
       att.clear();
       voice.dismiss();
@@ -193,7 +209,8 @@ function AgentComposer({ threadId, agentId, name, onSent }: { threadId: string; 
 
   return (
     <Composer text={text} setText={setText} att={att} voice={voice} onSend={send} busy={busy} error={error}
-      placeholder={`Message ${name}…`} inputLabel={`Message ${name}`} sendLabel={`Send to ${name}`} />
+      placeholder={`Message ${name}…`} inputLabel={`Message ${name}`} sendLabel={`Send to ${name}`}
+      reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id, reply.author) } : null} />
   );
 }
 

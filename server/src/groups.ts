@@ -3,6 +3,7 @@ import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { getAgent, listAgents, spawnInstance, type Agent } from "./agents.ts";
 import { enqueueTask } from "./runner.ts";
+import { quoteFor, withPreview } from "./replies.ts";
 
 /**
  * Group chats: the owner and several agents in one thread. A message from the owner goes to
@@ -166,16 +167,16 @@ function trigger(group: Group, roleTargets: string[], why: string) {
 }
 
 /** The owner posts in a group. */
-export function postAsOwner(groupId: string, text: string) {
+export function postAsOwner(groupId: string, text: string, replyTo: string | null = null) {
   const group = getGroup(groupId);
   if (!group) throw new Error("No such group");
   run(`UPDATE threads SET paused_mentions = NULL WHERE id = ?`, groupId);
-  const message = { id: newId(), thread_id: groupId, author: "user", task_id: null, content: text, created_at: now() };
+  const message = { id: newId(), thread_id: groupId, author: "user", task_id: null, content: text, created_at: now(), reply_to: replyTo };
   run(
-    `INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at,
+    `INSERT INTO messages (id, thread_id, author, task_id, content, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
   );
-  publish({ type: "message.created", message });
+  publish({ type: "message.created", message: withPreview(message) });
   const targets = mentions(group, text, undefined, { everyone: true });
   const lead = group.lead_agent_id ?? group.members[0];
   const first = text.split("\n")[0].slice(0, 80);
@@ -188,16 +189,16 @@ export function postAsOwner(groupId: string, text: string) {
  * A guest with an edit link to the group (shares.ts) posts in it: like the owner, @mentions bring
  * members in and no mention goes to the lead, but never @everyone, and members are told it's a guest.
  */
-export function postAsGuest(groupId: string, label: string, text: string, files: string[] = []) {
+export function postAsGuest(groupId: string, label: string, text: string, files: string[] = [], replyTo: string | null = null) {
   const group = getGroup(groupId);
   if (!group) throw new Error("No such group");
   const content = displayWithAttachments(text, files);
-  const message = { id: newId(), thread_id: groupId, author: `guest:${label}`, task_id: null, content, created_at: now() };
+  const message = { id: newId(), thread_id: groupId, author: `guest:${label}`, task_id: null, content, created_at: now(), reply_to: replyTo };
   run(
-    `INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at,
+    `INSERT INTO messages (id, thread_id, author, task_id, content, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
   );
-  publish({ type: "message.created", message });
+  publish({ type: "message.created", message: withPreview(message) });
   const targets = mentions(group, text);
   const lead = group.lead_agent_id ?? group.members[0];
   const first = (text.split("\n")[0] || "an attachment").slice(0, 80);
@@ -253,9 +254,9 @@ export function groupPrompt(task: any, agent: Agent) {
     `SELECT seen_at FROM group_reads WHERE thread_id = ? AND agent_id = ?`, group.id, agent.id,
   )?.seen_at ?? "";
   const readAt = now();
-  const missed = all<{ author: string; content: string }>(
-    `SELECT author, content FROM (
-       SELECT author, content, created_at FROM messages WHERE thread_id = ? AND created_at > ? AND created_at <= ? AND author != ?
+  const missed = all<{ author: string; content: string; reply_to: string | null }>(
+    `SELECT author, content, reply_to FROM (
+       SELECT author, content, reply_to, created_at FROM messages WHERE thread_id = ? AND created_at > ? AND created_at <= ? AND author != ?
        ORDER BY created_at DESC LIMIT 40
      ) ORDER BY created_at`,
     group.id, seen, readAt, agent.id,
@@ -268,7 +269,7 @@ export function groupPrompt(task: any, agent: Agent) {
   const nameOf = (author: string) =>
     author === "user" ? "Owner" : author === "system" ? "agentbox"
       : author.startsWith("guest:") ? `${author.slice(6)} (guest, not the owner)` : getAgent(author)?.name ?? "someone";
-  const transcript = missed.map((m) => `**${nameOf(m.author)}:** ${m.author.startsWith("guest:")
+  const transcript = missed.map((m) => `**${nameOf(m.author)}:** ${quoteFor(m.reply_to)}${m.author.startsWith("guest:")
     ? attachmentsForAgent(m.content).replace("[Attached by the owner", `[Attached by ${m.author.slice(6)}`)
     : attachmentsForAgent(m.content)}`).join("\n\n");
   const guests = missed.some((m) => m.author.startsWith("guest:"));

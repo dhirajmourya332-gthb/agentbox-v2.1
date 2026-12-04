@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import {
-  FlatList, Pressable, StyleSheet, Text, View, type ListRenderItem, type NativeScrollEvent, type NativeSyntheticEvent,
+  AccessibilityInfo, Animated, FlatList, Pressable, StyleSheet, Text, View, type ListRenderItem, type NativeScrollEvent, type NativeSyntheticEvent,
 } from "react-native";
 import { usePalette } from "./theme";
 
@@ -20,7 +20,28 @@ import { usePalette } from "./theme";
 const NEAR = 80; // px from the bottom that still counts as "at the bottom"
 const FAR = 600; // scrolled up this far with nothing new: offer a plain "jump to latest" button
 
-export type ChatListHandle = { scrollToBottom: (animated?: boolean) => void };
+export type ChatListHandle = {
+  scrollToBottom: (animated?: boolean) => void;
+  /** Scroll a row to the middle and flash it; false when it isn't in the list. */
+  scrollToId: (id: string, author?: string) => boolean;
+};
+
+/** A row that fades an accent wash out when it's the jump target (a quote chip's original). */
+function FlashRow({ on, children }: { on: boolean; children: ReactNode }) {
+  const p = usePalette();
+  const a = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!on) return;
+    a.setValue(0.18);
+    Animated.timing(a, { toValue: 0, duration: 2600, useNativeDriver: true }).start();
+  }, [on, a]);
+  return (
+    <View>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: p.accent, opacity: a, borderRadius: 10, margin: -6 }]} />
+      {children}
+    </View>
+  );
+}
 
 export function ChatList<R extends { id: string }>({
   ref, data, renderItem, footer, isMessage, isMine, resetKey,
@@ -48,7 +69,19 @@ export function ChatList<R extends { id: string }>({
     list.current?.scrollToOffset({ offset: 0, animated });
     setUnread(0);
   }, []);
-  useImperativeHandle(ref, () => ({ scrollToBottom }), [scrollToBottom]);
+  const rows = useRef(data);
+  rows.current = data;
+  const [flash, setFlash] = useState<string | null>(null);
+  const scrollToId = useCallback((id: string, author?: string) => {
+    const index = rows.current.findIndex((r) => r.id === id);
+    if (index < 0) return false;
+    list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
+    setFlash(null);
+    requestAnimationFrame(() => setFlash(id));
+    AccessibilityInfo.announceForAccessibility(author ? `Showing ${author}'s message` : "Showing the original message");
+    return true;
+  }, []);
+  useImperativeHandle(ref, () => ({ scrollToBottom, scrollToId }), [scrollToBottom, scrollToId]);
 
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const y = e.nativeEvent.contentOffset.y;
@@ -90,7 +123,13 @@ export function ChatList<R extends { id: string }>({
         inverted
         data={data}
         keyExtractor={(r) => r.id}
-        renderItem={renderItem}
+        renderItem={(info) => <FlashRow on={flash === info.item.id}>{renderItem(info)}</FlashRow>}
+        extraData={flash}
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          // Rows far away aren't measured yet: go to the estimate, then retry once.
+          list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+          setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 120);
+        }}
         contentContainerStyle={st.content}
         ListFooterComponent={footer}
         onScroll={onScroll}

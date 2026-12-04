@@ -10,6 +10,7 @@ import { AGENTS_ROOT, WORK_ROOT, dmThreadOf, getAgent, instanceTree, type Agent 
 import { roomDocuments } from "./work.ts";
 import { allowed, contentType, documentsForWork } from "./documents.ts";
 import { getGroup, postAsGuest } from "./groups.ts";
+import { checkReplyTo, quoteFor } from "./replies.ts";
 import { listNotes } from "./notes.ts";
 import { roadmapsOf, roadmapView } from "./roadmaps.ts";
 import { roomServices } from "./hosting.ts";
@@ -276,7 +277,7 @@ export function guestEvent(ctx: RoomCtx, e: BusEvent): any | null {
 // --- edit links: talking to the agents ----------------------------------------------------------------
 
 /** A guest's message to the room's lead. Agents are told who it's from and what stays the owner's call. */
-export function sendAsGuest(s: Share, text: string, files: string[], roomId = s.room_id) {
+export function sendAsGuest(s: Share, text: string, files: string[], roomId = s.room_id, replyTo: string | null = null) {
   const root = getAgent(roomId);
   if (!root || root.retired_at) throw httpError(409, "This work is finished");
   const thread = dmThreadOf(root.id);
@@ -289,9 +290,9 @@ export function sendAsGuest(s: Share, text: string, files: string[], roomId = s.
   const firstLine = text.split("\n")[0] || "Attachment";
   return enqueueTask({
     agentId: root.id, threadId: thread, source: "user",
-    prompt: `${preface}\n\n${attachmentsForAgent(content).replace("[Attached by the owner", `[Attached by ${s.label}`)}`,
+    prompt: `${preface}\n\n${quoteFor(replyTo)}${attachmentsForAgent(content).replace("[Attached by the owner", `[Attached by ${s.label}`)}`,
     title: `${s.label}: ${firstLine.length > 70 ? firstLine.slice(0, 67) + "…" : firstLine}`,
-    input: { author: `guest:${s.label}`, content },
+    input: { author: `guest:${s.label}`, content, replyTo },
   });
 }
 
@@ -525,8 +526,10 @@ export async function buildShareServer(opts: ShareServerOptions = {}): Promise<F
     const r = roomOf(req);
     if (!r.edit) throw httpError(403, "This work is linked for reading only");
     if (r.done) throw httpError(409, "This work is finished");
-    if (r.kind === "group") return { message_id: postAsGuest(r.id, s.label, text, files).id };
-    const t = sendAsGuest(s, text, files, r.id);
+    let replyTo: string | null;
+    try { replyTo = checkReplyTo(b?.reply_to, r.id, roomCtx(r.id).threads); } catch (e: any) { throw httpError(400, e.message); }
+    if (r.kind === "group") return { message_id: postAsGuest(r.id, s.label, text, files, replyTo).id };
+    const t = sendAsGuest(s, text, files, r.id, replyTo);
     return { task_id: t.id };
   });
   share.post("/api/stop", async (req) => {
