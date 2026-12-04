@@ -236,7 +236,10 @@ export const api = {
   addNote: (instanceId: string, body: string) => json<Note>("POST", `/m/v1/work/${seg(instanceId)}/notes`, { body }),
   updateNote: (id: string, body: string) => json<Note>("PATCH", `/m/v1/notes/${seg(id)}`, { body }),
   deleteNote: (id: string) => json<unknown>("DELETE", `/m/v1/notes/${seg(id)}`),
-  taskRoadmaps: (instanceId: string) => json<{ root_id: string; roadmaps: Roadmap[] }>("GET", `/m/v1/agents/${seg(instanceId)}/roadmaps`),
+  /** archived: everything incl. hidden, done and archived (all-roadmaps section); strip: only active, not hidden. */
+  taskRoadmaps: (instanceId: string, opts: { archived?: boolean; strip?: boolean } = {}) =>
+    json<{ root_id: string; roadmaps: Roadmap[] }>("GET", `/m/v1/agents/${seg(instanceId)}/roadmaps${opts.archived ? "?archived=1" : opts.strip ? "?strip=1" : ""}`),
+  hideRoadmap: (id: string, hidden: boolean) => json<Roadmap>("PATCH", `/m/v1/roadmaps/${seg(id)}`, { hidden }),
   hosted: () => json<{ services: HostedService[] }>("GET", "/m/v1/hosting"),
   stopHosted: (id: string) => json<HostedService>("POST", `/m/v1/hosting/${seg(id)}/stop`),
   integrations: () => json<{ integrations: IntegrationSummary[]; error: string | null }>("GET", "/m/v1/integrations/summary"),

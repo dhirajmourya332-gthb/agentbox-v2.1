@@ -100,6 +100,8 @@ const ALLOW: { method: "GET" | "POST" | "PATCH" | "DELETE"; re: RegExp }[] = [
     .map((p) => ({ method: "POST" as const, re: new RegExp(`^${p}$`) })),
   // Tags on work: set them (the Work list's filter uses them).
   { method: "PATCH", re: new RegExp(`^work/${ID}/tags$`) },
+  // A roadmap off the strip (view-only) and back.
+  { method: "PATCH", re: new RegExp(`^roadmaps/${ID}$`) },
   // A task's notes: edit and delete.
   { method: "PATCH", re: new RegExp(`^notes/${ID}$`) },
   { method: "DELETE", re: new RegExp(`^notes/${ID}$`) },

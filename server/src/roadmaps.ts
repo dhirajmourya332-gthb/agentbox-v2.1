@@ -40,6 +40,10 @@ run(`CREATE TABLE IF NOT EXISTS roadmap_items (
   source_task TEXT,                    -- and that turn: its reply is "the message" behind the step
   PRIMARY KEY (roadmap_id, id)
 )`);
+// Hidden: the owner took it off the strip above the chat. View-only: agents still see and update it.
+for (const [col, def] of [["hidden", "INTEGER NOT NULL DEFAULT 0"], ["hidden_at", "TEXT"]]) {
+  if (!all<{ name: string }>(`PRAGMA table_info(roadmaps)`).some((c) => c.name === col)) run(`ALTER TABLE roadmaps ADD COLUMN ${col} ${def}`);
+}
 for (const col of ["source_agent", "source_task"]) {
   if (!all<{ name: string }>(`PRAGMA table_info(roadmap_items)`).some((c) => c.name === col)) run(`ALTER TABLE roadmap_items ADD COLUMN ${col} TEXT`);
 }
@@ -55,6 +59,7 @@ export type Item = {
 export type ItemSource = { agent_id: string; agent_name: string; thread_id: string | null; message_id: string | null; at: string };
 export type Roadmap = {
   id: string; root_id: string; created_by: string; thread_id: string | null; title: string; status: "active" | "done" | "archived";
+  hidden: boolean; hidden_at: string | null;
   events: { at: string; by: string; text: string }[]; created_at: string; updated_at: string;
 };
 
@@ -114,7 +119,7 @@ function checkGraph(items: { id: string; after: string[] }[]) {
 
 // --- reading ---------------------------------------------------------------------------------------
 
-const toRoadmap = (r: any): Roadmap => ({ ...r, events: JSON.parse(r.events || "[]") });
+const toRoadmap = (r: any): Roadmap => ({ ...r, hidden: !!r.hidden, events: JSON.parse(r.events || "[]") });
 const toItem = (r: any): Item => ({ ...r, after: JSON.parse(r.after || "[]") });
 export const getRoadmap = (id: string) => { const r = get<any>(`SELECT * FROM roadmaps WHERE id = ?`, id); return r ? toRoadmap(r) : null; };
 export const itemsOf = (id: string) => all<any>(`SELECT * FROM roadmap_items WHERE roadmap_id = ? ORDER BY position`, id).map(toItem);
@@ -305,6 +310,17 @@ export function archiveRoadmap(id: string, archived: boolean) {
   return announce(id);
 }
 
+/** The owner takes a roadmap off the strip (or puts it back). Nothing else changes: agents keep updating it. */
+export function hideRoadmap(id: string, hidden: boolean) {
+  const r = getRoadmap(id);
+  if (!r) throw httpError(404, "No such roadmap");
+  if (r.hidden !== hidden) run(`UPDATE roadmaps SET hidden = ?, hidden_at = ? WHERE id = ?`, hidden ? 1 : 0, hidden ? now() : null, id);
+  return announce(id);
+}
+
+/** What the strip above the chat shows: active (not done, not archived) and not hidden. */
+export const onStrip = (r: { status: string; hidden: boolean }) => r.status === "active" && !r.hidden;
+
 // --- what agents see ---------------------------------------------------------------------------------
 
 const MARK: Record<ItemStatus, string> = { todo: " ", doing: ">", done: "x", blocked: "!", skipped: "-" };
@@ -330,10 +346,10 @@ ${body}`;
 }
 
 /** Live roadmaps of a task's whole tree, for the portal. */
-export function workRoadmaps(instanceId: string, opts: { archived?: boolean } = {}) {
+export function workRoadmaps(instanceId: string, opts: { archived?: boolean; strip?: boolean } = {}) {
   const a = getAgent(instanceId);
   if (!a || !a.base_agent_id) throw httpError(404, "No such task");
   const root = rootOf(a);
-  return { root_id: root.id, roadmaps: roadmapsOf(root.id, opts).map(roadmapView) };
+  return { root_id: root.id, roadmaps: roadmapsOf(root.id, opts).filter((r) => !opts.strip || onStrip(r)).map(roadmapView) };
 }
 
