@@ -10,7 +10,7 @@ import { AgentPicker } from "./Skills.tsx";
 import { WorkLog } from "./AgentChat.tsx";
 import { WorkDocuments } from "./Room.tsx";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
-import { useFocusMessage } from "../components/focusMessage.ts";
+import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
 
 const MENTION = /@([A-Za-z0-9][A-Za-z0-9_-]*)/g;
@@ -295,6 +295,7 @@ function GroupComposer({ group, members, lead, reply, onReplyDone }: { group: Gr
       await api.send(group.id, v, images, reply?.id);
       att.clear();
       onReplyDone();
+      scrollToLatest();
     } catch (e: any) {
       setError(e.message);
       setText(v);

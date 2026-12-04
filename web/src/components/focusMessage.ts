@@ -16,6 +16,14 @@ export function openMessage(href: string, messageId: string | null) {
   location.hash = href;
 }
 
+const BOTTOM = "agentbox:scroll-bottom";
+/** After the owner sends a message: every open timeline sticks to the bottom and scrolls down. */
+export const scrollToLatest = () => window.dispatchEvent(new Event(BOTTOM));
+function onBottomRequest(cb: () => void) {
+  window.addEventListener(BOTTOM, cb);
+  return () => window.removeEventListener(BOTTOM, cb);
+}
+
 /** A conversation listens: `cb(messageId)` for every request, including repeats. */
 export function onFocusRequest(cb: (messageId: string) => void) {
   const h = (e: Event) => cb(String((e as CustomEvent).detail));
@@ -31,14 +39,25 @@ export function onFocusRequest(cb: (messageId: string) => void) {
 export function useFocusMessage(stick: MutableRefObject<boolean>, initial?: string) {
   const want = useRef<string | null>(initial ?? null);
   const [, again] = useState(0);
-  useEffect(() => { want.current = initial ?? null; again((n) => n + 1); }, [initial]);
-  useEffect(() => onFocusRequest((id) => { want.current = id; again((n) => n + 1); }), []);
+  // A request for a message that never renders (filtered out, gone) is dropped soon, so it can't fire later by surprise.
+  const expire = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const ask = (id: string | null) => {
+    want.current = id;
+    clearTimeout(expire.current);
+    if (id) expire.current = setTimeout(() => { if (want.current === id) want.current = null; }, 3000);
+    again((n) => n + 1);
+  };
+  useEffect(() => { ask(initial ?? null); return () => clearTimeout(expire.current); }, [initial]);
+  useEffect(() => onFocusRequest((id) => ask(id)), []);
+  // After a send: follow the bottom again (the layout effect of the timeline scrolls on the re-render).
+  useEffect(() => onBottomRequest(() => { stick.current = true; again((n) => n + 1); }), [stick]);
   useLayoutEffect(() => {
     const id = want.current;
     if (!id) return;
     const el = document.getElementById(`msg-${id}`);
     if (!el) return; // not rendered yet: tried again after the next render
     want.current = null;
+    clearTimeout(expire.current);
     stick.current = false;
     // Instant: a smooth scroll starts at the bottom, where "follow new output" would pull it back.
     el.scrollIntoView({ block: "center" });

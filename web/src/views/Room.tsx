@@ -17,7 +17,7 @@ import { Avatar, Icon, Markdown, Spinner, StatusGlyph, relTime, useEscToStop } f
 import { WorkLog } from "./AgentChat.tsx";
 import { DocumentReader } from "./Documents.tsx";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
-import { useFocusMessage } from "../components/focusMessage.ts";
+import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
 
 /**
@@ -134,7 +134,7 @@ export function Room({ id }: { id: string }) {
           labelOf={members.length > 1 ? (aid) => member(aid)?.label : undefined}
         />
 
-        {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} reply={reply} onReplyDone={() => setReply(null)} />}
+        {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} reply={reply} onReplyDone={() => setReply(null)} onShow={(mid) => { setFilter(null); jumpTo(mid); }} />}
         {done && <p className="composer-hint" style={{ padding: "12px 24px 20px", margin: 0, maxWidth: "none", textAlign: "center" }}>This task room is done; its history stays readable.</p>}
       </section>
       {panel && <RoomPanel id={id} members={members} workspace={view.workspace} onClose={() => setPanel(false)} />}
@@ -241,7 +241,7 @@ export function RoomTimeline({ children }: { children: React.ReactNode }) {
   );
 }
 
-function RoomComposer({ threadId, lead, reply, onReplyDone }: { threadId: string; lead: InstanceSummary; reply: ReplyTarget | null; onReplyDone: () => void }) {
+function RoomComposer({ threadId, lead, reply, onReplyDone, onShow }: { threadId: string; lead: InstanceSummary; reply: ReplyTarget | null; onReplyDone: () => void; onShow: (id: string) => void }) {
   const [sending, setSending] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -260,12 +260,12 @@ function RoomComposer({ threadId, lead, reply, onReplyDone }: { threadId: string
     const images = att.paths;
     if ((!v && !images.length) || att.uploading) return;
     setText(""); setError(null); setSending(true);
-    try { await api.send(threadId, v, images, reply?.id); att.clear(); onReplyDone(); } catch (e: any) { setError(e.message); setText(v); }
+    try { await api.send(threadId, v, images, reply?.id); att.clear(); onReplyDone(); scrollToLatest(); } catch (e: any) { setError(e.message); setText(v); }
     setSending(false);
   };
   return (
     <div className="composer-wrap">
-      <ReplyBar target={reply} onCancel={onReplyDone} busy={sending} />
+      <ReplyBar target={reply} onCancel={onReplyDone} onShow={onShow} busy={sending} />
       <AttachmentStrip a={att} />
       <VoiceStatus v={voice} />
       <div className={`composer${att.dragging ? " dropping" : ""}`} {...att.dropProps}>

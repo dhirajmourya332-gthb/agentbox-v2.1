@@ -14,7 +14,7 @@ import {
   DocumentsList, entryFromProgress, entryFromTask, FilterChip, LiveBars, MembersSheet, MemberStack, type LiveEntry, type MemberRow,
 } from "../ui/Live";
 import { Markdown } from "../ui/Markdown";
-import { canReply, QuoteChip, Replyable, useReplyTarget, type ReplyApi, type ReplyTarget } from "../ui/Reply";
+import { canReply, QuoteChip, Replyable, useReplyTarget, type ReplyA11y, type ReplyApi, type ReplyTarget } from "../ui/Reply";
 import { relTime, usePalette } from "../ui/theme";
 import { useVoice } from "../ui/Voice";
 
@@ -44,7 +44,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   const replyApi: ReplyApi = {
     arm: setReply, has: (mid) => !!data?.messages.some((m) => m.id === mid),
     // A member filter hides the original: clear it, then scroll once the rows are back.
-    jump: (mid) => { if (!chat.current?.scrollToId(mid)) { setFilter(null); setTimeout(() => { chat.current?.scrollToId(mid); }, 300); } },
+    jump: (mid, author) => { if (!chat.current?.scrollToId(mid, author)) { setFilter(null); setTimeout(() => { chat.current?.scrollToId(mid, author); }, 300); } },
   };
 
   useEffect(() => {
@@ -160,13 +160,15 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
                 const author = mine ? "You" : nameOf(m.author) ?? "Deleted agent";
                 return (
                   <Replyable api={canReply(m.author) ? replyApi : undefined} id={m.id} author={author} content={m.content}>
+                    {(a11y) => (
                     <View style={[st.msg, mine && { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
-                      <Meta name={author} color={mine ? undefined : colorOf(m.author)}
+                      <Meta name={author} color={mine ? undefined : colorOf(m.author)} a11y={a11y}
                         note={!mine && m.author === group.lead_agent_id ? "lead" : undefined} time={m.created_at} />
                       <QuoteChip m={m} api={replyApi} />
                       {mine ? <T selectable>{m.content}</T> : <Markdown text={m.content} />}
                       {task?.status === "failed" && <T size={13} style={{ color: p.bad }}>✕ {task.error ?? "Failed"}</T>}
                     </View>
+                    )}
                   </Replyable>
                 );
               }}
@@ -214,10 +216,10 @@ function Intro({ group, lead }: { group: Group; lead?: Agent }) {
   );
 }
 
-function Meta({ name, color, note, time }: { name: string; color?: string; note?: string; time?: string }) {
+function Meta({ name, color, note, time, a11y }: { name: string; color?: string; note?: string; time?: string; a11y?: ReplyA11y }) {
   const p = usePalette();
   return (
-    <View style={st.meta}>
+    <View style={st.meta} {...a11y}>
       {color ? <Avatar name={name} color={color} size={18} /> : null}
       <T weight="600" size={14}>{name}</T>
       {note && <T muted size={12}>· {note}</T>}
@@ -228,7 +230,7 @@ function Meta({ name, color, note, time }: { name: string; color?: string; note?
 
 function GroupComposer({ group, members, lead, onSent, reply, onReplyDone, onShowReply }: {
   group: Group; members: Agent[]; lead?: Agent; onSent: () => void;
-  reply: ReplyTarget | null; onReplyDone: () => void; onShowReply: (id: string) => void;
+  reply: ReplyTarget | null; onReplyDone: () => void; onShowReply: (id: string, author?: string) => void;
 }) {
   const p = usePalette();
   const [text, setText] = useState("");
@@ -287,7 +289,7 @@ function GroupComposer({ group, members, lead, onSent, reply, onReplyDone, onSho
     <Composer text={text} setText={setText} att={att} voice={voice} onSend={send} busy={busy} error={error} above={mentions}
       placeholder={`Message #${group.name} — @ to mention`} inputLabel={`Message #${group.name}. Type @ to mention a member`}
       sendLabel={`Send to #${group.name}`}
-      reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id) } : null} />
+      reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id, reply.author) } : null} />
   );
 }
 

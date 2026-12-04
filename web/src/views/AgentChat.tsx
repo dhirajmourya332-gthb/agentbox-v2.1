@@ -14,7 +14,7 @@ import { PlanCard, PlanChip } from "../components/Plan.tsx";
 import { ChangesButton, ReviewCard } from "./Changes.tsx";
 import { RoadmapCard, RoadmapStrip } from "../components/Roadmap.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
-import { onFocusRequest, useFocusMessage } from "../components/focusMessage.ts";
+import { onFocusRequest, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { SaveSelection } from "../components/Notes.tsx";
 import { LinkWorkButton, LinkedStrip } from "../components/LinkedWork.tsx";
@@ -547,6 +547,7 @@ export function Composer({ agent, threadId, empty, starters = STARTERS, placehol
       await api.send(threadId, v, images, reply?.id);
       att.clear();
       onReplyDone?.();
+      scrollToLatest();
     } catch (e: any) {
       setError(e.message);
       setText(v);

@@ -50,7 +50,7 @@ export function quoteFor(replyTo: string | null | undefined): string {
 /** One line of a message for a chip: first non-empty line, markdown stripped, ~120 chars ("Image" for an attachment only). */
 export function excerptOf(content: string): string {
   const line = content.split("\n").map((l) => l.replace(/^\[Attached by[^\]]*\].*$/i, "").trim()).find(Boolean) ?? "";
-  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
   if (!plain) return /attach|\.(png|jpe?g|gif|webp)/i.test(content) ? "Image" : "Message";
   return plain.length > 120 ? plain.slice(0, 119) + "…" : plain;
 }

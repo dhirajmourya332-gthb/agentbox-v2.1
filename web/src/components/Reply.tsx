@@ -10,7 +10,7 @@ export type ReplyTarget = { id: string; author: string; excerpt: string };
 /** One line of a message for the bar and the chip (same rules as the server's reply_preview). */
 export function excerptOf(content: string): string {
   const line = content.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
   if (!plain) return /\.(png|jpe?g|gif|webp)|attach/i.test(content) ? "Image" : "Message";
   return plain.length > 120 ? plain.slice(0, 119) + "…" : plain;
 }
@@ -53,26 +53,42 @@ export function QuoteChip({ message }: { message: Message }) {
   if (!p || !here) {
     return (
       <span className="quote-chip" aria-disabled="true" title="The original message isn't available here">
-        <Icon name="reply" size={12} /> {p ? <><strong>{p.author}</strong>: {p.excerpt}</> : "Earlier message"}
+        <Icon name="reply" size={12} /> {p ? <><strong>{`${p.author}:`}</strong> {p.excerpt}</> : "Earlier message"}
       </span>
     );
   }
   return (
     <button className="quote-chip" aria-label={`Go to ${p.author}'s message: ${p.excerpt}`} onClick={() => ctx!.jump(message.reply_to!)}>
-      <Icon name="reply" size={12} /> <strong>{p.author}</strong>: <span className="quote-text">{p.excerpt}</span>
+      <Icon name="reply" size={12} /> <strong>{`${p.author}:`}</strong> <span className="quote-text">{p.excerpt}</span>
     </button>
   );
 }
 
 /** Above the composer while a reply is armed. Esc or × cancels (data-esc-owner keeps Esc from stopping agents). */
-export function ReplyBar({ target, onCancel, busy }: { target: ReplyTarget | null; onCancel: () => void; busy?: boolean }) {
+export function ReplyBar({ target, onCancel, onShow, busy }: {
+  target: ReplyTarget | null; onCancel: () => void;
+  /** Jump to the original (default: scroll and flash it; a Room also clears its member filter). */
+  onShow?: (id: string) => void; busy?: boolean;
+}) {
+  // Esc with focus outside the composer cancels too (the bar's data-esc-owner keeps it from stopping agents).
+  useEffect(() => {
+    if (!target) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+      if (document.querySelector(".reader-backdrop, .popover")) return;
+      e.preventDefault();
+      onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [target, onCancel]);
   return (
     <>
       <span className="sr-only" aria-live="polite">{target ? `Replying to ${target.author}` : ""}</span>
       {target && (
         <div className="reply-bar" role="group" aria-label={`Replying to ${target.author}`} data-esc-owner=""
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); onCancel(); } }}>
-          <button className="reply-bar-text" id="reply-bar-text" onClick={() => jumpTo(target.id)} title="Show the original">
+          <button className="reply-bar-text" id="reply-bar-text" onClick={() => (onShow ?? jumpTo)(target.id)} title="Show the original">
             Replying to <strong>{target.author}</strong> · <span className="reply-excerpt">{target.excerpt}</span>
           </button>
           <button className="btn ghost sm icon" aria-label="Cancel reply" disabled={busy} onClick={onCancel}><Icon name="close" size={14} /></button>

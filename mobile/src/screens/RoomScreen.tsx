@@ -99,7 +99,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const replyApi: ReplyApi = {
     arm: setReply, has: (mid) => merged.msgs.some((m) => m.id === mid),
     // A member filter hides the original: clear it, then scroll once the rows are back.
-    jump: (mid) => { if (!chat.current?.scrollToId(mid)) { setFilter(null); setTimeout(() => { chat.current?.scrollToId(mid); }, 300); } },
+    jump: (mid, author) => { if (!chat.current?.scrollToId(mid, author)) { setFilter(null); setTimeout(() => { chat.current?.scrollToId(mid, author); }, 300); } },
   };
 
   const memberRows: MemberRow[] = useMemo(() => members.map((m) => {
@@ -238,7 +238,7 @@ function RoomHeader({ root, members }: { root: InstanceSummary; members: Instanc
 
 function RoomComposer({ threadId, lead, onSent, reply, onReplyDone, onShowReply }: {
   threadId: string; lead: InstanceSummary; onSent: () => void;
-  reply: ReplyTarget | null; onReplyDone: () => void; onShowReply: (id: string) => void;
+  reply: ReplyTarget | null; onReplyDone: () => void; onShowReply: (id: string, author?: string) => void;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -269,7 +269,7 @@ function RoomComposer({ threadId, lead, onSent, reply, onReplyDone, onShowReply 
   return (
     <Composer text={text} setText={setText} att={att} voice={voice} onSend={send} busy={busy} error={error}
       placeholder={`Message ${lead.name}…`} inputLabel={`Message ${lead.name}, the room's lead`} sendLabel={`Send to ${lead.name}`}
-      reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id) } : null} />
+      reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id, reply.author) } : null} />
   );
 }
 

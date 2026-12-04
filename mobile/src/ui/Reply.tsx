@@ -16,7 +16,7 @@ export type ReplyTarget = { id: string; author: string; excerpt: string };
 /** One line of a message for the bar (same rules as the server's reply_preview). */
 export function excerptOf(content: string): string {
   const line = content.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
   if (!plain) return /\.(png|jpe?g|gif|webp)|attach/i.test(content) ? "Image" : "Message";
   return plain.length > 120 ? plain.slice(0, 119) + "…" : plain;
 }
@@ -32,20 +32,25 @@ export function useReplyTarget(key: unknown) {
 }
 
 /** What a timeline needs to offer Reply: arm a target, know if a message is loaded, jump to one. */
-export type ReplyApi = { arm: (t: ReplyTarget) => void; has: (id: string) => boolean; jump: (id: string) => void };
+export type ReplyApi = { arm: (t: ReplyTarget) => void; has: (id: string) => boolean; jump: (id: string, author?: string) => void };
 
-/** A message that opens the Reply sheet on long-press (and offers Reply to screen readers). */
+/** Spread on a message's author/time row: the screen-reader "Reply" action lives there, so links in the body stay reachable. */
+export type ReplyA11y = { accessible?: boolean; accessibilityActions?: { name: string; label: string }[]; onAccessibilityAction?: (e: { nativeEvent: { actionName: string } }) => void };
+
+/** A message that opens the Reply sheet on long-press; `children` gets the a11y props for its author row (Reply for screen readers). */
 export function Replyable({ api, id, author, content, children }: {
-  api?: ReplyApi; id: string; author: string; content: string; children: ReactNode;
+  api?: ReplyApi; id: string; author: string; content: string; children: ReactNode | ((a11y: ReplyA11y) => ReactNode);
 }) {
   const [sheet, setSheet] = useState(false);
-  if (!api) return <>{children}</>;
+  if (!api) return <>{typeof children === "function" ? children({}) : children}</>;
   const reply = () => { setSheet(false); api.arm({ id, author, excerpt: excerptOf(content) }); AccessibilityInfo.announceForAccessibility(`Replying to ${author}`); };
   return (
     <>
-      <Pressable onLongPress={() => setSheet(true)} accessibilityActions={[{ name: "reply", label: "Reply" }]}
-        onAccessibilityAction={(e) => { if (e.nativeEvent.actionName === "reply") reply(); }}>
-        {children}
+      <Pressable onLongPress={() => setSheet(true)} accessible={false}>
+        {typeof children === "function" ? children({
+          accessible: true, accessibilityActions: [{ name: "reply", label: "Reply" }],
+          onAccessibilityAction: (e) => { if (e.nativeEvent.actionName === "reply") reply(); },
+        }) : children}
       </Pressable>
       <ReplySheet visible={sheet} author={author} onReply={reply} onClose={() => setSheet(false)} />
     </>
@@ -83,7 +88,7 @@ export function QuoteChip({ m, api }: { m: Message; api?: ReplyApi }) {
   const here = !!pv && !!api?.has(m.reply_to);
   const label = pv ? `${pv.author}: ${pv.excerpt}` : "Earlier message";
   return (
-    <Pressable disabled={!here} onPress={() => api!.jump(m.reply_to!)} accessibilityRole={here ? "button" : undefined}
+    <Pressable disabled={!here} onPress={() => api!.jump(m.reply_to!, pv!.author)} accessibilityRole={here ? "button" : undefined}
       accessibilityLabel={here ? `Go to ${pv!.author}'s message: ${pv!.excerpt}` : label}
       style={[st.chip, { borderLeftColor: p.border }]}>
       <T muted size={13} numberOfLines={1}>↩ {label}</T>

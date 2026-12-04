@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import {
-  Animated, FlatList, Pressable, StyleSheet, Text, View, type ListRenderItem, type NativeScrollEvent, type NativeSyntheticEvent,
+  AccessibilityInfo, Animated, FlatList, Pressable, StyleSheet, Text, View, type ListRenderItem, type NativeScrollEvent, type NativeSyntheticEvent,
 } from "react-native";
 import { usePalette } from "./theme";
 
@@ -23,7 +23,7 @@ const FAR = 600; // scrolled up this far with nothing new: offer a plain "jump t
 export type ChatListHandle = {
   scrollToBottom: (animated?: boolean) => void;
   /** Scroll a row to the middle and flash it; false when it isn't in the list. */
-  scrollToId: (id: string) => boolean;
+  scrollToId: (id: string, author?: string) => boolean;
 };
 
 /** A row that fades an accent wash out when it's the jump target (a quote chip's original). */
@@ -72,12 +72,13 @@ export function ChatList<R extends { id: string }>({
   const rows = useRef(data);
   rows.current = data;
   const [flash, setFlash] = useState<string | null>(null);
-  const scrollToId = useCallback((id: string) => {
+  const scrollToId = useCallback((id: string, author?: string) => {
     const index = rows.current.findIndex((r) => r.id === id);
     if (index < 0) return false;
     list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
     setFlash(null);
     requestAnimationFrame(() => setFlash(id));
+    AccessibilityInfo.announceForAccessibility(author ? `Showing ${author}'s message` : "Showing the original message");
     return true;
   }, []);
   useImperativeHandle(ref, () => ({ scrollToBottom, scrollToId }), [scrollToBottom, scrollToId]);
