@@ -118,6 +118,29 @@ export function staffRefusal(from: Agent, target: Agent): string | null {
   return `${target.name} is in ${crewName(crewIdOf(target))}. This workspace was launched by ${lim.creator.name}, who leads ${lim.crewName}, so it can only be staffed from ${lim.crewName}.`;
 }
 
+/**
+ * A group's instance (or anyone working under one) hands work only inside the group's own conversation: never to a
+ * non-member (only the owner adds members), and never a task to a member (they get work by @mention, or in a
+ * workspace). Messages to a member's instance are fine. Crew work goes through a workspace.
+ */
+export function groupHandoffRefusal(from: Agent, target: Agent, kind: "task" | "message"): string | null {
+  const root = rootOf(from);
+  const g = groupOfInstance(root);
+  if (!g) return null;
+  const roleId = target.base_agent_id ?? target.id;
+  const isMember = g.members.includes(roleId);
+  const how = memberGroup(from)
+    ? "To get this done by your crew, launch a workspace with mcp__team__launch_workspace."
+    : `Ask the group's lead or a crew lead in #${g.name} to launch a workspace for it.`;
+  if (!isMember) {
+    return `${target.name} isn't a member of #${g.name} (only the owner adds members), so you can't hand it work or message it from the group. ${how}`;
+  }
+  if (kind === "task") {
+    return `${target.name} is already in #${g.name}: group conversations don't spawn helper tasks. They pick up work by @mention in the group. ${how}`;
+  }
+  return null;
+}
+
 /** The workspace (row) an instance works in, if its work was launched from a group. */
 export function workspaceOf(agent: Agent): Row | undefined {
   if (!agent.base_agent_id) return undefined;
@@ -350,6 +373,7 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
 - Steer the ones you launched: \`mcp__team__message_workspace\` (their reply comes back to you). Close one that's done with
   \`mcp__team__finish_workspace\`.${isLead ? " As the group's lead you can steer and finish any member's workspace too." : " Other crew leads' workspaces are theirs (and the lead's) to steer."}
 - Questions from a workspace you launched come to you first. Decide what you can; only the owner's own calls go to \`mcp__team__ask_owner\`.
+- You can't hand work to agents outside #${group.name} (only the owner adds members), nor spawn helper tasks from the group: for crew work, launch a workspace.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
