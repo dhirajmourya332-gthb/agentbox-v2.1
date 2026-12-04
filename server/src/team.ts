@@ -17,7 +17,7 @@ import { isOrchestrator } from "./roleGuards.ts";
 import { crewIdOf, crewName, crewmates, sameCrew } from "./crews.ts";
 import { linksOf, readLinked } from "./linkedWork.ts";
 import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from "./departments.ts";
-import { askGroupLead, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
+import { askGroupLead, groupHandoffRefusal, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
 import { cachedIntegrations, isConnected, mappedIntegrations } from "./integrations.ts";
 import { LIMITS as PLAN_LIMITS, decidePlan, getPlan, plansFor, submitPlan, type Decision } from "./plans.ts";
@@ -95,6 +95,8 @@ function check(h: Handoff): string | Agent {
     return "The setup agent isn't a teammate you hand work to. If you need an account, login, tool or access, call mcp__team__request_setup: the owner gets a card for it and you're called back when it's done.";
   }
   if (!target) return `No teammate called "${h.to}". Agents: ${names}. (Delegate to an agent to start a fresh task, or to a live instance such as coder#2 for a follow-up.)`;
+  // A group's instances (and their descendants) hand work to nobody outside the group; crew work is a workspace.
+  if (!role?.builtin && !isSetupAgent(h.from)) { const refusal = groupHandoffRefusal(h.from, target, h.kind); if (refusal) return refusal; }
   // Crews are separate teams: work never crosses from one to another.
   if (!role?.builtin && !isSetupAgent(h.from) && !sameCrew(h.from, target)) {
     return `${target.name} is in ${crewName(crewIdOf(target))}, not your crew (${crewName(crewIdOf(h.from))}), so you can't hand it work or message it. Your crew: ${names}. If this needs another crew's skills, say so in your reply to the owner.`;

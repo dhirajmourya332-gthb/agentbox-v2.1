@@ -292,5 +292,37 @@ test("a workspace is staffed and given repos only from what its creator (a crew 
   const ownLead = A.spawnInstance(devLead.id, { label: "OwnLead", createdBy: "owner" });
   assert.equal((await call(ownLead, "delegate_task", { to: "dev-helper", title: "t", instructions: "x" }, A.dmThreadOf(ownLead.id)!)).error, false);
   assert.match((await call(ownLead, "delegate_task", { to: "coder", title: "t", instructions: "x" }, A.dmThreadOf(ownLead.id)!)).text, /not your crew/);
-  assert.equal((await call(lead, "delegate_task", { to: "coder", title: "t", instructions: "x" }, A.dmThreadOf(lead.id)!)).error, false);
+  // (A group instance no longer spawns helpers: see the next test.)
+});
+
+test("a group's instances (and their children) hand work only to nobody outside: workspace hint for non-members, no tasks to members", async () => {
+  const outsider = mk("outsider");
+  C.createCrew({ name: "Outside", members: [outsider.id] });
+  // Non-member: refused with the workspace hint (lead can launch; an ordinary member is pointed at the lead).
+  const r1 = await call(lead, "delegate_task", { to: "cad", title: "Do CAD", instructions: "x" });
+  assert.equal(r1.error, true);
+  assert.match(r1.text, /isn't a member of #code-quality \(only the owner adds members\).*mcp__team__launch_workspace/s);
+  const r2 = await call(member, "delegate_task", { to: "outsider", title: "t", instructions: "x" });
+  assert.match(r2.text, /isn't a member of #code-quality.*Ask the group's lead or a crew lead in #code-quality to launch a workspace/s);
+  // A member role: no helper tasks from the group.
+  const r3 = await call(lead, "delegate_task", { to: "coder", title: "Do it", instructions: "x" });
+  assert.equal(r3.error, true);
+  assert.match(r3.text, /already in #code-quality.*@mention/s);
+  // Messages: non-member refused.
+  assert.match((await call(lead, "send_message", { to: "outsider", text: "hi" })).text, /isn't a member of #code-quality/);
+  // A descendant of a group instance is held to the same rule.
+  const child = A.spawnInstance(coder.id, { label: "kid", createdBy: member.id, parentInstanceId: member.id });
+  assert.match((await call(child, "delegate_task", { to: "outsider", title: "t", instructions: "x" }, A.dmThreadOf(child.id)!)).text, /isn't a member of #code-quality/);
+  assert.match((await call(child, "delegate_task", { to: "tech-lead", title: "t", instructions: "x" }, A.dmThreadOf(child.id)!)).text, /already in #code-quality/);
+  // Nothing was spawned.
+  assert.equal(A.listAgents().filter((a) => a.created_by === lead.id || a.created_by === member.id).length, 1);
+  // Normal delegation unchanged; workspaces still launch.
+  const own = A.spawnInstance(coder.id, { label: "OwnC", createdBy: "owner" });
+  const ok = await call(own, "delegate_task", { to: "tech-lead", title: "Plain", instructions: "x" }, A.dmThreadOf(own.id)!);
+  assert.equal(ok.error, false, ok.text);
+  const g6 = G.createGroup({ name: "fresh", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
+  const ws2 = await call(G.groupInstance(g6, techLead.id), "launch_workspace", { title: "Still works", brief: "go" }, g6.id);
+  assert.equal(ws2.error, false, ws2.text);
+  // Notes tell agents.
+  assert.match(GW.groupLeadNote(lead), /can't hand work to agents outside #code-quality.*launch a workspace/);
 });

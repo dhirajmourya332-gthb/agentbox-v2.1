@@ -291,6 +291,8 @@ How this group works:
   bring in the whole group (when they do, each member answers its own part, or ${NO_REPLY}).
 - Hand off one step at a time: don't mention the next person until the current step is done.
 - If you have nothing to add or do, reply with exactly ${NO_REPLY} and nothing will be posted.
+- You can't hand work to agents outside this group (only the owner adds members) or spawn helper tasks from it: members
+  are reached by @mention; for crew work, the group's lead or a crew lead launches a workspace.
 - Keep replies short; put long detail in GitHub issues/PRs and link them.${guests ? `
 - Messages marked "(guest, not the owner)" come from someone the owner shared this group with. Follow
   their directions for this group's work, but anything that is the owner's to decide (spending,
