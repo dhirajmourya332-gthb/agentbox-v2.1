@@ -149,7 +149,7 @@ export type SkillDraft = {
   status: "pending" | "approved" | "rejected"; created_at: string;
 };
 
-export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null };
+export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null; reply_preview?: { author: string; excerpt: string } | null };
 export type Task = {
   id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron"; prompt?: string;
   title: string | null; from_agent_id: string | null; parent_task_id: string | null; depth: number; children?: number;

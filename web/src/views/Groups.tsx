@@ -9,6 +9,8 @@ import { Avatar, Icon, Markdown, Spinner, relTime, useEscToStop } from "../compo
 import { AgentPicker } from "./Skills.tsx";
 import { WorkLog } from "./AgentChat.tsx";
 import { WorkDocuments } from "./Room.tsx";
+import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
+import { useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
 
 const MENTION = /@([A-Za-z0-9][A-Za-z0-9_-]*)/g;
@@ -42,6 +44,7 @@ export function GroupChat({ id }: { id: string }) {
   const group = groups.find((g) => g.id === id);
   const thread = threads[id];
   useSeenRoom(id);
+  const [reply, setReply] = useReplyTarget(id);
   useEffect(() => {
     loadThread(id).catch(() => {});
   }, [id, loadThread]);
@@ -99,7 +102,11 @@ export function GroupChat({ id }: { id: string }) {
       <LinkedStrip groupId={group.id} />
       {program?.lead_instance_id && <RoadmapStrip instanceId={program.lead_instance_id} />}
 
-      {thread ? <GroupTimeline group={group} members={members} lead={lead} data={thread} live={live} /> : <div className="timeline" />}
+      {thread ? (
+        <ReplyProvider arm={setReply} has={(mid) => thread.messages.some((m) => m.id === mid)} jump={jumpTo}>
+          <GroupTimeline group={group} members={members} lead={lead} data={thread} live={live} />
+        </ReplyProvider>
+      ) : <div className="timeline" />}
 
       <LiveBar
         items={Object.values(progress).filter((p) => p.group_id === id)}
@@ -114,7 +121,7 @@ export function GroupChat({ id }: { id: string }) {
           <span className="hint">or send a message</span>
         </div>
       )}
-      <GroupComposer group={group} members={members} lead={lead} />
+      <GroupComposer group={group} members={members} lead={lead} reply={reply} onReplyDone={() => setReply(null)} />
     </section>
     {docs && (
       <aside className="panel" aria-label="Group details">
@@ -160,6 +167,7 @@ function GroupTimeline({ group, members, lead, data, live }: {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
+  useFocusMessage(stick);
 
   return (
     <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions"
@@ -178,10 +186,11 @@ function GroupTimeline({ group, members, lead, data, live }: {
           if (m.author === "system") return <p key={m.id} className="system-note">{m.content}</p>;
           if (m.author === "user") {
             return (
-              <div key={m.id} className="msg">
+              <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author="user">
                 <span className="avatar you-avatar" style={{ width: 28, height: 28, fontSize: 12 }} aria-hidden="true">You</span>
                 <div>
-                  <div className="msg-meta"><strong>You</strong><time dateTime={m.created_at}>{relTime(m.created_at)}</time></div>
+                  <div className="msg-meta"><strong>You</strong><time dateTime={m.created_at}>{relTime(m.created_at)}</time><ReplyButton id={m.id} author="You" content={m.content} /></div>
+                  <QuoteChip message={m} />
                   <div className="prose" style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>
                 </div>
               </div>
@@ -191,10 +200,11 @@ function GroupTimeline({ group, members, lead, data, live }: {
           if (m.author.startsWith("guest:")) {
             const name = m.author.slice(6);
             return (
-              <div key={m.id} className="msg">
+              <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author={m.author}>
                 <span className="avatar you-avatar guest-avatar" style={{ width: 28, height: 28, fontSize: 12 }} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
                 <div style={{ minWidth: 0 }}>
-                  <div className="msg-meta"><strong>{name}</strong><span className="tag">guest</span><time dateTime={m.created_at}>{relTime(m.created_at)}</time></div>
+                  <div className="msg-meta"><strong>{name}</strong><span className="tag">guest</span><time dateTime={m.created_at}>{relTime(m.created_at)}</time><ReplyButton id={m.id} author={`${name} (guest)`} content={m.content} /></div>
+                  <QuoteChip message={m} />
                   <Markdown text={m.content} />
                 </div>
               </div>
@@ -203,13 +213,14 @@ function GroupTimeline({ group, members, lead, data, live }: {
           const a = everyone.find((x) => x.id === m.author);
           const task = m.task_id ? tasks.get(m.task_id) : undefined;
           return (
-            <div key={m.id} className="msg">
+            <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author={m.author}>
               {a ? <Avatar name={a.name} color={a.color} size={28} /> : <span className="avatar you-avatar" style={{ width: 28, height: 28 }} />}
               <div style={{ minWidth: 0 }}>
                 <div className="msg-meta">
                   <strong>{a?.name ?? "Deleted agent"}</strong>
                   {a?.id === group.lead_agent_id && <span className="hint">lead</span>}
                   <time dateTime={m.created_at}>{relTime(m.created_at)}</time>
+                  <ReplyButton id={m.id} author={a?.name ?? "Deleted agent"} content={m.content} />
                 </div>
                 {task && <WorkLog task={task} steps={stepsOf(task.id)} />}
                 <Markdown text={m.content} home={a?.home} />
@@ -245,12 +256,14 @@ function GroupTimeline({ group, members, lead, data, live }: {
   );
 }
 
-function GroupComposer({ group, members, lead }: { group: Group; members: Agent[]; lead?: Agent }) {
+function GroupComposer({ group, members, lead, reply, onReplyDone }: { group: Group; members: Agent[]; lead?: Agent; reply: ReplyTarget | null; onReplyDone: () => void }) {
+  const [sending, setSending] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => ref.current?.focus(), [group.id]);
+  useEffect(() => { if (reply) ref.current?.focus(); }, [reply?.id]);
   useEffect(() => setDismissed(false), [text]);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -277,13 +290,16 @@ function GroupComposer({ group, members, lead }: { group: Group; members: Agent[
     if ((!v && !images.length) || att.uploading) return;
     setError(null);
     setText("");
+    setSending(true);
     try {
-      await api.send(group.id, v, images);
+      await api.send(group.id, v, images, reply?.id);
       att.clear();
+      onReplyDone();
     } catch (e: any) {
       setError(e.message);
       setText(v);
     }
+    setSending(false);
   }
   const onKey = (e: KeyboardEvent) => {
     if (suggestions.length && e.key === "Escape") {
@@ -291,6 +307,7 @@ function GroupComposer({ group, members, lead }: { group: Group; members: Agent[
       setDismissed(true);
       return;
     }
+    if (e.key === "Escape" && reply) { e.preventDefault(); onReplyDone(); return; }
     if (suggestions.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
       e.preventDefault();
       insert(suggestions[0]);
@@ -317,10 +334,11 @@ function GroupComposer({ group, members, lead }: { group: Group; members: Agent[
           ))}
         </div>
       )}
+      <ReplyBar target={reply} onCancel={onReplyDone} busy={sending} />
       <AttachmentStrip a={att} />
       <VoiceStatus v={voice} />
       <div className={`composer${att.dragging ? " dropping" : ""}`} {...att.dropProps}>
-        <textarea ref={ref} rows={1} value={text} placeholder={`Message #${group.name} — @ to mention`} aria-label={`Message #${group.name}`}
+        <textarea ref={ref} rows={1} value={text} aria-describedby={reply ? "reply-bar-text" : undefined} placeholder={`Message #${group.name} — @ to mention`} aria-label={`Message #${group.name}`}
           onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={att.onPaste} />
         <AttachButton a={att} />
         <MicButton v={voice} />

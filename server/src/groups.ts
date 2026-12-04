@@ -3,7 +3,7 @@ import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { getAgent, listAgents, spawnInstance, type Agent } from "./agents.ts";
 import { enqueueTask } from "./runner.ts";
-import { quoteFor } from "./replies.ts";
+import { quoteFor, withPreview } from "./replies.ts";
 
 /**
  * Group chats: the owner and several agents in one thread. A message from the owner goes to
@@ -176,7 +176,7 @@ export function postAsOwner(groupId: string, text: string, replyTo: string | nul
     `INSERT INTO messages (id, thread_id, author, task_id, content, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
   );
-  publish({ type: "message.created", message });
+  publish({ type: "message.created", message: withPreview(message) });
   const targets = mentions(group, text, undefined, { everyone: true });
   const lead = group.lead_agent_id ?? group.members[0];
   const first = text.split("\n")[0].slice(0, 80);
@@ -198,7 +198,7 @@ export function postAsGuest(groupId: string, label: string, text: string, files:
     `INSERT INTO messages (id, thread_id, author, task_id, content, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
   );
-  publish({ type: "message.created", message });
+  publish({ type: "message.created", message: withPreview(message) });
   const targets = mentions(group, text);
   const lead = group.lead_agent_id ?? group.members[0];
   const first = (text.split("\n")[0] || "an attachment").slice(0, 80);

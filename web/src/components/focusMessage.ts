@@ -4,6 +4,8 @@
  * so links go through openMessage(): same URL → the open conversation is asked directly to scroll
  * to the message again and flash it; another URL → navigate as usual (the conversation focuses it).
  */
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+
 const EVENT = "agentbox:focus-message";
 
 export function openMessage(href: string, messageId: string | null) {
@@ -19,4 +21,31 @@ export function onFocusRequest(cb: (messageId: string) => void) {
   const h = (e: Event) => cb(String((e as CustomEvent).detail));
   window.addEventListener(EVENT, h);
   return () => window.removeEventListener(EVENT, h);
+}
+
+/**
+ * A conversation's scroller shows a message on request (a link, a quote chip): scrolled to and flashed once it's
+ * rendered, no longer following the bottom (`stick`). `initial` is a message linked on open. Needs `id="msg-<id>"`
+ * on the message element (give it tabIndex -1: focus moves there for screen readers).
+ */
+export function useFocusMessage(stick: MutableRefObject<boolean>, initial?: string) {
+  const want = useRef<string | null>(initial ?? null);
+  const [, again] = useState(0);
+  useEffect(() => { want.current = initial ?? null; again((n) => n + 1); }, [initial]);
+  useEffect(() => onFocusRequest((id) => { want.current = id; again((n) => n + 1); }), []);
+  useLayoutEffect(() => {
+    const id = want.current;
+    if (!id) return;
+    const el = document.getElementById(`msg-${id}`);
+    if (!el) return; // not rendered yet: tried again after the next render
+    want.current = null;
+    stick.current = false;
+    // Instant: a smooth scroll starts at the bottom, where "follow new output" would pull it back.
+    el.scrollIntoView({ block: "center" });
+    el.focus({ preventScroll: true });
+    el.classList.remove("msg-flash");
+    void el.offsetWidth; // restart the flash animation
+    el.classList.add("msg-flash");
+    setTimeout(() => el.classList.remove("msg-flash"), 2600);
+  });
 }

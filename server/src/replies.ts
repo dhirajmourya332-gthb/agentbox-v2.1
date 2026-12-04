@@ -46,3 +46,24 @@ export function quoteFor(replyTo: string | null | undefined): string {
   const body = m.content.length > QUOTE_MAX ? m.content.slice(0, QUOTE_MAX) + "… (cut)" : m.content;
   return `[Replying to ${authorName(m.author)}'s message of ${nice(m.created_at)}:]\n${body.split("\n").map((l) => `> ${l}`).join("\n")}\n\n`;
 }
+
+/** One line of a message for a chip: first non-empty line, markdown stripped, ~120 chars ("Image" for an attachment only). */
+export function excerptOf(content: string): string {
+  const line = content.split("\n").map((l) => l.replace(/^\[Attached by[^\]]*\].*$/i, "").trim()).find(Boolean) ?? "";
+  const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+  if (!plain) return /attach|\.(png|jpe?g|gif|webp)/i.test(content) ? "Image" : "Message";
+  return plain.length > 120 ? plain.slice(0, 119) + "…" : plain;
+}
+
+/** {author, excerpt} for the message a reply points at; null when it's gone. */
+export function previewOf(replyTo: string | null | undefined): { author: string; excerpt: string } | null {
+  if (!replyTo) return null;
+  const m = get<{ author: string; content: string }>(`SELECT author, content FROM messages WHERE id = ?`, replyTo);
+  if (!m) return null;
+  return { author: m.author === "user" ? "You" : authorName(m.author), excerpt: excerptOf(m.content) };
+}
+
+/** A message payload with its reply_preview filled in (unchanged when it isn't a reply). */
+export function withPreview<T extends { reply_to?: string | null }>(m: T): T & { reply_preview?: { author: string; excerpt: string } | null } {
+  return m.reply_to ? { ...m, reply_preview: previewOf(m.reply_to) } : m;
+}

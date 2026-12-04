@@ -14,7 +14,7 @@ import { groupLeadNote, workspaceNote } from "./groupWork.ts";
 import { departmentNote } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
 import { afterAgentReply, groupPrompt, isNoReply } from "./groups.ts";
-import { quoteFor } from "./replies.ts";
+import { quoteFor, withPreview } from "./replies.ts";
 import { displayState, releaseDisplay, setPaused, useDisplay, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
@@ -109,7 +109,7 @@ export function enqueueTask(t: NewTask) {
       `INSERT INTO messages (id, thread_id, author, task_id, content, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
     );
-    publish({ type: "message.created", message });
+    publish({ type: "message.created", message: withPreview(message) });
   }
   publish({ type: "task.updated", task: taskRow(task.id) });
 
@@ -749,7 +749,7 @@ function postAgentMessage(agent: Agent, task: any, content: string) {
 }
 
 export function threadView(threadId: string) {
-  const messages = all(`SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at, rowid`, threadId);
+  const messages = all<any>(`SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at, rowid`, threadId).map(withPreview);
   const tasks = all(`SELECT * FROM tasks WHERE thread_id = ? ORDER BY created_at`, threadId);
   // Same caps as task rooms: step logs for running and the most recent tasks only.
   const recent = new Set((tasks as any[]).slice(-30).map((t) => t.id));

@@ -1,4 +1,5 @@
 import { all, now, run } from "./db.ts";
+import { withPreview } from "./replies.ts";
 import { publish } from "./bus.ts";
 import { KEEP_DONE_MS, dmThreadOf, getAgent, instanceTree, listAgents, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { agentStatus, openTasksOf, sendMessage } from "./runner.ts";
@@ -81,7 +82,7 @@ export function roomView(rootId: string) {
   );
   const tIds = threads.map((t) => t.id);
   const tMarks = tIds.map(() => "?").join(",") || "''";
-  const messages = tIds.length ? all(`SELECT * FROM messages WHERE thread_id IN (${tMarks}) ORDER BY created_at, rowid`, ...tIds) : [];
+  const messages = tIds.length ? all<any>(`SELECT * FROM messages WHERE thread_id IN (${tMarks}) ORDER BY created_at, rowid`, ...tIds).map(withPreview) : [];
   const tasks = tIds.length ? all(`SELECT * FROM tasks WHERE thread_id IN (${tMarks}) ORDER BY created_at`, ...tIds) : [];
   // Step logs only for running tasks and the most recent ones, each field capped: a long-lived
   // room has thousands of steps (MBs of tool output) and building that froze the whole server.
