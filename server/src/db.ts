@@ -136,6 +136,7 @@ for (const [col, type] of [
 ] as const) {
   if (!columns("tasks").includes(col)) db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
 }
+if (!columns("messages").includes("reply_to")) db.exec(`ALTER TABLE messages ADD COLUMN reply_to TEXT`);
 for (const [col, type] of [
   ["purpose", "TEXT"],
   ["lead_agent_id", "TEXT REFERENCES agents(id) ON DELETE SET NULL"],

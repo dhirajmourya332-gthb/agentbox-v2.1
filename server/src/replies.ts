@@ -1,0 +1,48 @@
+// "Reply to a message": an owner (or guest) message can point at an earlier message. The link is stored in
+// messages.reply_to; the agent's prompt gets the quoted original, the stored content stays the sender's own text.
+import { all, get } from "./db.ts";
+import { getAgent, rootOf, instanceTree } from "./agents.ts";
+
+const QUOTE_MAX = 2000;
+
+/** Who wrote a message, as the UI names them. */
+export function authorName(author: string): string {
+  if (author === "user") return "the owner";
+  if (author === "system") return "agentbox";
+  if (author.startsWith("guest:")) return `${author.slice(6)} (guest)`;
+  return getAgent(author)?.name ?? "someone";
+}
+
+/** Threads a reply may point into: the thread itself, plus every thread of its task room. */
+function replyScope(threadId: string): string[] {
+  const t = get<{ agent_id: string | null }>(`SELECT agent_id FROM threads WHERE id = ?`, threadId);
+  const a = t?.agent_id ? getAgent(t.agent_id) : undefined;
+  if (!a?.base_agent_id) return [threadId];
+  const ids = instanceTree(rootOf(a).id).map((x) => x.id);
+  const rows = all<{ id: string }>(
+    `SELECT id FROM threads WHERE agent_id IN (${ids.map(() => "?").join(",")}) AND kind IN ('dm', 'handoff', 'routine')`, ...ids);
+  return [...new Set([threadId, ...rows.map((r) => r.id)])];
+}
+
+/** The id to store, or throws (message starts "reply_to") when it isn't a message of this thread / room. */
+export function checkReplyTo(replyTo: unknown, threadId: string, scope?: Iterable<string>): string | null {
+  if (replyTo === undefined || replyTo === null || replyTo === "") return null;
+  if (typeof replyTo !== "string") throw new Error("reply_to must be a message id");
+  const m = get<{ thread_id: string }>(`SELECT thread_id FROM messages WHERE id = ?`, replyTo);
+  if (!m) throw new Error("reply_to: no such message");
+  if (!(scope ? new Set(scope) : new Set(replyScope(threadId))).has(m.thread_id)) throw new Error("reply_to: that message is in another conversation");
+  return replyTo;
+}
+
+function nice(iso: string) {
+  return iso.replace("T", " ").replace(/\.\d+Z?$|Z$/, "") + " UTC";
+}
+
+/** The quote block put in front of a reply in the agent's input ("" when it isn't a reply). */
+export function quoteFor(replyTo: string | null | undefined): string {
+  if (!replyTo) return "";
+  const m = get<{ author: string; content: string; created_at: string }>(`SELECT author, content, created_at FROM messages WHERE id = ?`, replyTo);
+  if (!m) return "";
+  const body = m.content.length > QUOTE_MAX ? m.content.slice(0, QUOTE_MAX) + "… (cut)" : m.content;
+  return `[Replying to ${authorName(m.author)}'s message of ${nice(m.created_at)}:]\n${body.split("\n").map((l) => `> ${l}`).join("\n")}\n\n`;
+}

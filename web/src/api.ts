@@ -149,7 +149,7 @@ export type SkillDraft = {
   status: "pending" | "approved" | "rejected"; created_at: string;
 };
 
-export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string };
+export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null };
 export type Task = {
   id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron"; prompt?: string;
   title: string | null; from_agent_id: string | null; parent_task_id: string | null; depth: number; children?: number;
@@ -488,7 +488,7 @@ export const api = {
   runRoutine: (id: string) => call<{ started: boolean; routine: Routine }>("POST", `/api/routines/${id}/run`),
   previewCron: (cron: string, timezone: string) => call<{ next_runs: string[]; describe: string }>("POST", "/api/routines/preview", { cron, timezone }),
   thread: (id: string) => call<ThreadData>("GET", `/api/threads/${id}`),
-  send: (threadId: string, text: string, images?: string[]) => call("POST", `/api/threads/${threadId}/messages`, { text, images }),
+  send: (threadId: string, text: string, images?: string[], replyTo?: string) => call("POST", `/api/threads/${threadId}/messages`, { text, images, reply_to: replyTo }),
   /** Voice input (CONTRACTS-v2 C). Errors carry the HTTP status (`status`) so the UI can explain them. */
   transcribe: async (body: { audio: string; mime: string; purpose: "task" | "message"; agent_id?: string }, signal?: AbortSignal) => {
     const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });

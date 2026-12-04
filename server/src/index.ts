@@ -22,6 +22,7 @@ import {
   compactRoutine, createRoutine, deleteRoutine, describeCron, freshRoutine, forgetAgentRoutines, getRoutine, listRoutines, routineRuns, runRoutine, startRoutines,
   updateRoutine, validateCron,
 } from "./routines.ts";
+import { checkReplyTo } from "./replies.ts";
 import { continueGroup, createGroup, deleteGroup, getGroup, listGroups, postAsOwner, updateGroup } from "./groups.ts";
 import {
   approveDraft, deleteSkill, ensureBuiltinSkill, ensureSeedSkill, getDraft, getSkill, listDrafts, listSkills, rejectDraft, saveSkill, seedSkills,
@@ -407,12 +408,14 @@ app.post("/api/threads/:id/messages", async (req) => {
   if (!text.trim() && !images.length) throw new HttpError(400, "Message is empty");
   const thread = get(`SELECT * FROM threads WHERE id = ?`, threadId);
   if (!thread) throw new HttpError(404, "No such thread");
-  if (thread.kind === "group") return postAsOwner(threadId, displayWithAttachments(text.trim(), images));
+  let replyTo: string | null;
+  try { replyTo = checkReplyTo((req.body as any)?.reply_to, threadId); } catch (e: any) { throw new HttpError(400, e.message); }
+  if (thread.kind === "group") return postAsOwner(threadId, displayWithAttachments(text.trim(), images), replyTo);
   if (thread.kind !== "dm") throw new HttpError(400, "Handoff threads between agents are read-only");
   const owner = getAgent(thread.agent_id);
   if (!owner?.base_agent_id) throw new HttpError(400, "Start a task for this agent instead (New task)");
   if (owner.retired_at) throw new HttpError(400, "This task is done. Start a new task to continue.");
-  return sendMessage(thread.agent_id, threadId, text.trim(), images);
+  return sendMessage(thread.agent_id, threadId, text.trim(), images, replyTo);
 });
 app.post("/api/tasks/:id/stop", async (req) => {
   stopTask((req.params as any).id);

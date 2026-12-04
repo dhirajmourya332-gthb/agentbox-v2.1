@@ -1,0 +1,137 @@
+/**
+ * Reply to a message: reply_to is stored and returned, the agent's input carries the quoted original
+ * (DM, task room, group), and a reply to a message outside the thread / room is refused.
+ * In-process against a throwaway database, with the SDK's query faked (no Claude is run).
+ *
+ *   node --disable-warning=ExperimentalWarning --import tsx --test test/replies.test.ts
+ */
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentbox-replies-")));
+const dirs = Object.fromEntries(["data", "agents", "work", "skills", "team", "secrets", "integrations"].map((d) => {
+  fs.mkdirSync(path.join(tmp, d), { recursive: true });
+  return [d, path.join(tmp, d)];
+}));
+const configFile = path.join(tmp, "config.yaml");
+fs.writeFileSync(configFile, `host: lima\naccess: ssh-tunnel\nuser: ${os.userInfo().username}\npaths: { data: ${dirs.data}, work: ${dirs.work}, agents: ${dirs.agents}, skills: ${dirs.skills}, team: ${dirs.team}, secrets: ${dirs.secrets}, integrations: ${dirs.integrations} }\nmodules: { display: false }\n`);
+Object.assign(process.env, {
+  AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
+  AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", NO_COLOR: "1",
+});
+
+const { all, get, newId, now, run } = await import("../src/db.ts");
+const { setPaused } = await import("../src/control.ts");
+const A = await import("../src/agents.ts");
+const RU = await import("../src/runner.ts");
+const R = await import("../src/replies.ts");
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+/** A fake query that records each turn's prompt and answers "ok". */
+function script() {
+  const prompts: string[] = [];
+  RU.setQueryForTests(((args: any) => {
+    prompts.push(String(args.prompt));
+    return (async function* () {
+      yield { type: "system", subtype: "init", session_id: "s1" };
+      yield { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "ok" }] } };
+      yield { type: "result", subtype: "success", session_id: "s1", result: "ok", total_cost_usd: 0 };
+    })();
+  }) as any);
+  return prompts;
+}
+const until = async (fn: () => boolean, ms = 20_000) => {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 50)); }
+};
+const idle = (agentId: string) => until(() => !all<any>(`SELECT 1 FROM tasks WHERE agent_id = ? AND status IN ('queued','running')`, agentId).length);
+const coder = A.createAgent({ name: "coder", title: "Coder", summary: "codes", model: "sonnet", instructions: "# coder\n", interview: {} });
+const other = A.createAgent({ name: "tester", title: "Tester", summary: "tests", model: "sonnet", instructions: "# tester\n", interview: {} });
+setPaused(false);
+const lastUserMsg = (thread: string) => get<any>(`SELECT * FROM messages WHERE thread_id = ? AND author = 'user' ORDER BY created_at DESC, rowid DESC LIMIT 1`, thread);
+
+test("DM: reply_to is stored with the owner's own text, and the agent's prompt quotes the original", async () => {
+  const prompts = script();
+  const t = A.spawnInstance(coder.id, { label: "Reply test", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(t.id)!;
+  RU.sendMessage(t.id, thread, "first question");
+  await idle(t.id);
+  const agentMsg = get<any>(`SELECT * FROM messages WHERE thread_id = ? AND author = ?`, thread, t.id);
+  assert.ok(agentMsg);
+  assert.equal(R.checkReplyTo(agentMsg.id, thread), agentMsg.id);
+  RU.sendMessage(t.id, thread, "that one is wrong", [], agentMsg.id);
+  await idle(t.id);
+  const m = lastUserMsg(thread);
+  assert.equal(m.content, "that one is wrong");
+  assert.equal(m.reply_to, agentMsg.id);
+  assert.ok(RU.threadView(thread).messages.some((x: any) => x.id === m.id && x.reply_to === agentMsg.id));
+  const p = prompts[prompts.length - 1];
+  assert.match(p, /^\[Replying to coder(?:#\d+)?'s message of \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC:\]\n> ok\n\nthat one is wrong$/);
+});
+
+test("no reply_to: the prompt and the stored message are unchanged", async () => {
+  const prompts = script();
+  const t = A.spawnInstance(coder.id, { label: "Plain", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(t.id)!;
+  RU.sendMessage(t.id, thread, "hello");
+  await idle(t.id);
+  assert.equal(prompts[0], "hello");
+  assert.equal(lastUserMsg(thread).reply_to, null);
+  assert.equal(R.checkReplyTo(undefined, thread), null);
+  assert.equal(R.checkReplyTo("", thread), null);
+});
+
+test("a long original is cut at 2000 characters, and a multi-line one is quoted line by line", () => {
+  const thread = A.dmThreadOf(A.spawnInstance(coder.id, { label: "Long", createdBy: "owner" }).id)!;
+  const id = newId();
+  run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, 'user', NULL, ?, ?)`, id, thread, "a\nb" + "x".repeat(2500), now());
+  const q = R.quoteFor(id);
+  assert.match(q, /^\[Replying to the owner's message of /);
+  assert.match(q, /\n> a\n> bx+… \(cut\)\n\n$/);
+  assert.ok(q.length < 2200);
+  assert.equal(R.quoteFor(null), "");
+  assert.equal(R.quoteFor("missing"), "");
+});
+
+test("reply_to must be a message of the same thread, or of the same task room", async () => {
+  script();
+  const root = A.spawnInstance(coder.id, { label: "Room", createdBy: "owner", asLead: true });
+  const child = A.spawnInstance(other.id, { label: "Child", createdBy: "agent", parentInstanceId: root.id } as any);
+  const stranger = A.spawnInstance(other.id, { label: "Elsewhere", createdBy: "owner", asLead: true });
+  const rootThread = A.dmThreadOf(root.id)!, childThread = A.dmThreadOf(child.id)!, strangerThread = A.dmThreadOf(stranger.id)!;
+  const mk = (thread: string, author = "user") => { const id = newId(); run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, NULL, 'hi', ?)`, id, thread, author, now()); return id; };
+  const inChild = mk(childThread, child.id), inStranger = mk(strangerThread), inRoot = mk(rootThread);
+  assert.equal(R.checkReplyTo(inRoot, rootThread), inRoot);
+  assert.equal(R.checkReplyTo(inChild, rootThread), inChild); // the room's other thread
+  assert.equal(R.checkReplyTo(inRoot, childThread), inRoot);
+  assert.throws(() => R.checkReplyTo(inStranger, rootThread), /another conversation/);
+  assert.throws(() => R.checkReplyTo("nope", rootThread), /no such message/);
+  assert.throws(() => R.checkReplyTo(42, rootThread), /message id/);
+  // the quote names the author as the UI does
+  assert.match(R.quoteFor(inChild), /Replying to tester(?:#\d+)?'s message/);
+});
+
+test("group: every woken member's catch-up prompt carries the quote", async () => {
+  const G = await import("../src/groups.ts");
+  const prompts = script();
+  const g = G.createGroup({ name: "crew", purpose: "", members: [coder.id, other.id], lead: coder.id });
+  const first = G.postAsOwner(g.id, "kickoff @coder");
+  await until(() => prompts.length >= 1);
+  const lead = G.groupInstance(G.getGroup(g.id)!, coder.id);
+  await idle(lead.id);
+  const reply = get<any>(`SELECT id FROM messages WHERE thread_id = ? AND author = ?`, g.id, lead.id);
+  assert.ok(reply);
+  const before = prompts.length;
+  const m = G.postAsOwner(g.id, "@everyone please redo that", reply.id);
+  assert.equal(m.reply_to, reply.id);
+  assert.equal(get<any>(`SELECT content, reply_to FROM messages WHERE id = ?`, m.id).content, "@everyone please redo that");
+  await until(() => prompts.length >= before + 2);
+  const mine = prompts.slice(before);
+  assert.equal(mine.length, 2);
+  for (const p of mine) assert.match(p, /\*\*Owner:\*\* \[Replying to coder(?:#\d+)?'s message of [^\]]+:\]\n> ok\n\n@everyone please redo that/);
+  assert.equal(first.reply_to ?? null, null);
+});
