@@ -3,7 +3,7 @@ import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { getAgent, listAgents, spawnInstance, type Agent } from "./agents.ts";
 import { enqueueTask } from "./runner.ts";
-import { quoteFor, withPreview } from "./replies.ts";
+import { quoteFor, replyMemberOf, withPreview } from "./replies.ts";
 
 /**
  * Group chats: the owner and several agents in one thread. A message from the owner goes to
@@ -177,10 +177,12 @@ export function postAsOwner(groupId: string, text: string, replyTo: string | nul
     message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
   );
   publish({ type: "message.created", message: withPreview(message) });
-  const targets = mentions(group, text, undefined, { everyone: true });
+  let targets = mentions(group, text, undefined, { everyone: true });
   const lead = group.lead_agent_id ?? group.members[0];
+  // No @mention: a reply goes to the member whose message it answers, else to the lead.
+  if (!targets.length) targets = [replyMemberOf(replyTo, group.members) ?? lead];
   const first = text.split("\n")[0].slice(0, 80);
-  trigger({ ...group, paused: false }, targets.length ? targets : [lead], first);
+  trigger({ ...group, paused: false }, targets, first);
   publish({ type: "group.updated", group: getGroup(groupId)! });
   return message;
 }
@@ -199,10 +201,11 @@ export function postAsGuest(groupId: string, label: string, text: string, files:
     message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at, message.reply_to,
   );
   publish({ type: "message.created", message: withPreview(message) });
-  const targets = mentions(group, text);
+  let targets = mentions(group, text);
   const lead = group.lead_agent_id ?? group.members[0];
+  if (!targets.length) targets = [replyMemberOf(replyTo, group.members) ?? lead];
   const first = (text.split("\n")[0] || "an attachment").slice(0, 80);
-  trigger(group, targets.length ? targets : [lead], `${label} (a guest with a shared link) wrote: ${first}`);
+  trigger(group, targets, `${label} (a guest with a shared link) wrote: ${first}`);
   return message;
 }
 
