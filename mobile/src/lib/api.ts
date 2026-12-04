@@ -206,6 +206,8 @@ export const api = {
   tasks: (limit = 60) => json<Task[]>("GET", `/m/v1/tasks?limit=${Math.max(1, Math.min(200, Math.floor(limit)))}`),
   roomDocuments: (rootId: string) => json<DocumentInfo[]>("GET", `/m/v1/work/${seg(rootId)}/documents`),
   departments: (groupId: string) => json<{ connections: { id: string; group: { id: string; name: string } }[]; requests: { id: string; status: string }[] }>("GET", `/m/v1/groups/${seg(groupId)}/departments`),
+  /** The group's lead instance (its roadmaps hang off it). */
+  groupLead: (groupId: string) => json<{ lead_instance_id: string | null }>("GET", `/m/v1/groups/${seg(groupId)}/workspaces`),
   groupDocuments: (groupId: string) => json<DocumentInfo[]>("GET", `/m/v1/groups/${seg(groupId)}/documents`),
   // Contract G: routine runs. `active` returns them all; `archive` is newest first, paged with `before`.
   routineRuns: (opts: { state: "active" | "archive"; routineId?: string; before?: string; limit?: number }) => {

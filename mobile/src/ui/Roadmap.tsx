@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, View } from "react-native";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { Roadmap, RoadmapItem, RoadmapStatus } from "../lib/types";
-import { Badge, Card, Dot, ErrorBox, T } from "./kit";
+import { Badge, Button, Card, Dot, ErrorBox, T } from "./kit";
 import { PulseDot } from "./Pulse";
 import { relTime, usePalette, type Palette } from "./theme";
 import { NOT_AVAILABLE, useFetch } from "./useFetch";
@@ -17,27 +17,96 @@ const LABEL: Record<RoadmapStatus, string> = { todo: "To do", doing: "Doing", do
 const color = (p: Palette, s: RoadmapStatus) =>
   s === "done" ? p.ok : s === "doing" ? p.accent : s === "blocked" ? p.bad : p.muted;
 
-export function RoadmapPanel({ instanceId }: { instanceId: string }) {
-  const p = usePalette();
+/** Every roadmap of the work (archived too), live from events. Shared by the panel and the tab's badge. */
+export function useRoadmapList(instanceId: string) {
   const { subscribe } = useStore();
-  const f = useFetch(() => api.taskRoadmaps(instanceId));
+  const f = useFetch(() => api.taskRoadmaps(instanceId, { archived: true }));
   const rootId = f.data?.root_id;
   useEffect(() => subscribe((e) => {
     if (e.type === "roadmap.updated" && (!rootId || e.roadmap?.root_id === rootId)) f.refresh();
   }), [subscribe, rootId, f.refresh]);
+  return f;
+}
+
+/** The tab label: "Roadmaps 4" (active ones) and a red ● when one is blocked; null while there are no roadmaps at all. */
+export function useRoadmapsTab(instanceId: string | null | undefined): { label: string; a11y: string } | null {
+  const f = useRoadmapList(instanceId ?? "");
+  const list = instanceId ? f.data?.roadmaps ?? [] : [];
+  if (!list.length) return null;
+  const active = list.filter((r) => r.status === "active");
+  const blocked = active.filter((r) => r.counts.blocked > 0).length;
+  return {
+    label: `Roadmaps${active.length ? ` ${active.length}` : ""}${blocked ? " ●" : ""}`,
+    a11y: `Roadmaps${active.length ? `, ${active.length} active` : ""}${blocked ? `, ${blocked} blocked on you` : ""}`,
+  };
+}
+
+const byAttention = (a: Roadmap, b: Roadmap) => Number(b.counts.blocked > 0) - Number(a.counts.blocked > 0) || b.updated_at.localeCompare(a.updated_at);
+
+/** The Roadmaps tab: Active, Hidden from strip, Completed and Archived. Hide / Show moves a roadmap on and off the web's strip. */
+export function RoadmapPanel({ instanceId }: { instanceId: string }) {
+  const p = usePalette();
+  const f = useRoadmapList(instanceId);
+  const [undo, setUndo] = useState<{ id: string; title: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   if (f.missing) return <View style={{ padding: 16 }}><ErrorBox text={NOT_AVAILABLE} /></View>;
   if (!f.data) return <View style={{ padding: 16 }}>{f.error ? <ErrorBox text={f.error} /> : <ActivityIndicator style={{ marginTop: 32 }} color={p.muted} />}</View>;
-  const list = [...f.data.roadmaps].sort((a, b) => (a.status === "active" ? 0 : 1) - (b.status === "active" ? 0 : 1) || b.updated_at.localeCompare(a.updated_at));
+  const all = f.data.roadmaps;
+  const live = all.filter((r) => r.status === "active").sort(byAttention);
+  const done = all.filter((r) => r.status === "done").sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const archived = all.filter((r) => r.status === "archived").sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const sections: { key: string; title: string; rows: Roadmap[]; open: boolean }[] = [
+    { key: "active", title: "Active", rows: live.filter((r) => !r.hidden), open: true },
+    { key: "hidden", title: "Hidden from strip", rows: live.filter((r) => r.hidden), open: true },
+    { key: "done", title: "Completed", rows: showAll ? done : done.slice(0, 10), open: false },
+    { key: "archived", title: "Archived", rows: archived, open: false },
+  ];
+  const set = async (r: Roadmap, hidden: boolean, withUndo: boolean) => {
+    setError(null);
+    clearTimeout(timer.current);
+    try {
+      await api.hideRoadmap(r.id, hidden);
+      f.refresh();
+      if (withUndo) {
+        setUndo({ id: r.id, title: r.title });
+        timer.current = setTimeout(() => setUndo(null), 8000);
+      } else setUndo(null);
+    } catch { setError("Couldn't change it. Try again."); }
+  };
   return (
     <FlatList
-      data={list}
-      keyExtractor={(r) => r.id}
-      contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 48 }}
+      data={sections.filter((x) => x.rows.length)}
+      keyExtractor={(x) => x.key}
+      contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 48 }}
       refreshing={f.refreshing}
       onRefresh={f.pull}
-      ListEmptyComponent={<T muted style={{ textAlign: "center", marginTop: 32 }}>No roadmap for this task. Agents keep one for long, multi-step work.</T>}
-      renderItem={({ item }) => <RoadmapCard r={item} defaultOpen={item.status === "active" || list.length === 1} />}
+      ListHeaderComponent={error ? <ErrorBox text={error} /> : undo ? (
+        <View style={st.row} accessibilityLiveRegion="polite">
+          <T muted size={13} style={{ flex: 1 }}>Hidden “{undo.title}” from the strip on the web.</T>
+          <Button small variant="ghost" label="Undo" onPress={() => set(all.find((r) => r.id === undo.id)!, false, false)} />
+        </View>
+      ) : null}
+      ListEmptyComponent={<T muted style={{ textAlign: "center", marginTop: 32 }}>No roadmap yet. Agents keep one for long, multi-step work.</T>}
+      renderItem={({ item: sec }) => (
+        <View style={{ gap: 8 }}>
+          <T muted weight="600" size={12}>{sec.title.toUpperCase()} · {sec.key === "done" ? done.length : sec.rows.length}</T>
+          {sec.rows.map((r) => (
+            <View key={r.id} style={{ gap: 6 }}>
+              <RoadmapCard r={r} defaultOpen={sec.open && live.length === 1} />
+              {(sec.key === "active" || sec.key === "hidden") && (
+                <Button small variant="ghost" label={sec.key === "active" ? "Hide from strip" : "Show in strip"}
+                  accessibilityLabel={`${sec.key === "active" ? "Hide" : "Show"} ${r.title} ${sec.key === "active" ? "from" : "in"} the strip`}
+                  style={{ minHeight: 44, alignSelf: "flex-start" }} onPress={() => set(r, sec.key === "active", sec.key === "active")} />
+              )}
+            </View>
+          ))}
+          {sec.key === "done" && done.length > sec.rows.length && <Button small variant="ghost" label={`Show all ${done.length}`} onPress={() => setShowAll(true)} />}
+        </View>
+      )}
     />
   );
 }

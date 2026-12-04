@@ -1,5 +1,5 @@
 import { PlanGateSwitch } from "../components/Plan.tsx";
-import { RoadmapsTab } from "../components/Roadmap.tsx";
+import { RoadmapsCount, RoadmapsSection } from "../components/Roadmap.tsx";
 import { useEffect, useState } from "react";
 import { api, type Agent } from "../api.ts";
 import { Avatar, Icon, Markdown, StatusGlyph, relTime } from "../components/ui.tsx";
@@ -157,8 +157,9 @@ export function Memory({ files, agent }: { files: { file: string; content: strin
 // ---------------------------------------------------------------------------
 // A task's (instance's) side panel: what it is and what it produced.
 
-export function TaskPanel({ agent, onClose }: { agent: Agent; onClose: () => void }) {
-  const [tab, setTab] = useState<"overview" | "roadmaps" | "documents" | "notes">("overview");
+export function TaskPanel({ agent, onClose, openTab }: { agent: Agent; onClose: () => void; openTab?: { tab: "roadmaps"; n: number } }) {
+  const [tab, setTab] = useState<"overview" | "roadmaps" | "documents" | "notes">(openTab?.tab ?? "overview");
+  useEffect(() => { if (openTab) setTab(openTab.tab); }, [openTab]);
   const notes = useNotes(agent.id);
   return (
     <aside className="panel" aria-label="Task details">
@@ -167,6 +168,7 @@ export function TaskPanel({ agent, onClose }: { agent: Agent; onClose: () => voi
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
             {t === "overview" ? "Overview" : t === "roadmaps" ? "Roadmaps" : t === "documents" ? "Documents" : "Notes"}
             {t === "notes" && notes?.length ? <span className="tab-count">{notes.length}</span> : null}
+            {t === "roadmaps" && <RoadmapsCount instanceId={agent.id} />}
           </button>
         ))}
         <button className="icon-btn" style={{ marginLeft: "auto", alignSelf: "center" }} aria-label="Close details" onClick={onClose}>
@@ -175,7 +177,7 @@ export function TaskPanel({ agent, onClose }: { agent: Agent; onClose: () => voi
       </div>
       <div className="panel-body" role="tabpanel">
         {tab === "overview" && <TaskOverview agent={agent} />}
-        {tab === "roadmaps" && <RoadmapsTab instanceId={agent.id} />}
+        {tab === "roadmaps" && <RoadmapsSection instanceId={agent.id} place={agent.id} />}
         {tab === "documents" && <AgentDocuments agent={agent} />}
         {tab === "notes" && <NotesTab instanceId={agent.id} />}
       </div>

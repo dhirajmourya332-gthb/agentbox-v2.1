@@ -72,14 +72,14 @@ export function Badge({ label, color }: { label: string; color: string }) {
 }
 
 /** Two or more tabs as a segmented control. */
-export function Segmented<K extends string>({ value, options, onChange }: { value: K; options: { key: K; label: string }[]; onChange: (k: K) => void }) {
+export function Segmented<K extends string>({ value, options, onChange }: { value: K; options: { key: K; label: string; a11y?: string }[]; onChange: (k: K) => void }) {
   const p = usePalette();
   return (
     <View style={[s.seg, { backgroundColor: p.surface2 }]} accessibilityRole="tablist">
       {options.map((o) => {
         const on = o.key === value;
         return (
-          <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="tab" accessibilityState={{ selected: on }}
+          <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="tab" accessibilityLabel={o.a11y} accessibilityState={{ selected: on }}
             style={[s.segBtn, on && { backgroundColor: p.surface }]}>
             <Text style={{ color: on ? p.text : p.muted, fontWeight: "600", fontSize: 14 }}>{o.label}</Text>
           </Pressable>

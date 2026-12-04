@@ -5,6 +5,7 @@ import type { Props } from "../nav";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { Agent, Group, Message, Task } from "../lib/types";
+import { RoadmapPanel, useRoadmapsTab } from "../ui/Roadmap";
 import { useAttachments } from "../ui/Attachments";
 import { ChatList, type ChatListHandle } from "../ui/ChatList";
 import { Composer } from "../ui/Composer";
@@ -36,7 +37,17 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   const group = groups.find((g) => g.id === id);
   const data = threads[id];
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"chat" | "docs">("chat");
+  const [tab, setTab] = useState<"chat" | "roadmaps" | "docs">("chat");
+  const { subscribe } = useStore();
+  const [leadId, setLeadId] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.groupLead(route.params.id).then((r) => alive && setLeadId(r.lead_instance_id)).catch(() => {});
+    load();
+    const off = subscribe((e) => { if (e.type === "roadmap.updated" || e.type === "agent.retired") load(); });
+    return () => { alive = false; off(); };
+  }, [route.params.id, subscribe]);
+  const rmTab = useRoadmapsTab(leadId);
   const [sheet, setSheet] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);
   const chat = useRef<ChatListHandle>(null);
@@ -121,9 +132,11 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   return (
     <Screen>
       <View style={st.tabs}>
-        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Conversation" }, { key: "docs", label: "Documents" }]} />
+        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Conversation" }, ...(rmTab ? [{ key: "roadmaps" as const, label: rmTab.label, a11y: rmTab.a11y }] : []), { key: "docs", label: "Documents" }]} />
       </View>
-      {tab === "docs" ? (
+      {tab === "roadmaps" && leadId ? (
+        <RoadmapPanel instanceId={leadId} />
+      ) : tab === "docs" ? (
         <DocumentsList load={() => api.groupDocuments(group.id)} nameOf={nameOf}
           onOpen={(d) => navigation.navigate("Doc", { path: d.path, name: d.name })} empty="No documents from this group yet." />
       ) : (

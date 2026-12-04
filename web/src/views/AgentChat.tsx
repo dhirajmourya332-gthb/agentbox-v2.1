@@ -17,7 +17,7 @@ import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
 import { onFocusRequest, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { SaveSelection } from "../components/Notes.tsx";
-import { LinkWorkButton, LinkedStrip } from "../components/LinkedWork.tsx";
+import { LinkWorkButton } from "../components/LinkedWork.tsx";
 
 const STARTERS = [
   "Introduce yourself: what's your job, and what do you need from me to start?",
@@ -58,6 +58,7 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
   const isMain = !threadParam || threadParam === agent.dm_thread_id;
   const thread = threadId ? threads[threadId] : undefined;
   const [reply, setReply] = useReplyTarget(threadId ?? "");
+  const [panelTab, setPanelTab] = useState<{ tab: "roadmaps"; n: number } | undefined>();
   const [panel, setPanel] = useState(() => {
     try { return localStorage.getItem("agentbox.panel") !== "closed"; } catch { return true; }
   });
@@ -100,7 +101,7 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
             {!isSetup && <PlanChip instanceId={agent.id} />}
             {done ? <span className="chip">Done</span> : <StatusGlyph status={agent.status} withLabel />}
             {!isSetup && <ChangesButton instanceId={agent.id} />}
-            {!isSetup && !done && agent.base_agent_id && <LinkWorkButton instanceId={agent.id} />}
+            {!isSetup && agent.base_agent_id && <LinkWorkButton instanceId={agent.id} readOnly={done} />}
             {running && (
               <button className="btn sm danger" onClick={() => api.stop(running.id)} title="Stop (Esc)">
                 <Icon name="stop" size={14} />Stop
@@ -118,8 +119,7 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
           </div>
         </header>
 
-        {!isSetup && <RoadmapStrip instanceId={agent.id} />}
-        {!isSetup && agent.base_agent_id && <LinkedStrip instanceId={agent.id} />}
+        {!isSetup && <RoadmapStrip instanceId={agent.id} onOpenRoadmaps={() => { setTerm(false); setPanelTab({ tab: "roadmaps", n: Date.now() }); setPanel(true); }} />}
         {threadList.length > 1 && <ThreadTabs agent={agent} threads={threadList} current={threadId} />}
         {thread ? (
           <ReplyProvider arm={setReply} has={(id) => thread.messages.some((m) => m.id === id)} jump={jumpTo}>
@@ -140,7 +140,7 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
           </p>
         )}
       </section>
-      {term ? <TerminalPanel onClose={() => setTerm(false)} /> : panel && <TaskPanel agent={agent} onClose={() => setPanel(false)} />}
+      {term ? <TerminalPanel onClose={() => setTerm(false)} /> : panel && <TaskPanel agent={agent} openTab={panelTab} onClose={() => setPanel(false)} />}
       {!isSetup && <SaveSelection instanceId={agent.id} />}
     </TerminalCtx.Provider>
   );

@@ -15,7 +15,7 @@ import {
   DocumentsList, entryFromProgress, entryFromTask, FilterChip, LiveBars, MembersSheet, MemberStack, type LiveEntry, type MemberRow,
 } from "../ui/Live";
 import { NotesPanel } from "../ui/Notes";
-import { RoadmapPanel } from "../ui/Roadmap";
+import { RoadmapPanel, useRoadmapsTab } from "../ui/Roadmap";
 import { buildRows, isMessageRow, isMineRow, TimelineItem, type TimelineRow } from "../ui/Timeline";
 import { useReplyTarget, type ReplyApi, type ReplyTarget } from "../ui/Reply";
 import { statusColor, usePalette } from "../ui/theme";
@@ -123,6 +123,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
 
   const root = view?.root;
   const done = !!root?.retired_at;
+  const rmTab = useRoadmapsTab(root?.id);
 
   const stopAll = useCallback(() => {
     showDialog("Stop?", `Stop ${running.length} running task${running.length === 1 ? "" : "s"} in this room?`, [
@@ -182,7 +183,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
     <Screen>
       {listed && <View style={{ paddingHorizontal: 16, paddingTop: 8 }}><TagEditor workId={root.id} tags={listed.root.tags ?? []} /></View>}
       <View style={st.tabs}>
-        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Chat" }, { key: "roadmap", label: "Roadmap" }, { key: "docs", label: "Docs" }, { key: "notes", label: "Notes" }]} />
+        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Chat" }, { key: "roadmap", label: rmTab?.label ?? "Roadmaps", a11y: rmTab?.a11y }, { key: "docs", label: "Docs" }, { key: "notes", label: "Notes" }]} />
       </View>
       {tab === "roadmap" ? (
         <RoadmapPanel instanceId={root.id} />
