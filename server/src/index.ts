@@ -16,7 +16,7 @@ import { allDocuments, allowed, contentType, documentsForWork, listDocuments } f
 import { registerTagRoutes } from "./tags.ts";
 import { closeTree, finishTree, roomDocuments, roomView, startOwnerWork, workList } from "./work.ts";
 import { migrateToInstances } from "./migrate.ts";
-import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, stopTask, threadView } from "./runner.ts";
+import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, sendToInstanceOrRoom, stopTask, threadView } from "./runner.ts";
 import { TEMPLATES, coreQuestions, draft, followUps } from "./interview.ts";
 import {
   compactRoutine, createRoutine, deleteRoutine, describeCron, freshRoutine, forgetAgentRoutines, getRoutine, listRoutines, routineRuns, runRoutine, startRoutines,
@@ -415,7 +415,7 @@ app.post("/api/threads/:id/messages", async (req) => {
   const owner = getAgent(thread.agent_id);
   if (!owner?.base_agent_id) throw new HttpError(400, "Start a task for this agent instead (New task)");
   if (owner.retired_at) throw new HttpError(400, "This task is done. Start a new task to continue.");
-  return sendMessage(thread.agent_id, threadId, text.trim(), images, replyTo);
+  return sendToInstanceOrRoom(owner, threadId, text.trim(), images, replyTo);
 });
 app.post("/api/tasks/:id/stop", async (req) => {
   stopTask((req.params as any).id);

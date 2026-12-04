@@ -1,7 +1,7 @@
 // "Reply to a message": an owner (or guest) message can point at an earlier message. The link is stored in
 // messages.reply_to; the agent's prompt gets the quoted original, the stored content stays the sender's own text.
 import { all, get } from "./db.ts";
-import { getAgent, rootOf, instanceTree } from "./agents.ts";
+import { getAgent, rootOf, instanceTree, type Agent } from "./agents.ts";
 
 const QUOTE_MAX = 2000;
 
@@ -66,4 +66,27 @@ export function previewOf(replyTo: string | null | undefined): { author: string;
 /** A message payload with its reply_preview filled in (unchanged when it isn't a reply). */
 export function withPreview<T extends { reply_to?: string | null }>(m: T): T & { reply_preview?: { author: string; excerpt: string } | null } {
   return m.reply_to ? { ...m, reply_preview: previewOf(m.reply_to) } : m;
+}
+
+/** The group member (a role id) whose message `replyTo` points at; null for the owner, a guest, the system or a non-member. */
+export function replyMemberOf(replyTo: string | null | undefined, members: string[]): string | null {
+  if (!replyTo) return null;
+  const m = get<{ author: string }>(`SELECT author FROM messages WHERE id = ?`, replyTo);
+  if (!m || m.author === "user" || m.author === "system" || m.author.startsWith("guest:")) return null;
+  const a = getAgent(m.author);
+  const role = a?.base_agent_id ?? a?.id;
+  return role && members.includes(role) ? role : null;
+}
+
+/**
+ * Where the owner's reply in a task room goes: the instance of the room (other than the root) whose message
+ * it quotes. `retired` is set when that instance is finished (the root takes it, with a note).
+ */
+export function replyInstanceOf(replyTo: string | null | undefined, rootId: string): { agent: Agent; retired: boolean } | null {
+  if (!replyTo) return null;
+  const m = get<{ author: string }>(`SELECT author FROM messages WHERE id = ?`, replyTo);
+  if (!m || m.author === rootId) return null;
+  const a = getAgent(m.author);
+  if (!a?.base_agent_id || !instanceTree(rootId).some((x) => x.id === a.id)) return null;
+  return { agent: a, retired: !!a.retired_at };
 }

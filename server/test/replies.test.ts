@@ -145,3 +145,63 @@ test("group: every woken member's catch-up prompt carries the quote", async () =
   for (const p of mine) assert.match(p, /\*\*Owner:\*\* \[Replying to coder(?:#\d+)?'s message of [^\]]+:\]\n> ok\n\n@everyone please redo that/);
   assert.equal(first.reply_to ?? null, null);
 });
+
+test("group: a reply with no @mention goes to the member replied to; mentions win; owner/system/non-member replies go to the lead", async () => {
+  const G = await import("../src/groups.ts");
+  const third = A.createAgent({ name: "writer", title: "Writer", summary: "writes", model: "sonnet", instructions: "# writer\n", interview: {} });
+  const prompts = script();
+  const g = G.createGroup({ name: "routing", purpose: "", members: [coder.id, other.id], lead: coder.id });
+  const gi = (role: string) => G.groupInstance(G.getGroup(g.id)!, role);
+  const turns = (id: string) => all<any>(`SELECT 1 FROM tasks WHERE agent_id = ? AND thread_id = ?`, id, g.id).length;
+  const msg = (author: string, content = "hi") => { const id = newId(); run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, NULL, ?, ?)`, id, g.id, author, content, now()); return id; };
+  const lead = gi(coder.id), member = gi(other.id);
+  const settle = async () => { await idle(lead.id); await idle(member.id); };
+  const check = async (text: string, replyTo: string | null, wantLead: number, wantMember: number) => {
+    const [l, m] = [turns(lead.id), turns(member.id)];
+    G.postAsOwner(g.id, text, replyTo);
+    await until(() => turns(lead.id) + turns(member.id) >= l + m + wantLead + wantMember);
+    await settle();
+    assert.equal(turns(lead.id) - l, wantLead, `lead turns for "${text}"`);
+    assert.equal(turns(member.id) - m, wantMember, `member turns for "${text}"`);
+  };
+  await check("no reply", null, 1, 0);
+  await check("to the member", msg(member.id), 0, 1);
+  await check("to the member's role id", msg(other.id), 0, 1);
+  await check("@coder explicit", msg(member.id), 1, 0);
+  await check("to the owner's message", msg("user"), 1, 0);
+  await check("to a system message", msg("system"), 1, 0);
+  await check("to a guest", msg("guest:Sam"), 1, 0);
+  // a removed member / an agent that was never one: lead
+  const outsider = A.spawnInstance(third.id, { label: "x", createdBy: "owner", asLead: true });
+  await check("to a non-member", msg(outsider.id), 1, 0);
+  // guest posts behave the same
+  const before = turns(member.id);
+  G.postAsGuest(g.id, "Sam", "guest reply", [], msg(member.id));
+  await until(() => turns(member.id) > before);
+  await settle();
+  assert.ok(prompts.length > 0);
+});
+
+test("task room: a reply to a sub-instance goes to it; retired → root with a note; no reply_to → root", async () => {
+  const prompts = script();
+  const root = A.spawnInstance(coder.id, { label: "Room2", createdBy: "owner", asLead: true });
+  const child = A.spawnInstance(other.id, { label: "Child2", createdBy: "agent", parentInstanceId: root.id } as any);
+  const rootThread = A.dmThreadOf(root.id)!, childThread = A.dmThreadOf(child.id)!;
+  const mk = (thread: string, author: string) => { const id = newId(); run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, NULL, 'from child', ?)`, id, thread, author, now()); return id; };
+  const post = (text: string, replyTo: string | null) => RU.sendToInstanceOrRoom(A.getAgent(root.id)!, rootThread, text, [], replyTo);
+  const childMsg = mk(childThread, child.id);
+  const n0 = prompts.length;
+  const t1 = post("to child", childMsg);
+  assert.equal(t1.agent_id, child.id);
+  await until(() => prompts.length > n0); await idle(child.id);
+  assert.match(prompts[prompts.length - 1], /Replying to [\s\S]*from child[\s\S]*to child/);
+  assert.equal(lastUserMsg(childThread).content, "to child"); // stored in the child's thread, which the room timeline merges
+  const t2 = post("plain", null);
+  assert.equal(t2.agent_id, root.id);
+  await idle(root.id);
+  A.retireReplica(child.id);
+  const t3 = post("to finished", childMsg);
+  assert.equal(t3.agent_id, root.id);
+  assert.match(t3.prompt, /^\[The owner replied to .*, which is finished\.\]\n\n\[Replying to/);
+  await idle(root.id);
+});

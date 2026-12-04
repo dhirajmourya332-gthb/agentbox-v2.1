@@ -6,7 +6,7 @@ import { publish, type AgentStatus } from "./bus.ts";
 import { rulesGuard, rulesNote } from "./rules.ts";
 import { capStep } from "./work.ts";
 import { attachmentsForAgent, displayWithAttachments } from "./uploads.ts";
-import { baseOf, DEFAULT_PER_CREATOR, ensureWorkspace, getAgent, homeOf, rootOf, WORK_ROOT, type Agent } from "./agents.ts";
+import { baseOf, DEFAULT_PER_CREATOR, dmThreadOf, ensureWorkspace, getAgent, homeOf, rootOf, WORK_ROOT, type Agent } from "./agents.ts";
 import { skillExists, skillsOf, syncLinks } from "./skills.ts";
 import { LIMITS, returnResult, rosterFor, teamServer } from "./team.ts";
 import { linkedSection } from "./linkedWork.ts";
@@ -14,7 +14,7 @@ import { groupLeadNote, workspaceNote } from "./groupWork.ts";
 import { departmentNote } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
 import { afterAgentReply, groupPrompt, isNoReply } from "./groups.ts";
-import { quoteFor, withPreview } from "./replies.ts";
+import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
 import { displayState, releaseDisplay, setPaused, useDisplay, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
@@ -121,14 +121,26 @@ export function enqueueTask(t: NewTask) {
 }
 
 /** The owner talking to an agent. */
-export function sendMessage(agentId: string, threadId: string, text: string, images: string[] = [], replyTo: string | null = null) {
+export function sendMessage(agentId: string, threadId: string, text: string, images: string[] = [], replyTo: string | null = null, note = "") {
   const firstLine = text.split("\n")[0] || (images.length > 1 ? `${images.length} attachments` : "Attachment");
   const content = displayWithAttachments(text, images);
   return enqueueTask({
-    agentId, threadId, source: "user", prompt: quoteFor(replyTo) + attachmentsForAgent(content),
+    agentId, threadId, source: "user", prompt: note + quoteFor(replyTo) + attachmentsForAgent(content),
     title: firstLine.length > 80 ? firstLine.slice(0, 77) + "…" : firstLine,
     input: { author: "user", content, replyTo },
   });
+}
+
+/**
+ * The owner posts in a task instance's thread. In a room the composer posts to the root's thread; a reply to
+ * another instance's message goes to that instance (its own thread, which the room timeline merges), or to the
+ * root with a note once that instance is finished.
+ */
+export function sendToInstanceOrRoom(owner: Agent, threadId: string, text: string, images: string[] = [], replyTo: string | null = null) {
+  const target = owner.parent_instance_id ? null : replyInstanceOf(replyTo, owner.id);
+  if (target && !target.retired) return sendMessage(target.agent.id, dmThreadOf(target.agent.id)!, text, images, replyTo);
+  const note = target ? `[The owner replied to ${target.agent.name}, which is finished.]\n\n` : "";
+  return sendMessage(owner.id, threadId, text, images, replyTo, note);
 }
 
 /** Pause all: hold the queue, and optionally stop every running turn. */
