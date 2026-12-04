@@ -17,6 +17,7 @@ import {
 import { NotesPanel } from "../ui/Notes";
 import { RoadmapPanel } from "../ui/Roadmap";
 import { buildRows, isMessageRow, isMineRow, TimelineItem, type TimelineRow } from "../ui/Timeline";
+import { useReplyTarget, type ReplyApi, type ReplyTarget } from "../ui/Reply";
 import { statusColor, usePalette } from "../ui/theme";
 import { useVoice } from "../ui/Voice";
 
@@ -46,6 +47,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const [sheet, setSheet] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);
   const chat = useRef<ChatListHandle>(null);
+  const [reply, setReply] = useReplyTarget(id);
 
   // Membership comes from the server; refetch when the work list changes for this room.
   const signature = JSON.stringify([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m.status]) ?? []);
@@ -93,6 +95,12 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
     () => buildRows(merged.msgs, merged.tasks, filter, threadAgent),
     [merged, filter, threadAgent],
   );
+
+  const replyApi: ReplyApi = {
+    arm: setReply, has: (mid) => merged.msgs.some((m) => m.id === mid),
+    // A member filter hides the original: clear it, then scroll once the rows are back.
+    jump: (mid) => { if (!chat.current?.scrollToId(mid)) { setFilter(null); setTimeout(() => { chat.current?.scrollToId(mid); }, 300); } },
+  };
 
   const memberRows: MemberRow[] = useMemo(() => members.map((m) => {
     const role = agents.find((a) => a.id === m.role_id);
@@ -196,11 +204,12 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
             resetKey={filter}
             footer={<RoomHeader root={root} members={members} />}
             renderItem={({ item }) => (
-              <TimelineItem item={item} member={member} threadAgent={threadAgent} task={taskOf} steps={merged.steps} live={live} />
+              <TimelineItem item={item} member={member} threadAgent={threadAgent} task={taskOf} steps={merged.steps} live={live} reply={replyApi} />
             )}
           />
           <LiveBars entries={liveEntries} steps={merged.steps} />
-          {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} onSent={() => chat.current?.scrollToBottom()} />}
+          {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} onSent={() => chat.current?.scrollToBottom()}
+            reply={reply} onReplyDone={() => setReply(null)} onShowReply={replyApi.jump} />}
           {done && <T muted size={13} style={{ textAlign: "center", padding: 16 }}>This task room is done; its history stays readable.</T>}
         </KeyboardAvoidingView>
       )}
@@ -227,7 +236,10 @@ function RoomHeader({ root, members }: { root: InstanceSummary; members: Instanc
   );
 }
 
-function RoomComposer({ threadId, lead, onSent }: { threadId: string; lead: InstanceSummary; onSent: () => void }) {
+function RoomComposer({ threadId, lead, onSent, reply, onReplyDone, onShowReply }: {
+  threadId: string; lead: InstanceSummary; onSent: () => void;
+  reply: ReplyTarget | null; onReplyDone: () => void; onShowReply: (id: string) => void;
+}) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -241,7 +253,8 @@ function RoomComposer({ threadId, lead, onSent }: { threadId: string; lead: Inst
     setBusy(true);
     setError(null);
     try {
-      await api.send(threadId, v, att.paths);
+      await api.send(threadId, v, att.paths, reply?.id);
+      onReplyDone();
       setText("");
       att.clear();
       voice.dismiss();
@@ -255,7 +268,8 @@ function RoomComposer({ threadId, lead, onSent }: { threadId: string; lead: Inst
 
   return (
     <Composer text={text} setText={setText} att={att} voice={voice} onSend={send} busy={busy} error={error}
-      placeholder={`Message ${lead.name}…`} inputLabel={`Message ${lead.name}, the room's lead`} sendLabel={`Send to ${lead.name}`} />
+      placeholder={`Message ${lead.name}…`} inputLabel={`Message ${lead.name}, the room's lead`} sendLabel={`Send to ${lead.name}`}
+      reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id) } : null} />
   );
 }
 

@@ -2,6 +2,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import type { Message, Step, Task } from "../lib/types";
 import { Dot, T } from "./kit";
 import { Markdown } from "./Markdown";
+import { canReply, QuoteChip, Replyable, type ReplyApi } from "./Reply";
 import { relTime, usePalette } from "./theme";
 
 /**
@@ -33,7 +34,7 @@ export function buildRows(
   return list.reverse(); // inverted list: newest first
 }
 
-export function TimelineItem({ item, member, threadAgent, task, steps, live }: {
+export function TimelineItem({ item, member, threadAgent, task, steps, live, reply }: {
   item: TimelineRow;
   member: (id: string | undefined) => TimelineMember | undefined;
   threadAgent: (threadId: string) => string | undefined;
@@ -41,6 +42,8 @@ export function TimelineItem({ item, member, threadAgent, task, steps, live }: {
   steps: Step[];
   /** Streamed text so far, by task id. */
   live: Record<string, string>;
+  /** Rooms offer Reply on messages (long-press) and show quote chips; read-only timelines (routine runs) leave it out. */
+  reply?: ReplyApi;
 }) {
   const p = usePalette();
   if (item.kind === "pending") {
@@ -67,10 +70,13 @@ export function TimelineItem({ item, member, threadAgent, task, steps, live }: {
   const mine = m.author === "user";
   const name = mine ? "You" : m.author === "routine" ? "Routine" : member(m.author)?.name ?? "agent";
   return (
-    <View style={[st.msg, mine && { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
-      <Meta name={name} tag={inst?.label ?? undefined} color={mine ? undefined : member(m.author)?.color} note={note} time={m.created_at} />
-      <Markdown text={m.content} />
-    </View>
+    <Replyable api={canReply(m.author) && m.author !== "routine" ? reply : undefined} id={m.id} author={name} content={m.content}>
+      <View style={[st.msg, mine && { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
+        <Meta name={name} tag={inst?.label ?? undefined} color={mine ? undefined : member(m.author)?.color} note={note} time={m.created_at} />
+        <QuoteChip m={m} api={reply} />
+        <Markdown text={m.content} />
+      </View>
+    </Replyable>
   );
 }
 

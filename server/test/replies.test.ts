@@ -69,6 +69,9 @@ test("DM: reply_to is stored with the owner's own text, and the agent's prompt q
   assert.equal(m.content, "that one is wrong");
   assert.equal(m.reply_to, agentMsg.id);
   assert.ok(RU.threadView(thread).messages.some((x: any) => x.id === m.id && x.reply_to === agentMsg.id));
+  const view = RU.threadView(thread).messages.find((x: any) => x.id === m.id) as any;
+  assert.deepEqual(view.reply_preview, { author: A.getAgent(t.id)!.name, excerpt: "ok" });
+  assert.equal((RU.threadView(thread).messages.find((x: any) => x.id === agentMsg.id) as any).reply_preview, undefined);
   const p = prompts[prompts.length - 1];
   assert.match(p, /^\[Replying to coder(?:#\d+)?'s message of \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC:\]\n> ok\n\nthat one is wrong$/);
 });
@@ -94,6 +97,10 @@ test("a long original is cut at 2000 characters, and a multi-line one is quoted 
   assert.match(q, /\n> a\n> bx+… \(cut\)\n\n$/);
   assert.ok(q.length < 2200);
   assert.equal(R.quoteFor(null), "");
+  assert.deepEqual(R.previewOf(id), { author: "You", excerpt: "a" });
+  assert.equal(R.previewOf("missing"), null); // the original is gone: the client says "Earlier message"
+  assert.equal(R.excerptOf("## **Bold** [a link](http://x) and `code`\nmore"), "Bold a link and code");
+  assert.equal(R.excerptOf("y".repeat(300)).length, 120);
   assert.equal(R.quoteFor("missing"), "");
 });
 

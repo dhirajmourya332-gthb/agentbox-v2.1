@@ -37,7 +37,7 @@ export type RoomView = {
 };
 export type RetiredAgent = { id: string; name: string; color: string; base_agent_id: string | null };
 
-export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null };
+export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null; reply_preview?: { author: string; excerpt: string } | null };
 export type Task = {
   id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron";
   title: string | null; status: "queued" | "running" | "done" | "failed" | "stopped";
