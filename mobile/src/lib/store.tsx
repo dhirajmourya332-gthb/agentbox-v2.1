@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef, type ReactNode } from "react";
 import { api, connectEvents, HttpError, isRoutineRun } from "./api";
-import type { Agent, Attention, Crew, DisplayHolder, Group, Message, Progress, RetiredAgent, Routine, RoutineRun, Step, Task, ThreadData, Usage, WorkRoom } from "./types";
+import type { Agent, Attention, Crew, DisplayHolder, Group, Message, Progress, RetiredAgent, Routine, RoutineRun, Step, Task, ThreadData, Usage, WorkRoom, WorkList } from "./types";
 
 /**
  * Live data while unlocked, kept in memory only (the provider unmounts on lock, dropping it).
@@ -18,7 +18,7 @@ type State = {
   paused: boolean;
   /** Who holds the shared screen ("owner", an agent id), or null. */
   display: DisplayHolder;
-  work: { live: WorkRoom[]; done: WorkRoom[] };
+  work: WorkList;
   workLoaded: boolean;
   routines: Routine[];
   threads: Record<string, ThreadData>;
@@ -278,7 +278,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       onEvent: (e) => {
         dispatch({ type: "event", e });
         listeners.current.forEach((f) => { try { f(e); } catch { /* a screen's bug mustn't stop the feed */ } });
-        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted"].includes(e.type)) refreshWork();
+        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted", "settings.updated"].includes(e.type)) refreshWork();
       },
     });
     return () => {

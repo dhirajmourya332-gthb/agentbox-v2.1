@@ -51,3 +51,52 @@ test("the live task limit: default, validation, and the error the portal links t
   assert.deepEqual([v.max_live_tasks, v.live_tasks], [300, 5]);
   assert.ok(A.spawnInstance(lead.id, { label: "now fine", createdBy: "owner" }).id);
 });
+
+test("show_group_workspaces: default shows group rooms; off hides them from live and done, with a count; roomView still works", async () => {
+  const W = await import("../src/work.ts");
+  const AT = await import("../src/attention.ts");
+  const owned = A.spawnInstance(lead.id, { label: "mine", createdBy: "owner" });
+  const g1 = A.spawnInstance(lead.id, { label: "group ws 1", createdBy: "glead:g1" });
+  const g2 = A.spawnInstance(lead.id, { label: "group ws 2 (finished)", createdBy: "glead:g1" });
+  W.finishTree(g2.id);
+  const ids = (rooms: any[]) => rooms.map((r) => r.root.id);
+
+  assert.equal(ST.settingsView().show_group_workspaces, true);
+  let w: any = W.workList();
+  assert.ok(ids(w.live).includes(g1.id) && ids(w.live).includes(owned.id));
+  assert.ok(ids(w.done).includes(g2.id));
+  assert.equal(w.hidden_group_workspaces, undefined);
+
+  assert.throws(() => ST.updateSettings({ show_group_workspaces: "no" }), /true or false/);
+  assert.equal(ST.updateSettings({ show_group_workspaces: false }).show_group_workspaces, false);
+  w = W.workList();
+  assert.ok(ids(w.live).includes(owned.id));
+  assert.ok(!ids(w.live).includes(g1.id) && !ids(w.done).includes(g2.id));
+  assert.deepEqual(w.hidden_group_workspaces, { count: 2, waiting_on_owner: 0 });
+
+  // One hidden room asks the owner: it's counted as waiting.
+  AT.raiseAttention("question", g1.id, null, g1.id, "needs a call");
+  assert.deepEqual(W.workList().hidden_group_workspaces, { count: 2, waiting_on_owner: 1 });
+
+  // Nothing else changes: the room is still reachable by id.
+  assert.equal(W.roomView(g1.id).root.id, g1.id);
+
+  // Other settings changes leave it as it was; turning it back on restores the list.
+  assert.equal(ST.updateSettings({ max_live_tasks: 300 }).show_group_workspaces, false);
+  ST.updateSettings({ show_group_workspaces: true });
+  assert.ok(ids((W.workList() as any).live).includes(g1.id));
+});
+
+test("PUT /api/settings is the owner's: refused with the agents' local token", async () => {
+  const Fastify = (await import("fastify")).default;
+  const app = Fastify();
+  ST.registerSettingsRoutes(app);
+  const agent = await app.inject({ method: "PUT", url: "/api/settings", headers: { "x-agentbox-local-token": "t" }, payload: { show_group_workspaces: false } });
+  assert.equal(agent.statusCode, 403);
+  assert.equal(ST.showGroupWorkspaces(), true);
+  const owner = await app.inject({ method: "PUT", url: "/api/settings", payload: { show_group_workspaces: false } });
+  assert.equal(owner.statusCode, 200);
+  assert.equal(owner.json().show_group_workspaces, false);
+  assert.equal((await app.inject({ method: "GET", url: "/api/settings" })).json().show_group_workspaces, false);
+  await app.close();
+});

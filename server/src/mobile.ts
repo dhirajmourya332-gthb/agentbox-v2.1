@@ -61,6 +61,8 @@ const PHONE_EVENTS = new Set([
   "group.updated", "group.deleted", "routine.updated", "routine.deleted", "display.updated", "paused",
   // Live progress and "needs you" (CONTRACTS-v2 § A, B): the same records GET progress / attention return.
   "progress.updated", "progress.cleared", "attention.updated",
+  // The owner's settings changed (the Work list shows or hides group workspaces).
+  "settings.updated",
   // Routine runs (contract G): the same records GET routine-runs returns.
   "routine-run.updated",
   // Web parity: a task's notes changed (ids only), a hosted service started or stopped.
@@ -72,7 +74,7 @@ const PHONE_EVENTS = new Set([
 // --- the allowlist ------------------------------------------------------------------------
 
 const ID = "[A-Za-z0-9_-]{1,128}";
-const ALLOW: { method: "GET" | "POST" | "PATCH" | "DELETE"; re: RegExp }[] = [
+const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }[] = [
   // Groups (contract E): the list and a group's documents. A group's thread and posting to it are
   // threads/:id and threads/:id/messages. Creating, editing, deleting and continuing groups stay off.
   // Live progress and "needs you" (contract A, B). Routine runs, active and archive (contract G).
@@ -88,7 +90,9 @@ const ALLOW: { method: "GET" | "POST" | "PATCH" | "DELETE"; re: RegExp }[] = [
     // Activity, every document, an agent's conversations and documents, a task's notes, hosted
     // services, and status-only views of integrations, repos and skills.
     "screen/snapshot", "health", "activity", `agents/${ID}/threads`, `agents/${ID}/documents`, `work/${ID}/notes`,
-    "hosting", "integrations/summary", "repos", "skills", "work-tags", `groups/${ID}/departments`]
+    "hosting", "integrations/summary", "repos", "skills", "work-tags", `groups/${ID}/departments`,
+    // The owner's settings (read; the one a phone changes is show_group_workspaces).
+    "settings"]
     .map((p) => ({ method: "GET" as const, re: new RegExp(`^${p}$`) })),
   ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, "pause", "resume", `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
     `attention/${ID}/seen`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
@@ -98,6 +102,8 @@ const ALLOW: { method: "GET" | "POST" | "PATCH" | "DELETE"; re: RegExp }[] = [
     // The voice assistant: a question in, a spoken answer out (it only proposes; actions are the routes above).
     "assistant/ask"]
     .map((p) => ({ method: "POST" as const, re: new RegExp(`^${p}$`) })),
+  // Settings: the owner's phone may change them (agents can't: PUT /api/settings refuses the local token).
+  { method: "PUT", re: /^settings$/ },
   // Tags on work: set them (the Work list's filter uses them).
   { method: "PATCH", re: new RegExp(`^work/${ID}/tags$`) },
   // A roadmap off the strip (view-only) and back.
@@ -475,7 +481,7 @@ export async function startMobileGateway(app: FastifyInstance, port: number) {
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const headers: Record<string, string> = { [GATEWAY_HEADER]: GATEWAY_TOKEN };
     if (body.length) headers["content-type"] = "application/json";
-    const method = req.method as "GET" | "POST" | "PATCH" | "DELETE";
+    const method = req.method as "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     const target = `/api/${rest}${query}`;
 
     if (method === "GET") {
@@ -508,7 +514,7 @@ export async function startMobileGateway(app: FastifyInstance, port: number) {
   };
   gw.post("/m/v1/uploads", { bodyLimit: UPLOAD_LIMIT }, forward);
   gw.post("/m/v1/voice/transcribe", { bodyLimit: VOICE_LIMIT }, forward);
-  gw.route({ method: ["GET", "POST", "PATCH", "DELETE"], url: "/m/v1/*", handler: forward });
+  gw.route({ method: ["GET", "POST", "PUT", "PATCH", "DELETE"], url: "/m/v1/*", handler: forward });
 
   await gw.listen({ host: "127.0.0.1", port });
   log.info(`mobile gateway listening on 127.0.0.1:${port}`);

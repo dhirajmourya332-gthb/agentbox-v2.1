@@ -31,6 +31,10 @@ export type InstanceSummary = {
   status: AgentStatus | "done"; current: string | null; queued: number;
 };
 export type WorkRoom = { root: InstanceSummary; members: InstanceSummary[]; last_activity: string | null; hides_at?: string | null };
+/** Present only when the owner hides group workspaces: how many were left out, and how many of them wait on the owner. */
+export type WorkList = { live: WorkRoom[]; done: WorkRoom[]; hidden_group_workspaces?: { count: number; waiting_on_owner: number } };
+/** The owner's settings (server/src/settings.ts). */
+export type Settings = { show_group_workspaces: boolean; max_live_tasks: number; live_tasks: number };
 export type RoomView = {
   root: InstanceSummary; members: InstanceSummary[]; workspace: string | null; threads: { id: string; agent_id: string; kind: string }[];
   messages: Message[]; tasks: Task[]; steps: Step[];

@@ -1,6 +1,6 @@
 import { setPathRoots } from "./components/ui.tsx";
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef, type ReactNode } from "react";
-import { api, type Agent, type Crew, type DisplayHolder, type RetiredAgent, type WorkRoom, type Group, type Routine, type Message, type Skill, type SkillDraft, type Step, type Task, type ThreadData, type Usage, type Progress, type Attention, type RoutineRun } from "./api.ts";
+import { api, type Agent, type Crew, type DisplayHolder, type RetiredAgent, type WorkRoom, type WorkList, type Group, type Routine, type Message, type Skill, type SkillDraft, type Step, type Task, type ThreadData, type Usage, type Progress, type Attention, type RoutineRun } from "./api.ts";
 
 type State = {
   connected: boolean;
@@ -15,7 +15,7 @@ type State = {
   paused: boolean;
   display: DisplayHolder;
   retired: RetiredAgent[];
-  work: { live: WorkRoom[]; done: WorkRoom[] };
+  work: WorkList;
   /** Bumped on any event that could change the activity feed. */
   activityVersion: number;
   threads: Record<string, ThreadData>;
@@ -41,7 +41,7 @@ type Action =
   | { type: "thread"; id: string; data: ThreadData }
   | { type: "board"; tasks: Task[] }
   | { type: "routines"; routines: Routine[] }
-  | { type: "work"; work: { live: WorkRoom[]; done: WorkRoom[] } }
+  | { type: "work"; work: WorkList }
   | { type: "live"; progress: Progress[]; attention: Attention[] }
   | { type: "runs"; runs: RoutineRun[] }
   | { type: "event"; e: any };
@@ -275,7 +275,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const e = JSON.parse(m.data);
         dispatch({ type: "event", e });
         listeners.current.forEach((fn) => { try { fn(e); } catch { /* a view's handler failing mustn't stop the stream */ } });
-        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted"].includes(e.type)) refreshWork();
+        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted", "settings.updated"].includes(e.type)) refreshWork();
       };
       ws.onclose = () => {
         dispatch({ type: "connected", value: false });
