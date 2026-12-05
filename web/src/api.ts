@@ -136,8 +136,6 @@ export type GroupWorkspace = {
 export type LinkedWorkInfo = { id: string; label: string; name: string; crew: string | null; crew_name: string; status: "live" | "done" | "deleted" };
 /** via_group: read because the work is linked to that group (unlink it there). */
 export type WorkLink = { id: string; created_at: string; work: LinkedWorkInfo & { group?: boolean }; via_group?: string | null };
-/** hidden_group_workspaces is present only when the owner hides group workspaces (Settings). */
-export type WorkList = { live: WorkRoom[]; done: WorkRoom[]; hidden_group_workspaces?: { count: number; waiting_on_owner: number } };
 export type WorkRoom = { root: InstanceSummary; members: InstanceSummary[]; last_activity: string | null; hides_at?: string | null };
 export type RoomView = {
   root: InstanceSummary; members: InstanceSummary[]; workspace: string | null; threads: { id: string; agent_id: string; kind: string }[];
@@ -390,7 +388,7 @@ export type HostedService = {
 export const api = {
   state: () => call<{ agents: Agent[]; crews?: Crew[]; usage: Usage | null; groups: Group[]; paused: boolean; display: DisplayHolder; retired: RetiredAgent[]; roots?: { agents: string; work: string } }>("GET", "/api/state"),
   fileInfo: (path: string) => call<Pick<DocumentInfo, "path" | "name" | "folder" | "size" | "modified">>("GET", `/api/file/info?path=${encodeURIComponent(path)}`),
-  work: () => call<WorkList>("GET", "/api/work"),
+  work: () => call<{ live: WorkRoom[]; done: WorkRoom[] }>("GET", "/api/work"),
   newTask: (roleId: string, text: string, title?: string, images?: string[], repos?: string[], requirePlan?: boolean, links?: string[], tags?: string[]) =>
     call<Agent>("POST", "/api/work", { role_id: roleId, text, title, images, repos, require_plan: requirePlan || undefined, links: links?.length ? links : undefined, tags: tags?.length ? tags : undefined }),
   workTags: () => call<{ tags: { tag: string; n: number }[] }>("GET", "/api/work-tags"),

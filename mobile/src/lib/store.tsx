@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef, type ReactNode } from "react";
 import { api, connectEvents, HttpError, isRoutineRun } from "./api";
-import type { Agent, Attention, Crew, DisplayHolder, Group, Message, Progress, RetiredAgent, Routine, RoutineRun, Step, Task, ThreadData, Usage, WorkRoom, WorkList } from "./types";
+import type { Agent, Attention, Crew, DisplayHolder, Group, Message, Progress, RetiredAgent, Routine, RoutineRun, Step, Task, ThreadData, Usage, WorkRoom } from "./types";
 
 /**
  * Live data while unlocked, kept in memory only (the provider unmounts on lock, dropping it).
@@ -18,7 +18,7 @@ type State = {
   paused: boolean;
   /** Who holds the shared screen ("owner", an agent id), or null. */
   display: DisplayHolder;
-  work: WorkList;
+  work: { live: WorkRoom[]; done: WorkRoom[] };
   workLoaded: boolean;
   routines: Routine[];
   threads: Record<string, ThreadData>;

@@ -1,4 +1,4 @@
-import { all, get, now, run } from "./db.ts";
+import { all, now, run } from "./db.ts";
 import { withPreview } from "./replies.ts";
 import { publish } from "./bus.ts";
 import { KEEP_DONE_MS, dmThreadOf, getAgent, instanceTree, listAgents, retireReplica, spawnInstance, type Agent } from "./agents.ts";
@@ -6,7 +6,6 @@ import { agentStatus, openTasksOf, sendMessage } from "./runner.ts";
 import { bindRepo, deleteRoomWorktrees, getRepo, roleAllowed } from "./repos.ts";
 import { setGate } from "./plans.ts";
 import { documentsInFolder, documentsForWork } from "./documents.ts";
-import { showGroupWorkspaces } from "./settings.ts";
 import { normalizeTags, tagsOf } from "./tags.ts";
 
 /**
@@ -46,30 +45,8 @@ function room(root: Agent) {
   };
 }
 
-/** Rooms a group launched (groupWork.ts CREATOR; not imported, that file imports this one). */
-const isGroupWorkspace = (a: Agent) => !!a.created_by?.startsWith("glead:");
-
-/** Whether a room waits on the owner: an unseen question, a plan to decide, or a pending approval from its instances. */
-function waitingOnOwner(root: Agent) {
-  const ids = instanceTree(root.id).map((a) => a.id);
-  const marks = ids.map(() => "?").join(",");
-  return !!(
-    get(`SELECT 1 FROM attention WHERE kind = 'question' AND seen_at IS NULL AND (room_id = ? OR agent_id IN (${marks})) LIMIT 1`, root.id, ...ids) ||
-    get(`SELECT 1 FROM plans WHERE root_id = ? AND status IN ('pending', 'shared') AND reviewer_id IS NULL LIMIT 1`, root.id) ||
-    get(`SELECT 1 FROM approvals WHERE status = 'pending' AND proposed_by IN (${marks}) LIMIT 1`, ...ids)
-  );
-}
-
 export function workList() {
-  const showGroups = showGroupWorkspaces();
-  const hidden = { count: 0, waiting_on_owner: 0 };
-  const hide = (a: Agent) => {
-    if (showGroups || !isGroupWorkspace(a)) return false;
-    hidden.count++;
-    if (!a.retired_at && waitingOnOwner(a)) hidden.waiting_on_owner++;
-    return true;
-  };
-  const live = listAgents().filter(isTopLevel).filter((a) => !hide(a)).map(room);
+  const live = listAgents().filter(isTopLevel).map(room);
   const cutoff = new Date(Date.now() - KEEP_DONE_MS).toISOString();
   const done = all<Agent>(
     `SELECT * FROM agents WHERE base_agent_id IS NOT NULL AND parent_instance_id IS NULL AND retired_at IS NOT NULL
@@ -77,9 +54,9 @@ export function workList() {
        AND closed_at IS NULL AND (retired_at >= ? OR kept = 1)
      ORDER BY retired_at DESC LIMIT 50`,
     cutoff,
-  ).filter((a) => !hide(a)).map((a) => ({ ...room(a), hides_at: a.kept ? null : new Date(new Date(a.retired_at!).getTime() + KEEP_DONE_MS).toISOString() }));
+  ).map((a) => ({ ...room(a), hides_at: a.kept ? null : new Date(new Date(a.retired_at!).getTime() + KEEP_DONE_MS).toISOString() }));
   live.sort((a, b) => (b.last_activity ?? "").localeCompare(a.last_activity ?? ""));
-  return showGroups ? { live, done } : { live, done, hidden_group_workspaces: hidden };
+  return { live, done };
 }
 
 export const RECENT_TASKS = 30;

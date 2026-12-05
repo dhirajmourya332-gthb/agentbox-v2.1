@@ -4,7 +4,7 @@ import { base64url, strictEncode } from "../crypto/encoding";
 import { isSafeId } from "../crypto/sign";
 import type {
   ActivityItem, Agent, Attention, Crew, Roadmap, DisplayHolder, DocumentInfo, Group, Health, HostedService, IntegrationSummary, Note, Progress, Repo, RetiredAgent, Routine,
-  RoutineRun, RoutineRunView, RoomView, Skill, SkillDraft, Task, Thread, ThreadData, CleanedText, Usage, WorkList, Settings,
+  RoutineRun, RoutineRunView, RoomView, Skill, SkillDraft, Task, Thread, ThreadData, CleanedText, Usage, WorkRoom, Settings,
 } from "./types";
 
 /**
@@ -179,7 +179,7 @@ const q = (path: string) => `?path=${strictEncode(path)}`;
 export const api = {
   whoami: () => json<{ status: "pending" } | { status: "active"; device_id: string; name: string }>("GET", "/m/v1/whoami"),
   state: () => json<{ agents: Agent[]; crews?: Crew[]; usage: Usage | null; groups: Group[]; paused: boolean; display: DisplayHolder; retired: RetiredAgent[] }>("GET", "/m/v1/state"),
-  work: () => json<WorkList>("GET", "/m/v1/work"),
+  work: () => json<{ live: WorkRoom[]; done: WorkRoom[] }>("GET", "/m/v1/work"),
   settings: () => json<Settings>("GET", "/m/v1/settings"),
   saveSettings: (change: Partial<Pick<Settings, "show_group_workspaces">>) => json<Settings>("PUT", "/m/v1/settings", change),
   room: (rootId: string) => json<RoomView>("GET", `/m/v1/work/${seg(rootId)}`),
