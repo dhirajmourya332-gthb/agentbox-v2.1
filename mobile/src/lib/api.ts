@@ -4,7 +4,7 @@ import { base64url, strictEncode } from "../crypto/encoding";
 import { isSafeId } from "../crypto/sign";
 import type {
   ActivityItem, Agent, Attention, Crew, Roadmap, DisplayHolder, DocumentInfo, Group, Health, HostedService, IntegrationSummary, Note, Progress, Repo, RetiredAgent, Routine,
-  RoutineRun, RoutineRunView, RoomView, Skill, SkillDraft, Task, Thread, ThreadData, CleanedText, Usage, WorkRoom,
+  RoutineRun, RoutineRunView, RoomView, Skill, SkillDraft, Task, Thread, ThreadData, CleanedText, Usage, WorkRoom, Settings,
 } from "./types";
 
 /**
@@ -63,7 +63,7 @@ const WHOAMI = "/m/v1/whoami";
 type Res = Awaited<ReturnType<typeof expoFetch>>;
 
 /** One signed request, no interpretation of the status beyond refusing redirects. */
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 async function rawSigned(method: Method, path: string, body?: unknown, timeout = TIMEOUT_MS): Promise<Res> {
   if (halted) throw new NotRecognizedError();
@@ -180,6 +180,8 @@ export const api = {
   whoami: () => json<{ status: "pending" } | { status: "active"; device_id: string; name: string }>("GET", "/m/v1/whoami"),
   state: () => json<{ agents: Agent[]; crews?: Crew[]; usage: Usage | null; groups: Group[]; paused: boolean; display: DisplayHolder; retired: RetiredAgent[] }>("GET", "/m/v1/state"),
   work: () => json<{ live: WorkRoom[]; done: WorkRoom[] }>("GET", "/m/v1/work"),
+  settings: () => json<Settings>("GET", "/m/v1/settings"),
+  saveSettings: (change: Partial<Pick<Settings, "show_group_workspaces">>) => json<Settings>("PUT", "/m/v1/settings", change),
   room: (rootId: string) => json<RoomView>("GET", `/m/v1/work/${seg(rootId)}`),
   thread: (id: string) => json<ThreadData>("GET", `/m/v1/threads/${seg(id)}`),
   routines: () => json<Routine[]>("GET", "/m/v1/routines"),

@@ -21,7 +21,7 @@ export function roomStatus(r: WorkRoom): { key: string; label: string } {
 
 export function WorkScreen({ navigation }: Props<"Work">) {
   const p = usePalette();
-  const { work, agents, workLoaded, refresh, connected, paused, error, attention } = useStore();
+  const { work, agents, workLoaded, refresh, connected, paused, error, attention, showGroupWorkspaces } = useStore();
   const [refreshing, setRefreshing] = useState(false);
   const insets = useSafeAreaInsets();
 
@@ -32,8 +32,14 @@ export function WorkScreen({ navigation }: Props<"Work">) {
   };
 
   // The helper's own work stays out of the team's list (as on the portal).
-  const live = work.live.filter((r) => !isHelperWork(r, agents));
-  const done = work.done.filter((r) => !isHelperWork(r, agents));
+  // Owner setting: workspaces a group launched (glead:) leave the list, before the tag filter, unless
+  // they need you. Done ones just go.
+  const asking = new Set((attention ?? []).filter((a) => !a.seen_at && a.kind !== "reply" && a.room_id).map((a) => a.room_id));
+  const groupHidden = (r: WorkRoom) => showGroupWorkspaces === false && !!r.root.created_by?.startsWith("glead:") && !asking.has(r.root.id);
+  const notHelper = work.live.filter((r) => !isHelperWork(r, agents));
+  const groupWsHidden = notHelper.filter(groupHidden).length;
+  const live = notHelper.filter((r) => !groupHidden(r));
+  const done = work.done.filter((r) => !isHelperWork(r, agents) && !groupHidden(r));
   // Tag filter: tags in use here, most used first; a tag nobody has any more shows everything.
   const [tagFilter, setTagFilter] = useWorkFilter();
   const counts = new Map<string, number>();
@@ -68,14 +74,23 @@ export function WorkScreen({ navigation }: Props<"Work">) {
         contentContainerStyle={{ padding: 16, paddingBottom: 100, gap: 10 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         renderSectionHeader={({ section }) => <T muted weight="600" size={13} style={{ marginTop: 8 }}>{section.title.toUpperCase()}</T>}
-        ListFooterComponent={hidden.length > 0 ? (
-          <Pressable onPress={() => setTagFilter("")} accessibilityRole="button" style={{ paddingVertical: 12, alignItems: "center" }}>
-            <T muted size={13}>
-              {hidden.length} more live not #{filter === UNTAGGED ? "untagged" : filter}{hiddenNeedsYou ? ` · ${hiddenNeedsYou} need you` : ""} · Show all
-            </T>
-          </Pressable>
+        ListFooterComponent={(hidden.length > 0 || groupWsHidden > 0) ? (
+          <View>
+            {hidden.length > 0 && (
+              <Pressable onPress={() => setTagFilter("")} accessibilityRole="button" style={{ paddingVertical: 12, alignItems: "center" }}>
+                <T muted size={13}>
+                  {hidden.length} more live not #{filter === UNTAGGED ? "untagged" : filter}{hiddenNeedsYou ? ` · ${hiddenNeedsYou} need you` : ""} · Show all
+                </T>
+              </Pressable>
+            )}
+            {groupWsHidden > 0 && (
+              <Pressable onPress={() => navigation.navigate("Settings")} accessibilityRole="link" style={{ paddingVertical: 12, alignItems: "center" }}>
+                <T muted size={13}>{groupWsHidden} group workspace{groupWsHidden === 1 ? "" : "s"} hidden · Settings</T>
+              </Pressable>
+            )}
+          </View>
         ) : null}
-        ListEmptyComponent={workLoaded && filter ? null : workLoaded ? <T muted style={{ textAlign: "center", marginTop: 40 }}>No tasks yet. Start one below.</T> : null}
+        ListEmptyComponent={workLoaded && (filter || groupWsHidden > 0) ? null : workLoaded ? <T muted style={{ textAlign: "center", marginTop: 40 }}>No tasks yet. Start one below.</T> : null}
         renderItem={({ item }) => {
           const s = roomStatus(item);
           const title = item.root.label ?? item.root.name;

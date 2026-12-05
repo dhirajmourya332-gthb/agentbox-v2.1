@@ -51,3 +51,37 @@ test("the live task limit: default, validation, and the error the portal links t
   assert.deepEqual([v.max_live_tasks, v.live_tasks], [300, 5]);
   assert.ok(A.spawnInstance(lead.id, { label: "now fine", createdBy: "owner" }).id);
 });
+
+test("show_group_workspaces: default true, validated, stored, and the Work list is not filtered", async () => {
+  const W = await import("../src/work.ts");
+  const g1 = A.spawnInstance(lead.id, { label: "group ws", createdBy: "glead:g1" });
+  assert.equal(ST.settingsView().show_group_workspaces, true);
+  assert.throws(() => ST.updateSettings({ show_group_workspaces: "no" }), /true or false/);
+  const { subscribe } = await import("../src/bus.ts");
+  const events: any[] = [];
+  const off = subscribe((e: any) => { if (e.type === "settings.updated") events.push(e); });
+  assert.equal(ST.updateSettings({ show_group_workspaces: false }).show_group_workspaces, false);
+  off();
+  // The event carries the setting, which the portal and phones apply without a reload.
+  assert.equal(events.length, 1);
+  assert.equal(events[0].settings.show_group_workspaces, false);
+  assert.equal(ST.showGroupWorkspaces(), false);
+  assert.equal(ST.updateSettings({ max_live_tasks: 300 }).show_group_workspaces, false);
+  // The setting only drives the clients' rendering: the server's list still has the room.
+  assert.ok(W.workList().live.some((r) => r.root.id === g1.id));
+  ST.updateSettings({ show_group_workspaces: true });
+});
+
+test("PUT /api/settings is the owner's: refused with the agents' local token", async () => {
+  const Fastify = (await import("fastify")).default;
+  const app = Fastify();
+  ST.registerSettingsRoutes(app);
+  const agent = await app.inject({ method: "PUT", url: "/api/settings", headers: { "x-agentbox-local-token": "t" }, payload: { show_group_workspaces: false } });
+  assert.equal(agent.statusCode, 403);
+  assert.equal(ST.showGroupWorkspaces(), true);
+  const owner = await app.inject({ method: "PUT", url: "/api/settings", payload: { show_group_workspaces: false } });
+  assert.equal(owner.statusCode, 200);
+  assert.equal(owner.json().show_group_workspaces, false);
+  assert.equal((await app.inject({ method: "GET", url: "/api/settings" })).json().show_group_workspaces, false);
+  await app.close();
+});

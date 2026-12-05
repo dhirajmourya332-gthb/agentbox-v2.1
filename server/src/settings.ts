@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { get, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
+import { LOCAL_TOKEN_HEADER } from "./access.ts";
 
 /**
  * The owner's settings (portal → Settings). For now one: how many tasks (unfinished instances) may
@@ -38,8 +39,12 @@ export class LiveLimitError extends Error {
   }
 }
 
+/** Whether the Work list shows the workspaces groups launched (default: yes). */
+export const showGroupWorkspaces = () => read("show_group_workspaces") !== "0";
+
 export function settingsView() {
   return {
+    show_group_workspaces: showGroupWorkspaces(),
     max_live_tasks: liveTaskLimit(), default_max_live_tasks: DEFAULT_LIVE_TASKS, min_live_tasks: MIN_LIVE_TASKS, limit_live_tasks: MAX_LIVE_TASKS,
     live_tasks: liveTaskCount(),
   };
@@ -52,6 +57,10 @@ export function updateSettings(body: any) {
     if (!Number.isInteger(n) || n < MIN_LIVE_TASKS || n > MAX_LIVE_TASKS) throw httpError(`The live task limit must be a whole number from ${MIN_LIVE_TASKS} to ${MAX_LIVE_TASKS}`);
     write("max_live_tasks", String(n));
   }
+  if (body?.show_group_workspaces !== undefined) {
+    if (typeof body.show_group_workspaces !== "boolean") throw httpError("show_group_workspaces must be true or false");
+    write("show_group_workspaces", body.show_group_workspaces ? "1" : "0");
+  }
   const view = settingsView();
   publish({ type: "settings.updated", settings: view } as any);
   return view;
@@ -59,5 +68,9 @@ export function updateSettings(body: any) {
 
 export function registerSettingsRoutes(app: FastifyInstance) {
   app.get("/api/settings", async () => settingsView());
-  app.put("/api/settings", async (req) => updateSettings(req.body));
+  app.put("/api/settings", async (req) => {
+    // Agents reach the API with the local token; settings are the owner's (portal or phone).
+    if (req.headers[LOCAL_TOKEN_HEADER]) throw Object.assign(new Error("Settings are the owner's to change"), { statusCode: 403 });
+    return updateSettings(req.body);
+  });
 }

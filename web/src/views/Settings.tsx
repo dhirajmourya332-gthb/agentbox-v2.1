@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { useStore } from "../store.tsx";
 import { api, type Settings as SettingsData } from "../api.ts";
 
 /**
- * The owner's settings (server/src/settings.ts). For now, how many tasks may be live at once: the
- * New task page links here when that limit is reached.
+ * The owner's settings (server/src/settings.ts). How many tasks may be live at once (the
+ * New task page links here when that limit is reached), and whether Work lists group workspaces.
  */
 export function Settings() {
   const [s, setS] = useState<SettingsData | null>(null);
@@ -18,6 +19,27 @@ export function Settings() {
   const n = Number(limit);
   const valid = !!s && Number.isInteger(n) && n >= s.min_live_tasks && n <= s.limit_live_tasks;
   const changed = !!s && valid && n !== s.max_live_tasks;
+
+  // The store follows settings.updated, so a change made on the phone shows here too.
+  const { showGroupWorkspaces } = useStore();
+  const [groupPending, setGroupPending] = useState<boolean | null>(null);
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupSaved, setGroupSaved] = useState(false);
+  async function setShowGroups(value: boolean) {
+    setGroupBusy(true);
+    setGroupPending(value);
+    setError(null);
+    setGroupSaved(false);
+    try {
+      setS(await api.saveSettings({ show_group_workspaces: value }));
+      setGroupSaved(true);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setGroupPending(null);
+      setGroupBusy(false);
+    }
+  }
 
   async function save() {
     if (!changed) return;
@@ -63,6 +85,22 @@ export function Settings() {
               {!valid && limit !== "" ? ` Enter a whole number from ${s.min_live_tasks} to ${s.limit_live_tasks}.` : ""}
             </span>
           )}
+        </div>
+
+        <div className="field">
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <label htmlFor="s-group-ws" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
+              {/* Not disabled while saving (focus would jump); changes are ignored until the save ends. */}
+              <input id="s-group-ws" type="checkbox" aria-describedby="s-group-ws-help" checked={groupPending ?? showGroupWorkspaces}
+                disabled={!s} onChange={(e) => { if (!groupBusy) setShowGroups(e.target.checked); }} />
+              Show group workspaces in Work
+            </label>
+            <span className="hint" role="status">{groupSaved ? "Saved." : ""}</span>
+          </div>
+          <span className="hint" id="s-group-ws-help">
+            Workspaces a group launches are listed in Work next to your own tasks. Turn this off to reach them from the group's Workspaces
+            button instead. Ones waiting on you stay in Work. Nothing is deleted.
+          </span>
         </div>
       </div>
     </div>

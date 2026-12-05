@@ -349,7 +349,7 @@ export type BenchStatus = {
 };
 
 /** The owner's settings (server/src/settings.ts). */
-export type Settings = { max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number };
+export type Settings = { show_group_workspaces: boolean; max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number };
 
 /** An API error with what the server attached (409s from repos carry `detail`). */
 export class ApiError extends Error {
@@ -513,7 +513,7 @@ export const api = {
   // Device admin always sends a JSON body: the server requires it (it forces a CORS preflight).
   devices: () => call<{ pending: Device[]; active: Device[] }>("GET", "/api/devices"),
   settings: () => call<Settings>("GET", "/api/settings"),
-  saveSettings: (change: Partial<Pick<Settings, "max_live_tasks">>) => call<Settings>("PUT", "/api/settings", change),
+  saveSettings: (change: Partial<Pick<Settings, "max_live_tasks" | "show_group_workspaces">>) => call<Settings>("PUT", "/api/settings", change),
   newPairing: () => call<Pairing>("POST", "/api/devices/pairings", {}),
   cancelPairing: () => call("DELETE", "/api/devices/pairings", {}),
   approveDevice: (id: string) => call("POST", `/api/devices/${id}/approve`, {}),

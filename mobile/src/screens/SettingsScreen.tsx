@@ -4,6 +4,8 @@ import { showDialog } from "../ui/dialog";
 import { AppState, Linking, ScrollView, StyleSheet, Switch, View } from "react-native";
 import { downloadModel, LANGS, langLabel, onDeviceStatus, recognitionAvailable, setVoicePrefs, useVoicePrefs, type OnDeviceStatus } from "../lib/speech";
 import { permissionState, requestPermission, syncPushToken } from "../lib/push";
+import { api } from "../lib/api";
+import { useStore } from "../lib/store";
 import { usePairing, useSession, LOCK_AFTER_MS } from "../lib/session";
 import { serverName } from "../lib/vault";
 import { Button, Card, Screen, Segmented, T } from "../ui/kit";
@@ -74,12 +76,48 @@ export function SettingsScreen() {
             <Button small label={notif === "denied" ? "Open Android settings" : "Turn on notifications"} onPress={enableNotifications} style={{ alignSelf: "flex-start" }} />
           )}
         </Card>
+        <WorkListCard />
         <VoiceCard />
         <Button label="Lock now" onPress={lock} />
         <Button variant="danger" label={servers.length > 1 ? `Forget ${serverName(pairing)}` : "Forget this device"} onPress={confirmForget} />
         <T muted size={13}>Screenshots and screen recording are blocked in this app.</T>
       </ScrollView>
     </Screen>
+  );
+}
+
+/** The owner's setting (shared with the portal) for listing group workspaces in Work. */
+function WorkListCard() {
+  const p = usePalette();
+  const { showGroupWorkspaces, settingsFailed, applyShowGroupWorkspaces } = useStore();
+  const [busy, setBusy] = useState(false);
+  // Shown while saving; the saved value then goes straight into the store (no flip back before settings.updated).
+  const [pending, setPending] = useState<boolean | null>(null);
+  const change = async (value: boolean) => {
+    setBusy(true);
+    setPending(value);
+    try {
+      const saved = await api.saveSettings({ show_group_workspaces: value });
+      applyShowGroupWorkspaces(saved.show_group_workspaces);
+    } catch (e) {
+      showDialog("Couldn't save", e instanceof Error ? e.message : "Try again.");
+    } finally {
+      setPending(null);
+      setBusy(false);
+    }
+  };
+  const loaded = showGroupWorkspaces !== null;
+  return (
+    <Card style={{ gap: 10 }}>
+      <T muted size={13}>Work list</T>
+      <View style={[st.switchRow, { minHeight: 44 }]}>
+        <T style={{ flex: 1 }}>Show group workspaces</T>
+        <Switch value={pending ?? showGroupWorkspaces ?? true} disabled={!loaded || busy} onValueChange={change}
+          accessibilityLabel="Show group workspaces in Work" trackColor={{ true: p.accent, false: p.border }} />
+      </View>
+      {!loaded && settingsFailed && <T muted size={13}>Couldn't load. Pull down on Work to retry.</T>}
+      <T muted size={13}>Workspaces a group launches are listed in Work next to your own tasks. Off: reach them from the group instead. Ones waiting on you stay listed. Same setting as the portal.</T>
+    </Card>
   );
 }
 
