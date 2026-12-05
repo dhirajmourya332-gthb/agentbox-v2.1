@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useStore } from "../store.tsx";
 import { api, type Settings as SettingsData } from "../api.ts";
 
 /**
@@ -19,10 +20,14 @@ export function Settings() {
   const valid = !!s && Number.isInteger(n) && n >= s.min_live_tasks && n <= s.limit_live_tasks;
   const changed = !!s && valid && n !== s.max_live_tasks;
 
+  // The store follows settings.updated, so a change made on the phone shows here too.
+  const { showGroupWorkspaces } = useStore();
+  const [groupPending, setGroupPending] = useState<boolean | null>(null);
   const [groupBusy, setGroupBusy] = useState(false);
   const [groupSaved, setGroupSaved] = useState(false);
   async function setShowGroups(value: boolean) {
     setGroupBusy(true);
+    setGroupPending(value);
     setError(null);
     setGroupSaved(false);
     try {
@@ -31,6 +36,7 @@ export function Settings() {
     } catch (e: any) {
       setError(e.message);
     } finally {
+      setGroupPending(null);
       setGroupBusy(false);
     }
   }
@@ -82,12 +88,15 @@ export function Settings() {
         </div>
 
         <div className="field">
-          <label htmlFor="s-group-ws" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
-            <input id="s-group-ws" type="checkbox" aria-describedby="s-group-ws-help" checked={s?.show_group_workspaces ?? true}
-              disabled={!s || groupBusy} onChange={(e) => setShowGroups(e.target.checked)} />
-            Show group workspaces in Work
-            {groupSaved && <span className="hint" role="status">Saved.</span>}
-          </label>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <label htmlFor="s-group-ws" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
+              {/* Not disabled while saving (focus would jump); changes are ignored until the save ends. */}
+              <input id="s-group-ws" type="checkbox" aria-describedby="s-group-ws-help" checked={groupPending ?? showGroupWorkspaces}
+                disabled={!s} onChange={(e) => { if (!groupBusy) setShowGroups(e.target.checked); }} />
+              Show group workspaces in Work
+            </label>
+            <span className="hint" role="status">{groupSaved ? "Saved." : ""}</span>
+          </div>
           <span className="hint" id="s-group-ws-help">
             Workspaces a group launches are listed in Work next to your own tasks. Turn this off to reach them from the group's Workspaces
             button instead. Ones waiting on you stay in Work. Nothing is deleted.

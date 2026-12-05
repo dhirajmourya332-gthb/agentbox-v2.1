@@ -22,6 +22,8 @@ type State = {
   workLoaded: boolean;
   /** Owner setting (shared with the portal): list group workspaces in Work. Null until the server answers (treated as on). */
   showGroupWorkspaces: boolean | null;
+  /** The settings read failed (as opposed to still loading). */
+  settingsFailed: boolean;
   routines: Routine[];
   threads: Record<string, ThreadData>;
   /** Text streamed so far for running turns, by task id. */
@@ -44,6 +46,7 @@ type Action =
   | { type: "loaded"; agents: Agent[]; crews: Crew[]; retired: RetiredAgent[]; groups: Group[]; usage: Usage | null; paused: boolean; display: DisplayHolder; routines: Routine[] }
   | { type: "work"; work: State["work"] }
   | { type: "showGroupWorkspaces"; value: boolean }
+  | { type: "settingsFailed" }
   | { type: "progress"; list: Progress[] }
   | { type: "attention"; items: Attention[] }
   | { type: "recent"; tasks: Task[] }
@@ -93,7 +96,9 @@ function reducer(s: State, a: Action): State {
     case "work":
       return { ...s, work: a.work, workLoaded: true };
     case "showGroupWorkspaces":
-      return s.showGroupWorkspaces === a.value ? s : { ...s, showGroupWorkspaces: a.value };
+      return s.showGroupWorkspaces === a.value && !s.settingsFailed ? s : { ...s, showGroupWorkspaces: a.value, settingsFailed: false };
+    case "settingsFailed":
+      return { ...s, settingsFailed: true };
     case "progress":
       return { ...s, progress: Object.fromEntries(a.list.filter(isProgress).map((x) => [x.task_id, x])) };
     case "attention":
@@ -202,6 +207,8 @@ function reducer(s: State, a: Action): State {
 type Store = State & {
   refresh: () => Promise<void>;
   refreshWork: () => void;
+  /** Put a saved settings value straight into the store (the settings.updated event confirms it). */
+  applyShowGroupWorkspaces: (value: boolean) => void;
   loadThread: (id: string) => Promise<void>;
   /** Display name for an agent id, including retired ones. */
   nameOf: (id: string) => string | undefined;
@@ -216,7 +223,7 @@ const Ctx = createContext<Store | null>(null);
 
 const INITIAL: State = {
   connected: false, loaded: false, agents: [], crews: [], retired: [], groups: [], usage: null, paused: false, display: null,
-  work: { live: [], done: [] }, workLoaded: false, showGroupWorkspaces: null, routines: [], threads: {}, live: {},
+  work: { live: [], done: [] }, workLoaded: false, showGroupWorkspaces: null, settingsFailed: false, routines: [], threads: {}, live: {},
   progress: null, attention: null, recent: [], runs: null, runsSupported: null, error: null,
 };
 
@@ -256,11 +263,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const [s, r, w] = await Promise.all([api.state(), api.routines(), api.work(), refreshLive()]);
       dispatch({ type: "loaded", agents: s.agents, crews: Array.isArray(s.crews) ? s.crews : [], retired: s.retired ?? [], groups: s.groups ?? [], usage: s.usage ?? null, paused: s.paused, display: s.display ?? null, routines: r });
       dispatch({ type: "work", work: w });
-      api.settings().then((v) => dispatch({ type: "showGroupWorkspaces", value: v.show_group_workspaces }), () => {});
+      api.settings().then((v) => dispatch({ type: "showGroupWorkspaces", value: v.show_group_workspaces }), () => dispatch({ type: "settingsFailed" }));
     } catch (e) {
       dispatch({ type: "error", error: e instanceof Error ? e.message : "Couldn't load" });
     }
   }, [refreshLive]);
+
+  const applyShowGroupWorkspaces = useCallback((value: boolean) => dispatch({ type: "showGroupWorkspaces", value }), []);
 
   const loadThread = useCallback(async (id: string) => {
     openThreads.current.add(id);
@@ -305,7 +314,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [state.agents, state.retired],
   );
 
-  return <Ctx.Provider value={{ ...state, refresh, refreshWork, loadThread, nameOf, colorOf, markSeen, subscribe }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ ...state, refresh, refreshWork, applyShowGroupWorkspaces, loadThread, nameOf, colorOf, markSeen, subscribe }}>{children}</Ctx.Provider>;
 }
 
 export function useStore() {

@@ -89,15 +89,16 @@ export function SettingsScreen() {
 /** The owner's setting (shared with the portal) for listing group workspaces in Work. */
 function WorkListCard() {
   const p = usePalette();
-  const { showGroupWorkspaces } = useStore();
+  const { showGroupWorkspaces, settingsFailed, applyShowGroupWorkspaces } = useStore();
   const [busy, setBusy] = useState(false);
-  // The store follows settings.updated, so the switch moves once the server has the change.
+  // Shown while saving; the saved value then goes straight into the store (no flip back before settings.updated).
   const [pending, setPending] = useState<boolean | null>(null);
   const change = async (value: boolean) => {
     setBusy(true);
     setPending(value);
     try {
-      await api.saveSettings({ show_group_workspaces: value });
+      const saved = await api.saveSettings({ show_group_workspaces: value });
+      applyShowGroupWorkspaces(saved.show_group_workspaces);
     } catch (e) {
       showDialog("Couldn't save", e instanceof Error ? e.message : "Try again.");
     } finally {
@@ -114,7 +115,7 @@ function WorkListCard() {
         <Switch value={pending ?? showGroupWorkspaces ?? true} disabled={!loaded || busy} onValueChange={change}
           accessibilityLabel="Show group workspaces in Work" trackColor={{ true: p.accent, false: p.border }} />
       </View>
-      {!loaded && <T muted size={13}>Couldn't load. Pull down on Work to retry.</T>}
+      {!loaded && settingsFailed && <T muted size={13}>Couldn't load. Pull down on Work to retry.</T>}
       <T muted size={13}>Workspaces a group launches are listed in Work next to your own tasks. Off: reach them from the group instead. Ones waiting on you stay listed. Same setting as the portal.</T>
     </Card>
   );
