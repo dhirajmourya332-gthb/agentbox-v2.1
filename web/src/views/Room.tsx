@@ -45,6 +45,8 @@ export function Room({ id }: { id: string }) {
   // The fetch can hang or die when the page is frozen (bfcache, sleeping laptop): give it a deadline,
   // retry, and fetch again when the page comes back, so the room never sits blank.
   const [reload, setReload] = useState(0);
+  const viewRef = useRef<RoomView | null>(null);
+  viewRef.current = view;
   useEffect(() => {
     const bump = () => { if (document.visibilityState === "visible") setReload((n) => n + 1); };
     const onShow = (e: PageTransitionEvent) => { if (e.persisted) setReload((n) => n + 1); };
@@ -58,7 +60,9 @@ export function Room({ id }: { id: string }) {
     const load = (attempt: number) => {
       let settled = false;
       const deadline = setTimeout(() => { if (!settled && !stale) { settled = true; retry(attempt); } }, 15000);
-      const retry = (n: number) => { if (n < 3) timer = setTimeout(() => load(n + 1), 1000 * (n + 1)); else setError("Couldn't load this room (the server didn't answer). Reload to try again."); };
+      // With a room already on screen a failed refresh is quiet: keep what we have.
+      const fail = (msg: string) => { if (viewRef.current) console.warn("Room refresh failed:", msg); else setError(msg); };
+      const retry = (n: number) => { if (n < 3) timer = setTimeout(() => load(n + 1), 1000 * (n + 1)); else fail("Couldn't load this room (the server didn't answer). Reload to try again."); };
       api.room(id).then((v) => {
         clearTimeout(deadline);
         if (stale || settled) return;
@@ -69,7 +73,7 @@ export function Room({ id }: { id: string }) {
         if (stale || settled) return;
         settled = true;
         // A 404 won't get better; a network error might.
-        if (e?.status === 404 || attempt >= 2) setError(e.message); else retry(attempt);
+        if (e?.status === 404 || attempt >= 2) fail(e.message); else retry(attempt);
       });
     };
     load(0);
