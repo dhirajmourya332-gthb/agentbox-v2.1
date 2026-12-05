@@ -42,10 +42,43 @@ export function Room({ id }: { id: string }) {
 
   // Membership comes from the server; refetch when the work list changes (tasks started/finished).
   const signature = JSON.stringify([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m.status]) ?? []);
+  // The fetch can hang or die when the page is frozen (bfcache, sleeping laptop): give it a deadline,
+  // retry, and fetch again when the page comes back, so the room never sits blank.
+  const [reload, setReload] = useState(0);
+  const viewRef = useRef<RoomView | null>(null);
+  viewRef.current = view;
   useEffect(() => {
-    api.room(id).then((v) => { setView(v); setError(null); v.threads.forEach((t) => loadThread(t.id).catch(() => {})); })
-      .catch((e) => setError(e.message));
-  }, [id, signature]);
+    const bump = () => { if (document.visibilityState === "visible") setReload((n) => n + 1); };
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted) setReload((n) => n + 1); };
+    window.addEventListener("pageshow", onShow);
+    document.addEventListener("visibilitychange", bump);
+    return () => { window.removeEventListener("pageshow", onShow); document.removeEventListener("visibilitychange", bump); };
+  }, []);
+  useEffect(() => {
+    let stale = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = (attempt: number) => {
+      let settled = false;
+      const deadline = setTimeout(() => { if (!settled && !stale) { settled = true; retry(attempt); } }, 15000);
+      // With a room already on screen a failed refresh is quiet: keep what we have.
+      const fail = (msg: string) => { if (viewRef.current) console.warn("Room refresh failed:", msg); else setError(msg); };
+      const retry = (n: number) => { if (n < 3) timer = setTimeout(() => load(n + 1), 1000 * (n + 1)); else fail("Couldn't load this room (the server didn't answer). Reload to try again."); };
+      api.room(id).then((v) => {
+        clearTimeout(deadline);
+        if (stale || settled) return;
+        settled = true;
+        setView(v); setError(null); v.threads.forEach((t) => loadThread(t.id).catch(() => {}));
+      }).catch((e) => {
+        clearTimeout(deadline);
+        if (stale || settled) return;
+        settled = true;
+        // A 404 won't get better; a network error might.
+        if (e?.status === 404 || attempt >= 2) fail(e.message); else retry(attempt);
+      });
+    };
+    load(0);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [id, signature, reload]);
 
   const members = view?.members ?? [];
   const byThread = useMemo(() => new Map((view?.threads ?? []).map((t) => [t.id, t.agent_id])), [view]);
@@ -68,7 +101,7 @@ export function Room({ id }: { id: string }) {
   const listedTags = useWorkTags(view?.root.id);
 
   if (error) return <div className="page"><div className="page-inner"><div className="error-box">{error}</div></div></div>;
-  if (!view) return <div className="page" />;
+  if (!view) return <div className="page"><div className="page-inner"><Spinner /></div></div>;
   const root = view.root;
   const done = !!root.retired_at;
   const rootThread = view.threads.find((t) => t.agent_id === root.id && t.kind === "dm")?.id;

@@ -262,10 +262,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout>;
     let closed = false;
+    let attempts = 0;
     const connect = () => {
+      clearTimeout(retry);
+      if (ws && ws.readyState <= WebSocket.OPEN) return;
       const proto = location.protocol === "https:" ? "wss" : "ws";
       ws = new WebSocket(`${proto}://${location.host}/api/events`);
       ws.onopen = () => {
+        attempts = 0;
         dispatch({ type: "connected", value: true });
         // Catch up on anything missed while disconnected.
         refresh().catch(() => {});
@@ -279,12 +283,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       ws.onclose = () => {
         dispatch({ type: "connected", value: false });
-        if (!closed) retry = setTimeout(connect, 2000);
+        // Back off 1s, 2s, 4s … up to 15s.
+        if (!closed) retry = setTimeout(connect, Math.min(15000, 1000 * 2 ** attempts++));
       };
     };
+    // A page restored from the back-forward cache, a tab coming back, or the network returning:
+    // the socket was closed behind our back (Chrome closes it when the page enters bfcache), so
+    // reconnect now and resync state instead of waiting for the backoff.
+    const wake = () => {
+      if (closed) return;
+      if (ws && ws.readyState === WebSocket.OPEN) { refresh().catch(() => {}); return; }
+      attempts = 0;
+      connect();
+    };
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted) wake(); };
+    const onVisible = () => { if (document.visibilityState === "visible") wake(); };
+    window.addEventListener("pageshow", onShow);
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", onVisible);
     connect();
     return () => {
       closed = true;
+      window.removeEventListener("pageshow", onShow);
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(retry);
       ws?.close();
     };

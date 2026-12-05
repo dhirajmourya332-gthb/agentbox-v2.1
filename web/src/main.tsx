@@ -7,6 +7,7 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "./styles.css";
 import { StoreProvider } from "./store.tsx";
 import { useRoute } from "./router.ts";
+import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { Shell } from "./components/Shell.tsx";
 import { Team } from "./views/Team.tsx";
 import { CreateAgent } from "./views/CreateAgent.tsx";
@@ -52,6 +53,7 @@ function App() {
   const route = useRoute();
   return (
     <Shell route={route}>
+      <ErrorBoundary resetKey={JSON.stringify(route)}>
       {route.name === "home" && <Team />}
       {route.name === "new-agent" && <CreateAgent />}
       {route.name === "crews" && <Crews />}
@@ -81,6 +83,7 @@ function App() {
       {route.name === "integrations" && <Integrations />}
       {route.name === "repos" && <Repos focus={route.repo} />}
       {route.name === "setup" && <Suspense fallback={<div className="page" />}><SetupWorkspace key={route.id ?? "latest"} instanceId={route.id} /></Suspense>}
+      </ErrorBoundary>
       <FileLinks />
     </Shell>
   );
