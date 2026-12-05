@@ -65,7 +65,7 @@ export function LinkWorkButton(t: Target & { readOnly?: boolean }) {
   if (readOnly && !some) return null;
   const n = links?.links.length ?? 0;
   const tip = n
-    ? `Linked work: ${n} (agents here can read ${n === 1 ? "it" : "them"}). Click to see, open${readOnly ? "" : " or unlink"}`
+    ? `Linked work: ${n} (agents here can read ${n === 1 ? "it" : "them"}). Click to see, open${readOnly ? "" : " or unlink"} ${n === 1 ? "it" : "them"}`
     : target.groupId
       ? "Link work to this group: every member can read its progress, conversation and documents in the group"
       : "Link other work (e.g. another crew's) so the agents here can read its progress, conversation and documents";
@@ -100,7 +100,16 @@ function LinkPopover({ target, links, mode, setMode, readOnly, onClose }: {
   };
   const redo = async (u: { key: number; workId: string }) => {
     setUndo((x) => x.filter((y) => y.key !== u.key));
-    try { await add(u.workId); } catch { setError("Couldn't link it again. Try again."); }
+    try {
+      await add(u.workId);
+      // Undo removed its own row: put focus on the re-added link (it arrives with the next links.updated).
+      for (let i = 0; i < 20; i++) {
+        const el = ref.current?.querySelector<HTMLElement>(`a[href="${workHref(u.workId)}"]`);
+        if (el) { el.focus(); return; }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      ref.current?.querySelector<HTMLElement>("a, button")?.focus();
+    } catch { setError("Couldn't link it again. Try again."); }
   };
   if (mode === "picker") {
     return <LinkPicker target={target} room={links.room} linked={links.links} onClose={onClose}

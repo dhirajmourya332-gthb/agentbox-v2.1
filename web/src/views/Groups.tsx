@@ -85,12 +85,12 @@ export function GroupChat({ id }: { id: string }) {
               <Icon name="stop" size={14} />Stop
             </button>
           )}
-          <LinkWorkButton groupId={group.id} />
-          <ShareButton roomId={group.id} group />
           {program?.lead_instance_id && (
             <RoadmapsButton instanceId={program.lead_instance_id} pressed={docs && side === "roadmaps"}
               onClick={() => { setSide("roadmaps"); setDocs(!(docs && side === "roadmaps")); }} />
           )}
+          <LinkWorkButton groupId={group.id} />
+          <ShareButton roomId={group.id} group />
           <button className="btn sm" aria-pressed={docs && side === "workspaces"} title="Workspaces the group's lead launched"
             onClick={() => { setSide("workspaces"); setDocs(!(docs && side === "workspaces")); }}>
             <Icon name="room" size={14} />Workspaces{liveWs ? <span className="tab-count">{liveWs}</span> : null}

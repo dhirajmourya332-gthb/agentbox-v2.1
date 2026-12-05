@@ -362,7 +362,7 @@ export function RoadmapsSection({ instanceId, place }: { instanceId: string; pla
         {expanded && (
           <div id={`rm-${g}`} className="rm-lines">
             {shownRows.map((r) => (
-              <button key={r.id} className="rm-line" onClick={() => openFrom(rows, r.id)} title={r.title}>
+              <button key={r.id} className="rm-line" onClick={() => openFrom([r], r.id)} title={r.title}>
                 <Ring r={r} size={16} />
                 <span className="rm-line-title">{r.title}</span>
                 <span className="rm-strip-count">{r.counts.done}/{r.counts.total}</span>

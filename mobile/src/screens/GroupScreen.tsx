@@ -44,9 +44,12 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
     let alive = true;
     const load = () => api.groupLead(route.params.id).then((r) => alive && setLeadId(r.lead_instance_id)).catch(() => {});
     load();
-    const off = subscribe((e) => { if (e.type === "roadmap.updated" || e.type === "agent.retired") load(); });
+    // Only look again while there's no lead yet (a roadmap may start one), or when one retires.
+    const off = subscribe((e) => { if ((e.type === "roadmap.updated" && !leadRef.current) || e.type === "agent.retired") load(); });
     return () => { alive = false; off(); };
   }, [route.params.id, subscribe]);
+  const leadRef = useRef(leadId);
+  leadRef.current = leadId;
   const rmTab = useRoadmapsTab(leadId);
   const [sheet, setSheet] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);

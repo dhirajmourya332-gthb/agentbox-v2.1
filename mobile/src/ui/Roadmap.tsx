@@ -20,7 +20,10 @@ const color = (p: Palette, s: RoadmapStatus) =>
 /** Every roadmap of the work (archived too), live from events. Shared by the panel and the tab's badge. */
 export function useRoadmapList(instanceId: string) {
   const { subscribe } = useStore();
-  const f = useFetch(() => api.taskRoadmaps(instanceId, { archived: true }));
+  // Nothing to load until there's an id (a group's lead arrives late); load again when it changes.
+  const f = useFetch(() => (instanceId ? api.taskRoadmaps(instanceId, { archived: true }) : Promise.resolve({ root_id: "", roadmaps: [] as Roadmap[] })));
+  const { refresh } = f;
+  useEffect(() => { if (instanceId) refresh(); }, [instanceId, refresh]);
   const rootId = f.data?.root_id;
   useEffect(() => subscribe((e) => {
     if (e.type === "roadmap.updated" && (!rootId || e.roadmap?.root_id === rootId)) f.refresh();
