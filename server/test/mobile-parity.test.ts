@@ -32,6 +32,7 @@ test("allowlist: the new writes", () => {
   for (const r of ["display/take", "display/release", "screen/input", "work/w1/notes", "hosting/h1/stop"]) assert.ok(allowedRoute("POST", r), r);
   assert.ok(allowedRoute("PATCH", "notes/n1"));
   assert.ok(allowedRoute("DELETE", "notes/n1"));
+  assert.ok(allowedRoute("GET", "settings") && allowedRoute("PUT", "settings"));
 });
 
 test("allowlist: still off", () => {
