@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type WorkLink, type WorkRoom } from "../api.ts";
 import { useStore } from "../store.tsx";
 import { Icon } from "./ui.tsx";
@@ -42,24 +42,112 @@ export function useLinkableWork(exclude: string[] = []) {
 
 const workHref = (id: string) => `#/work/${id}`;
 
-/** A header button: link other work to this one, so its agents can read it. */
-export function LinkWorkButton(t: Target) {
-  const links = useLinks(t);
+/**
+ * A header button: the work linked to this one (count), in a popover. Each link opens it and can be
+ * unlinked (with an Undo); "Link more" searches other work to link, so the agents here can read it.
+ * Read-only on finished work. Nothing linked and nobody reading: it goes straight to the search.
+ */
+export function LinkWorkButton(t: Target & { readOnly?: boolean }) {
+  const { readOnly, ...target } = t as Target & { readOnly?: boolean };
+  const links = useLinks(target);
   const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"list" | "picker">("list");
+  const btn = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLDivElement>(null);
+  const close = () => { setOpen(false); btn.current?.focus(); };
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!anchor.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const some = !!links && (links.links.length > 0 || links.from.length > 0);
+  if (readOnly && !some) return null;
+  const n = links?.links.length ?? 0;
+  const tip = n
+    ? `Linked work: ${n} (agents here can read ${n === 1 ? "it" : "them"}). Click to see, open${readOnly ? "" : " or unlink"} ${n === 1 ? "it" : "them"}`
+    : target.groupId
+      ? "Link work to this group: every member can read its progress, conversation and documents in the group"
+      : "Link other work (e.g. another crew's) so the agents here can read its progress, conversation and documents";
   return (
-    <div className="popover-anchor">
-      <button className="btn sm" aria-expanded={open} onClick={() => setOpen(!open)}
-        title={t.groupId
-          ? "Link work to this group: every member can read its progress, conversation and documents in the group"
-          : "Link other work (e.g. another crew's) so the agents here can read its progress, conversation and documents"}>
-        <Icon name="web" size={14} />Link{links?.links.length ? <span className="tab-count">{links.links.length}</span> : null}
+    <div className="popover-anchor" ref={anchor}>
+      <button ref={btn} className="btn sm" aria-expanded={open} aria-haspopup="dialog" title={tip}
+        onClick={() => { if (!open) setMode(some || readOnly ? "list" : "picker"); setOpen(!open); }}>
+        <Icon name="web" size={14} />Link{n ? <span className="tab-count">{n}</span> : null}
       </button>
-      {open && links && <LinkPicker target={t} room={links.room} linked={links.links} onClose={() => setOpen(false)} />}
+      {open && links && <LinkPopover target={target} links={links} mode={mode} setMode={setMode} readOnly={!!readOnly} onClose={close} />}
     </div>
   );
 }
 
-function LinkPicker({ target, room, linked, onClose }: { target: Target; room: string; linked: WorkLink[]; onClose: () => void }) {
+function LinkPopover({ target, links, mode, setMode, readOnly, onClose }: {
+  target: Target; links: { room: string; links: WorkLink[]; from: WorkLink[] }; mode: "list" | "picker"; setMode: (m: "list" | "picker") => void; readOnly: boolean; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [undo, setUndo] = useState<{ key: number; label: string; workId: string }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const seq = useRef(0);
+  useEffect(() => { ref.current?.querySelector<HTMLElement>(mode === "picker" ? "input" : "a, button")?.focus(); }, [mode]);
+  const add = (workId: string) => (target.groupId ? api.addGroupLink(target.groupId, workId) : api.addLink(target.instanceId!, workId));
+  const unlink = async (l: WorkLink) => {
+    setError(null);
+    try {
+      await api.removeLink(l.id);
+      const key = ++seq.current;
+      setUndo((u) => [...u, { key, label: l.work.label, workId: l.work.id }]);
+      setTimeout(() => setUndo((u) => u.filter((x) => x.key !== key)), 6000);
+    } catch { setError("Couldn't unlink it. Try again."); }
+  };
+  const redo = async (u: { key: number; workId: string }) => {
+    setUndo((x) => x.filter((y) => y.key !== u.key));
+    try {
+      await add(u.workId);
+      // Undo removed its own row: put focus on the re-added link (it arrives with the next links.updated).
+      for (let i = 0; i < 20; i++) {
+        const el = ref.current?.querySelector<HTMLElement>(`a[href="${workHref(u.workId)}"]`);
+        if (el) { el.focus(); return; }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      ref.current?.querySelector<HTMLElement>("a, button")?.focus();
+    } catch { setError("Couldn't link it again. Try again."); }
+  };
+  if (mode === "picker") {
+    return <LinkPicker target={target} room={links.room} linked={links.links} onClose={onClose}
+      onBack={links.links.length || links.from.length || undo.length ? () => setMode("list") : undefined} onLinked={() => setMode("list")} />;
+  }
+  return (
+    <div ref={ref} className="popover link-list" role="dialog" aria-label="Linked work" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
+      <strong>Linked work</strong>
+      <p className="hint" style={{ margin: 0 }}>{target.groupId ? "Every member can read these in the group" : "Agents here can read these"} (progress, roadmap, conversation, documents).</p>
+      {error && <div className="error-box" role="status">{error}</div>}
+      <ul className="link-options link-rows">
+        {links.links.map((l) => (
+          <li key={l.id} className="link-row">
+            <span className="link-option-text">
+              <a href={workHref(l.work.id)} title={`${l.work.label} · ${l.work.crew_name} crew · led by ${l.work.name}`} onClick={onClose}>{l.work.label}</a>
+              <span className="hint">{l.work.crew_name}{l.work.status === "done" ? " · done" : ""}{l.via_group ? " · via the group" : ""}</span>
+            </span>
+            {!l.via_group && !readOnly && <button className="linked-x" aria-label={`Unlink ${l.work.label}`} title="Unlink" onClick={() => unlink(l)}><Icon name="x" size={10} /></button>}
+          </li>
+        ))}
+        {undo.map((u) => (
+          <li key={u.key} className="link-row" role="status">
+            <span className="hint">Unlinked “{u.label}”. </span><button className="link-button" autoFocus onClick={() => redo(u)}>Undo</button>
+          </li>
+        ))}
+        {!links.links.length && !undo.length && <li className="hint" style={{ padding: "4px 0" }}>Nothing linked.</li>}
+      </ul>
+      {links.from.length > 0 && (
+        <p className="hint" style={{ margin: 0 }}>
+          Read by {links.from.map((l, i) => <span key={l.id}>{i ? ", " : ""}<a href={l.work.group ? `#/groups/${l.work.id}` : workHref(l.work.id)} onClick={onClose}>{l.work.label}</a></span>)}
+        </p>
+      )}
+      {!readOnly && <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => setMode("picker")}>+ Link more</button>}
+    </div>
+  );
+}
+
+function LinkPicker({ target, room, linked, onClose, onBack, onLinked }: { target: Target; room: string; linked: WorkLink[]; onClose: () => void; onBack?: () => void; onLinked: () => void }) {
   const [q, setQ] = useState("");
   const [error, setError] = useState<string | null>(null);
   const options = useLinkableWork([room, ...linked.map((l) => l.work.id)])
@@ -67,6 +155,7 @@ function LinkPicker({ target, room, linked, onClose }: { target: Target; room: s
     .slice(0, 30);
   return (
     <div className="popover link-picker" role="dialog" aria-label="Link other work" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
+      {onBack && <button className="link-button" style={{ justifySelf: "start" }} onClick={onBack}>← Back</button>}
       <strong>{target.groupId ? "Link work to this group" : "Link other work"}</strong>
       <p className="hint" style={{ margin: 0 }}>{target.groupId ? "Every member can then read it in the group" : "Agents here can then read it"} (progress, roadmap, conversation, documents, links), but not hand it work.</p>
       <input className="text" autoFocus placeholder="Search work…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search work" />
@@ -76,7 +165,7 @@ function LinkPicker({ target, room, linked, onClose }: { target: Target; room: s
           <li key={w.root.id}>
             <button className="menu-item" onClick={async () => {
               setError(null);
-              try { await (target.groupId ? api.addGroupLink(target.groupId, w.root.id) : api.addLink(target.instanceId!, w.root.id)); onClose(); } catch (e: any) { setError(e.message); }
+              try { await (target.groupId ? api.addGroupLink(target.groupId, w.root.id) : api.addLink(target.instanceId!, w.root.id)); onLinked(); } catch (e: any) { setError(e.message); }
             }}>
               <span className="link-option-text">
                 <span>{w.root.label ?? w.root.name}</span>
@@ -87,29 +176,6 @@ function LinkPicker({ target, room, linked, onClose }: { target: Target; room: s
         ))}
         {!options.length && <li className="hint" style={{ padding: "6px 10px" }}>No other work{q ? " matches" : ""}.</li>}
       </ul>
-    </div>
-  );
-}
-
-/** Under a task's or room's header: the work linked to it (each opens it; × unlinks), and who reads this one. */
-export function LinkedStrip(t: Target) {
-  const links = useLinks(t);
-  if (!links || (!links.links.length && !links.from.length)) return null;
-  return (
-    <div className="linked-strip" aria-label="Linked work">
-      {links.links.length > 0 && <span className="linked-label"><Icon name="web" size={12} />Reads</span>}
-      {links.links.map((l) => (
-        <span key={l.id} className="linked-chip" title={`${l.work.label} · ${l.work.crew_name} crew · led by ${l.work.name}. The agents here can read it.`}>
-          <a href={workHref(l.work.id)}>{l.work.label}</a>
-          <span className="hint">{l.work.crew_name}{l.work.status === "done" ? " · done" : ""}{l.via_group ? " · via the group" : ""}</span>
-          {!l.via_group && <button className="linked-x" aria-label={`Unlink ${l.work.label}`} title="Unlink" onClick={() => api.removeLink(l.id)}><Icon name="x" size={10} /></button>}
-        </span>
-      ))}
-      {links.from.length > 0 && (
-        <span className="hint linked-from">
-          Read by {links.from.map((l, i) => <span key={l.id}>{i ? ", " : ""}<a href={l.work.group ? `#/groups/${l.work.id}` : workHref(l.work.id)}>{l.work.label}</a></span>)}
-        </span>
-      )}
     </div>
   );
 }

@@ -327,7 +327,7 @@ export type RoadmapItem = {
 };
 export type Roadmap = {
   id: string; root_id: string; created_by: string; created_by_name: string | null; thread_id: string | null; title: string;
-  status: "active" | "done" | "archived"; events: { at: string; by: string; text: string }[]; created_at: string; updated_at: string;
+  status: "active" | "done" | "archived"; hidden: boolean; hidden_at: string | null; events: { at: string; by: string; text: string }[]; created_at: string; updated_at: string;
   items: RoadmapItem[]; counts: Record<RoadmapStatus | "total", number>;
 };
 /** server/src/changes.ts (docs/V2.1-PLAN.md §2). */
@@ -577,7 +577,9 @@ export const api = {
   decidePlan: (id: string, verdict: "approve" | "changes" | "reject", note: string) => call<Plan>("POST", `/api/plans/${id}/decide`, { verdict, note }),
   taskChanges: (instanceId: string) => call<{ root_id: string; repos: RepoChanges[]; review: Review | null }>("GET", `/api/agents/${instanceId}/changes`),
   roadmap: (id: string) => call<Roadmap>("GET", `/api/roadmaps/${id}`),
-  taskRoadmaps: (instanceId: string, archived = false) => call<{ root_id: string; roadmaps: Roadmap[] }>("GET", `/api/agents/${instanceId}/roadmaps${archived ? "?archived=1" : ""}`),
+  /** Default: not archived (hidden and done included). archived: everything, for the all-roadmaps section. strip: only what the strip shows (active, not hidden). */
+  taskRoadmaps: (instanceId: string, archived = false, strip = false) => call<{ root_id: string; roadmaps: Roadmap[] }>("GET", `/api/agents/${instanceId}/roadmaps${archived ? "?archived=1" : strip ? "?strip=1" : ""}`),
+  hideRoadmap: (id: string, hidden: boolean) => call<Roadmap>("PATCH", `/api/roadmaps/${id}`, { hidden }),
   archiveRoadmap: (id: string, archived: boolean) => call<Roadmap>("POST", `/api/roadmaps/${id}/archive`, { archived }),
   changesSummary: (instanceId: string) => call<{ root_id: string; worktrees: number }>("GET", `/api/agents/${instanceId}/changes/summary`),
   review: (id: string) => call<Review>("GET", `/api/reviews/${id}`),

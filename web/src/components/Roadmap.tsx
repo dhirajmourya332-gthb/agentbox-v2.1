@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type Roadmap, type RoadmapItem, type RoadmapStatus } from "../api.ts";
 import { useStore } from "../store.tsx";
 import { Icon, relTime } from "./ui.tsx";
@@ -130,14 +130,15 @@ function Glance({ r }: { r: Roadmap }) {
 }
 
 /** The compact view: title, count, metro line and the glance lines; click to open the full map. */
-export function RoadmapSummary({ r, onOpen, compact = false }: { r: Roadmap; onOpen: () => void; compact?: boolean }) {
+export function RoadmapSummary({ r, onOpen, compact = false, action, muted = false }: { r: Roadmap; onOpen: () => void; compact?: boolean; action?: ReactNode; muted?: boolean }) {
   return (
-    <div className={`rm-summary${r.status === "done" ? " done" : ""}`}>
+    <div className={`rm-summary${r.status === "done" ? " done" : ""}${muted ? " muted" : ""}`}>
       <div className="rm-summary-head">
         <Ring r={r} />
-        <button className="rm-title" onClick={onOpen} title="Open the map">{r.title}</button>
+        <button className="rm-title" onClick={onOpen} title={r.title}>{r.title}</button>
         <span className="rm-count">{r.counts.done}/{r.counts.total}{r.counts.blocked ? <span className="blocked"> · {r.counts.blocked} blocked</span> : null}</span>
         {!compact && <button className="btn sm ghost" onClick={onOpen}><Icon name="expand" size={14} />Open map</button>}
+        {action}
       </div>
       <MetroLine items={r.items} onOpen={onOpen} />
       <Glance r={r} />
@@ -145,25 +146,65 @@ export function RoadmapSummary({ r, onOpen, compact = false }: { r: Roadmap; onO
   );
 }
 
-/** Live roadmaps of a task's work (any task in it), kept current from the event stream. */
+/** What the strip above the chat shows: live (active) and not hidden by the owner. */
+export const inStrip = (r: Roadmap) => r.status === "active" && !r.hidden;
+/** Blocked first, then the most recently updated. */
+const byAttention = (a: Roadmap, b: Roadmap) => Number(b.counts.blocked > 0) - Number(a.counts.blocked > 0) || b.updated_at.localeCompare(a.updated_at);
+
+/**
+ * Every roadmap of a task's work (any task in it), archived ones too, kept current from the event stream.
+ * Surfaces filter at render: the strip with inStrip, the Roadmaps section by group.
+ */
 export function useRoadmaps(instanceId: string) {
   const { onEvent } = useStore();
-  const [state, setState] = useState<{ root: string | null; list: Roadmap[] }>({ root: null, list: [] });
-  useEffect(() => {
+  const [state, setState] = useState<{ root: string | null; list: Roadmap[]; loaded: boolean; error: boolean }>({ root: null, list: [], loaded: false, error: false });
+  const load = useCallback(() => {
     let alive = true;
-    api.taskRoadmaps(instanceId).then((r) => alive && setState({ root: r.root_id, list: r.roadmaps })).catch(() => {});
+    api.taskRoadmaps(instanceId, true)
+      .then((r) => alive && setState({ root: r.root_id, list: r.roadmaps, loaded: true, error: false }))
+      .catch(() => alive && setState((s) => ({ ...s, loaded: true, error: !s.root })));
     return () => { alive = false; };
   }, [instanceId]);
+  useEffect(() => { setState({ root: null, list: [], loaded: false, error: false }); return load(); }, [load]);
   useEffect(() => onEvent((e) => {
     if (e.type !== "roadmap.updated") return;
     const r = e.roadmap as Roadmap;
     setState((s) => {
       if (!s.root || r.root_id !== s.root) return s; // not loaded yet, or another work's
-      if (r.status === "archived") return { ...s, list: s.list.filter((x) => x.id !== r.id) };
       return { ...s, list: s.list.some((x) => x.id === r.id) ? s.list.map((x) => (x.id === r.id ? r : x)) : [...s.list, r] };
     });
   }), [onEvent]);
-  return state.list;
+  /** Hide or show in the strip. Applies at once; puts it back and throws if the call fails. */
+  const setHidden = useCallback(async (id: string, hidden: boolean) => {
+    const flip = (to: boolean) => setState((s) => ({ ...s, list: s.list.map((x) => (x.id === id ? { ...x, hidden: to } : x)) }));
+    flip(hidden);
+    try { await api.hideRoadmap(id, hidden); } catch (e) { flip(!hidden); throw e; }
+  }, []);
+  return { list: state.list, loaded: state.loaded, error: state.error, reload: load, setHidden };
+}
+
+/** Header button (groups, rooms): opens the Roadmaps section. Count = active roadmaps; a red dot when one is blocked, hidden or not. */
+export function RoadmapsButton({ instanceId, pressed, onClick }: { instanceId: string; pressed: boolean; onClick: () => void }) {
+  const { list } = useRoadmaps(instanceId);
+  if (!list.length) return null;
+  const active = list.filter((r) => r.status === "active");
+  const blocked = active.filter((r) => r.counts.blocked > 0);
+  const hiddenBlocked = blocked.find((r) => r.hidden);
+  const label = `Roadmaps: ${active.length} active${blocked.length ? `, ${blocked.length} blocked on you` : ""}${hiddenBlocked ? ` — "${hiddenBlocked.title}" is blocked (hidden from the strip)` : ""}`;
+  return (
+    <button className="btn sm" data-roadmaps-button aria-pressed={pressed} aria-label={label} title={label} onClick={onClick}>
+      <Icon name="plan" size={14} />Roadmaps
+      {active.length > 0 && <span className="tab-count">{active.length}</span>}
+      {blocked.length > 0 && <span className="rm-blocked-dot" aria-hidden="true" />}
+    </button>
+  );
+}
+
+/** The active-roadmaps count on the Roadmaps tab label. */
+export function RoadmapsCount({ instanceId }: { instanceId: string }) {
+  const { list } = useRoadmaps(instanceId);
+  const n = list.filter((r) => r.status === "active").length;
+  return n ? <span className="tab-count">{n}</span> : null;
 }
 
 /** The card in a conversation (author "roadmap"): always the latest state, never re-posted. */
@@ -187,25 +228,59 @@ export function RoadmapCard({ id }: { id: string }) {
   );
 }
 
+
 /**
- * The progress strip under a task's (or task room's) header: one slim line per roadmap of the work
- * (ring, label, count, the metro line, and what's in progress or blocked). Always visible, never in
- * the way; a click opens the map. Hidden when the work has no roadmap.
+ * The progress strip under a task's (or task room's) header: one slim line per live roadmap of the work
+ * (ring, label, count, the metro line, and what's in progress or blocked), two lines at most; the rest
+ * is "+N more in Roadmaps". Done and hidden roadmaps aren't here. A click opens the map; Hide takes a
+ * roadmap off the strip (it stays under Roadmaps and its agents keep updating it), with an Undo for 8 s.
  */
-export function RoadmapStrip({ instanceId }: { instanceId: string }) {
-  const list = useRoadmaps(instanceId);
+export function RoadmapStrip({ instanceId, onOpenRoadmaps }: { instanceId: string; onOpenRoadmaps: () => void }) {
+  const { list, setHidden } = useRoadmaps(instanceId);
   const [open, setOpen] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  if (!list.length) return null;
-  const active = [...list].sort((a, b) => Number(a.status === "done") - Number(b.status === "done"));
-  const shown = more ? active : active.slice(0, 2);
+  const [undo, setUndo] = useState<Record<string, string>>({}); // just hidden: id → title, shown as an Undo line for a while
+  const [error, setError] = useState<string | null>(null);
+  const timers = useRef<Record<string, number>>({});
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => () => Object.values(timers.current).forEach((t) => clearTimeout(t)), []);
+
+  const dismiss = (id: string) => {
+    const had = ref.current?.querySelector(`[data-undo="${id}"]`)?.contains(document.activeElement);
+    clearTimeout(timers.current[id]);
+    delete timers.current[id];
+    setUndo((u) => { const { [id]: _, ...rest } = u; return rest; });
+    if (had) requestAnimationFrame(() => (ref.current?.querySelector<HTMLElement>(".rm-strip-row") ?? document.querySelector<HTMLElement>("[data-roadmaps-button]"))?.focus());
+  };
+  const hide = (r: Roadmap) => {
+    setError(null);
+    setUndo((u) => ({ ...u, [r.id]: r.title }));
+    timers.current[r.id] = window.setTimeout(() => dismiss(r.id), 8000);
+    setHidden(r.id, true).catch(() => { clearTimeout(timers.current[r.id]); setUndo((u) => { const { [r.id]: _, ...rest } = u; return rest; }); setError("Couldn't hide it. Try again."); });
+  };
+  const restore = (id: string) => { dismiss(id); setHidden(id, false).catch(() => setError("Couldn't change it. Try again.")); };
+
+  const rows = list.filter((r) => inStrip(r) || undo[r.id] !== undefined).sort(byAttention);
+  if (!rows.length && !error) return null;
+  const shown = rows.slice(0, 2);
+  const more = rows.slice(2).filter(inStrip).length;
   return (
-    <div className="rm-strip" aria-label="Roadmaps">
+    <div className="rm-strip" aria-label="Roadmaps" ref={ref}>
+      {error && <div className="rm-strip-note bad" role="status">{error}</div>}
       {shown.map((r) => {
+        if (undo[r.id] !== undefined) {
+          return (
+            <div key={r.id} className="rm-strip-line rm-strip-undo" role="status" data-undo={r.id} onKeyDown={(e) => { if (e.key === "Escape") dismiss(r.id); }}>
+              <span>Hidden “{r.title}”.</span>
+              <button className="link-button" autoFocus onClick={() => restore(r.id)}>Undo</button>
+              <span aria-hidden="true">·</span>
+              <button className="link-button" onClick={() => { dismiss(r.id); onOpenRoadmaps(); }}>Roadmaps</button>
+            </div>
+          );
+        }
         const g = glance(r.items);
         const hint = g.blocked.length ? { cls: "blocked", text: `Blocked: ${g.blocked[0].title}${g.blocked[0].note ? ` (${g.blocked[0].note})` : ""}` }
           : g.now.length ? { cls: "doing", text: `Now: ${g.now.map((i) => i.title).slice(0, 2).join(" · ")}` }
-          : g.next.length ? { cls: "todo", text: `Next: ${g.next[0].title}` } : r.status === "done" ? { cls: "done", text: "Complete" } : null;
+          : g.next.length ? { cls: "todo", text: `Next: ${g.next[0].title}` } : null;
         return (
           <div key={r.id} className="rm-strip-line">
             <button className="rm-strip-row" onClick={() => setOpen(r.id)} title="Open the map">
@@ -221,26 +296,106 @@ export function RoadmapStrip({ instanceId }: { instanceId: string }) {
               <a className="rm-strip-ask" href={messageHref(g.blocked[0])!} title="The message that asks you"
                 onClick={(e) => { e.preventDefault(); openMessage(messageHref(g.blocked[0])!, g.blocked[0].source?.message_id ?? null); }}>Read the question →</a>
             )}
+            <button className="btn sm ghost rm-strip-hide" aria-label={`Hide “${r.title}” from the strip`}
+              title="Hide from the strip. It stays under Roadmaps and agents keep updating it." onClick={() => hide(r)}>Hide</button>
           </div>
         );
       })}
-      {list.length > 2 && <button className="rm-strip-more" onClick={() => setMore(!more)}>{more ? "Fewer" : `+${list.length - 2} more`}</button>}
-      {open && <RoadmapFull list={list} initial={open} onClose={() => setOpen(null)} />}
+      {more > 0 && <button className="rm-strip-more" onClick={onOpenRoadmaps}>+{more} more in Roadmaps</button>}
+      {open && <RoadmapFull list={list.filter((r) => r.status !== "archived")} initial={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
-/** The panel tab: every roadmap of the work, compact. */
-export function RoadmapsTab({ instanceId }: { instanceId: string }) {
-  const list = useRoadmaps(instanceId);
-  const [open, setOpen] = useState<string | null>(null);
-  if (!list.length) {
-    return <p className="hint">No roadmaps yet. For big work, the agents keep one here (steps, who's on what, what's blocked) as they go.</p>;
-  }
+const keyOf = (place: string, group: string) => `rm.section.${place}.${group}`;
+const stored = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
+
+/**
+ * The Roadmaps section (side panel of groups, rooms and tasks): the live roadmaps in the strip, the ones
+ * hidden from it, and (collapsed) the completed and archived ones. Hide / Show in strip move a roadmap
+ * between the first two; nothing here deletes or archives.
+ */
+export function RoadmapsSection({ instanceId, place }: { instanceId: string; place: string }) {
+  const { list, loaded, error, reload, setHidden } = useRoadmaps(instanceId);
+  const [open, setOpen] = useState<{ ids: string[]; id: string } | null>(null);
+  const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  useEffect(() => { if (focus) { document.querySelector<HTMLElement>(`[data-rm-action="${focus}"]`)?.focus(); setFocus(null); } }, [focus, list]);
+
+  if (error) return <div className="error-box">Couldn't load roadmaps. <button className="link-button" onClick={reload}>Retry</button></div>;
+  if (!loaded) return <p className="hint" role="status">Loading roadmaps…</p>;
+  if (!list.length) return <p className="hint">No roadmaps yet. For big work, the agents keep one here (steps, who's on what, what's blocked) as they go.</p>;
+
+  const live = list.filter((r) => r.status === "active").sort(byAttention);
+  const strip = live.filter((r) => !r.hidden), hidden = live.filter((r) => r.hidden);
+  const done = list.filter((r) => r.status === "done").sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const archived = list.filter((r) => r.status === "archived").sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const isOpen = (g: "completed" | "archived") => {
+    const saved = collapsed[g] ?? (stored(keyOf(place, g)) === "open" ? true : stored(keyOf(place, g)) === "closed" ? false : undefined);
+    if (saved !== undefined) return saved;
+    return g === "completed" && !strip.length && !hidden.length && !archived.length; // the only content: open
+  };
+  const toggle = (g: "completed" | "archived") => {
+    const next = !isOpen(g);
+    setCollapsed((c) => ({ ...c, [g]: next }));
+    try { localStorage.setItem(keyOf(place, g), next ? "open" : "closed"); } catch { /* fine without it */ }
+  };
+    const flip = (r: Roadmap, to: boolean) => {
+    setNote(null);
+    setHidden(r.id, to).then(() => { setFocus(r.id); setNote({ text: to ? `“${r.title}” is hidden from the strip` : `“${r.title}” is back in the strip` }); })
+      .catch(() => setNote({ text: "Couldn't change it. Try again.", bad: true }));
+  };
+  const openFrom = (group: Roadmap[], id: string) => setOpen({ ids: group.map((r) => r.id), id });
+  const heading = (text: string, n: number) => <h3 className="rm-group-head">{text} · {n}</h3>;
+  const collapsible = (g: "completed" | "archived", text: string, rows: Roadmap[], verb: string) => {
+    const expanded = isOpen(g);
+    const shownRows = g === "completed" && !showAll ? rows.slice(0, 10) : rows;
+    return (
+      <section>
+        <h3 className="rm-group-head">
+          <button className="rm-group-toggle" aria-expanded={expanded} aria-controls={`rm-${g}`} onClick={() => toggle(g)}>
+            <span className={`chev${expanded ? " open" : ""}`}><Icon name="chevron" size={10} /></span>{text} · {rows.length}
+          </button>
+        </h3>
+        {expanded && (
+          <div id={`rm-${g}`} className="rm-lines">
+            {shownRows.map((r) => (
+              <button key={r.id} className="rm-line" onClick={() => openFrom([r], r.id)} title={r.title}>
+                <Ring r={r} size={16} />
+                <span className="rm-line-title">{r.title}</span>
+                <span className="rm-strip-count">{r.counts.done}/{r.counts.total}</span>
+                <span className="hint">{verb} {relTime(r.updated_at)}</span>
+              </button>
+            ))}
+            {g === "completed" && rows.length > shownRows.length && <button className="link-button" onClick={() => setShowAll(true)}>Show all {rows.length}</button>}
+          </div>
+        )}
+      </section>
+    );
+  };
+  const actionable = (text: string, rows: Roadmap[], to: boolean) => rows.length > 0 && (
+    <section>
+      {heading(text, rows.length)}
+      <div className="rm-tab">
+        {rows.map((r) => (
+          <RoadmapSummary key={r.id} r={r} compact muted={r.hidden} onOpen={() => openFrom(rows, r.id)}
+            action={<button className="btn sm ghost rm-row-action" data-rm-action={r.id} onClick={() => flip(r, to)}>{to ? "Hide" : "Show in strip"}</button>} />
+        ))}
+      </div>
+    </section>
+  );
+  const group = open ? list.filter((r) => open.ids.includes(r.id)) : [];
   return (
-    <div className="rm-tab">
-      {list.map((r) => <RoadmapSummary key={r.id} r={r} compact onOpen={() => setOpen(r.id)} />)}
-      {open && <RoadmapFull list={list} initial={open} onClose={() => setOpen(null)} />}
+    <div className="rm-section">
+      <span className="sr-only" role="status">{note && !note.bad ? note.text : ""}</span>
+      {note?.bad && <div className="error-box" role="status">{note.text}</div>}
+      {actionable("Active", strip, true)}
+      {actionable("Hidden from strip", hidden, false)}
+      {done.length > 0 && collapsible("completed", "Completed", done, "completed")}
+      {archived.length > 0 && collapsible("archived", "Archived", archived, "archived")}
+      {open && group.length > 0 && <RoadmapFull list={group} initial={open.id} onClose={() => setOpen(null)} />}
     </div>
   );
 }

@@ -83,7 +83,7 @@ const ALLOW: { method: "GET" | "POST" | "PATCH" | "DELETE"; re: RegExp }[] = [
     // Plans (v2.1): the card, so a plan can be decided from the phone. Diff review stays on the web.
     `plans/${ID}`, `agents/${ID}/plans`,
     // Roadmaps (v2.1): progress at a glance.
-    `roadmaps/${ID}`, `agents/${ID}/roadmaps`,
+    `roadmaps/${ID}`, `agents/${ID}/roadmaps`, `groups/${ID}/workspaces`,
     // Web parity (v2.1): the shared screen as snapshots, System (services, resources, tools),
     // Activity, every document, an agent's conversations and documents, a task's notes, hosted
     // services, and status-only views of integrations, repos and skills.
@@ -100,6 +100,8 @@ const ALLOW: { method: "GET" | "POST" | "PATCH" | "DELETE"; re: RegExp }[] = [
     .map((p) => ({ method: "POST" as const, re: new RegExp(`^${p}$`) })),
   // Tags on work: set them (the Work list's filter uses them).
   { method: "PATCH", re: new RegExp(`^work/${ID}/tags$`) },
+  // A roadmap off the strip (view-only) and back.
+  { method: "PATCH", re: new RegExp(`^roadmaps/${ID}$`) },
   // A task's notes: edit and delete.
   { method: "PATCH", re: new RegExp(`^notes/${ID}$`) },
   { method: "DELETE", re: new RegExp(`^notes/${ID}$`) },

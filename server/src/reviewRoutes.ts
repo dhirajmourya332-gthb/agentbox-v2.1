@@ -3,7 +3,7 @@ import { LOCAL_TOKEN_HEADER } from "./access.ts";
 import { getAgent, rootOf } from "./agents.ts";
 import { getReview, reviewsOf, submitReview, taskChanges, treeWorktrees } from "./changes.ts";
 import { decidePlan, gateState, getPlan, planView, plansOf, setGate, type Decision } from "./plans.ts";
-import { archiveRoadmap, getRoadmap, roadmapView, workRoadmaps } from "./roadmaps.ts";
+import { archiveRoadmap, getRoadmap, hideRoadmap, roadmapView, workRoadmaps } from "./roadmaps.ts";
 
 /**
  * Portal routes for plans, diff review and roadmaps (docs/V2.1-PLAN.md). Deciding a plan and
@@ -43,7 +43,7 @@ export function registerReviewRoutes(app: FastifyInstance) {
   }));
 
   // Roadmaps (agents write them; the owner reads, and may archive one)
-  app.get("/api/agents/:id/roadmaps", async (req) => wrap(() => workRoadmaps(mustTask((req.params as any).id).id, { archived: (req.query as any)?.archived === "1" })));
+  app.get("/api/agents/:id/roadmaps", async (req) => wrap(() => workRoadmaps(mustTask((req.params as any).id).id, { archived: (req.query as any)?.archived === "1", strip: (req.query as any)?.strip === "1" })));
   app.get("/api/roadmaps/:id", async (req) => {
     const r = getRoadmap((req.params as any).id);
     if (!r) throw httpError(404, "No such roadmap");
@@ -52,6 +52,11 @@ export function registerReviewRoutes(app: FastifyInstance) {
   app.post("/api/roadmaps/:id/archive", async (req) => wrap(() => {
     ownerOnly(req, "Archiving a roadmap");
     return roadmapView(archiveRoadmap((req.params as any).id, (req.body as any)?.archived !== false));
+  }));
+
+  app.patch("/api/roadmaps/:id", async (req) => wrap(() => {
+    ownerOnly(req, "Hiding a roadmap");
+    return roadmapView(hideRoadmap((req.params as any).id, !!(req.body as any)?.hidden));
   }));
 
   // Plans

@@ -2,10 +2,10 @@ import { TagEditor, useWorkTags } from "../components/Tags.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
 import { PlanCard } from "../components/Plan.tsx";
 import { ReviewCard } from "./Changes.tsx";
-import { RoadmapCard, RoadmapStrip } from "../components/Roadmap.tsx";
+import { RoadmapCard, RoadmapStrip, RoadmapsButton, RoadmapsCount, RoadmapsSection } from "../components/Roadmap.tsx";
 import { HostedList, HostedStrip, useHosted } from "../components/Hosted.tsx";
 import { NotesTab, SaveSelection, useNotes } from "../components/Notes.tsx";
-import { LinkWorkButton, LinkedStrip } from "../components/LinkedWork.tsx";
+import { LinkWorkButton } from "../components/LinkedWork.tsx";
 import { ShareButton } from "../components/Share.tsx";
 import { AttachButton, AttachmentStrip, useAttachments } from "../components/Attachments.tsx";
 import { SetupRequestCard } from "../components/Requests.tsx";
@@ -37,6 +37,7 @@ export function Room({ id }: { id: string }) {
     try { localStorage.setItem("room.filters", next ? "open" : "closed"); } catch { /* fine without it */ }
   };
   const [panel, setPanel] = useState(true);
+  const [panelTab, setPanelTab] = useState<RoomTab>("tasks");
   const [reply, setReply] = useReplyTarget(id);
 
   // Membership comes from the server; refetch when the work list changes (tasks started/finished).
@@ -92,15 +93,16 @@ export function Room({ id }: { id: string }) {
                 <Icon name="stop" size={14} />Stop
               </button>
             )}
-            {!done && <LinkWorkButton instanceId={root.id} />}
+            <RoadmapsButton instanceId={root.id} pressed={panel && panelTab === "roadmaps"}
+              onClick={() => { setPanelTab("roadmaps"); setPanel(!(panel && panelTab === "roadmaps")); }} />
+            <LinkWorkButton instanceId={root.id} readOnly={done} />
             {!done && <ShareButton roomId={root.id} />}
             <RoomLifecycle root={root} />
             <button className="icon-btn" aria-pressed={panel} aria-label="Room details" onClick={() => setPanel(!panel)}><Icon name="panel" /></button>
           </div>
         </header>
-        <RoadmapStrip instanceId={root.id} />
+        <RoadmapStrip instanceId={root.id} onOpenRoadmaps={() => { setPanelTab("roadmaps"); setPanel(true); }} />
         <HostedStrip roomId={root.id} />
-        <LinkedStrip instanceId={root.id} />
 
         <nav className={`room-filter${showFilter ? "" : " collapsed"}`} aria-label="Show">
           <button className="room-filter-toggle" aria-expanded={showFilter} onClick={toggleFilter}
@@ -137,7 +139,7 @@ export function Room({ id }: { id: string }) {
         {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} reply={reply} onReplyDone={() => setReply(null)} onShow={(mid) => { setFilter(null); jumpTo(mid); }} />}
         {done && <p className="composer-hint" style={{ padding: "12px 24px 20px", margin: 0, maxWidth: "none", textAlign: "center" }}>This task room is done; its history stays readable.</p>}
       </section>
-      {panel && <RoomPanel id={id} members={members} workspace={view.workspace} onClose={() => setPanel(false)} />}
+      {panel && <RoomPanel id={id} tab={panelTab} setTab={setPanelTab} members={members} workspace={view.workspace} onClose={() => setPanel(false)} />}
       <SaveSelection instanceId={id} />
     </>
   );
@@ -358,13 +360,14 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
   );
 }
 
-function RoomPanel({ id, members, workspace, onClose }: { id: string; members: InstanceSummary[]; workspace: string | null; onClose: () => void }) {
-  const [tab, setTab] = useState<"tasks" | "documents" | "notes" | "services">("tasks");
+type RoomTab = "roadmaps" | "tasks" | "documents" | "notes" | "services";
+function RoomPanel({ id, tab, setTab, members, workspace, onClose }: { id: string; tab: RoomTab; setTab: (t: RoomTab) => void; members: InstanceSummary[]; workspace: string | null; onClose: () => void }) {
   const hosted = useHosted(id);
   const notes = useNotes(id);
   return (
     <aside className="panel" aria-label="Room details">
       <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "roadmaps"} onClick={() => setTab("roadmaps")}>Roadmaps<RoadmapsCount instanceId={id} /></button>
         <button role="tab" aria-selected={tab === "tasks"} onClick={() => setTab("tasks")}>Tasks</button>
         <button role="tab" aria-selected={tab === "documents"} onClick={() => setTab("documents")}>Documents</button>
         <button role="tab" aria-selected={tab === "notes"} onClick={() => setTab("notes")}>
@@ -376,6 +379,7 @@ function RoomPanel({ id, members, workspace, onClose }: { id: string; members: I
         <button className="icon-btn" style={{ marginLeft: "auto", alignSelf: "center" }} aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
       </div>
       <div className="panel-body" role="tabpanel">
+        {tab === "roadmaps" && <RoadmapsSection instanceId={id} place={id} />}
         {tab === "tasks" && workspace && (
           <p className="hint" style={{ margin: 0 }}>Shared folder: <span className="mono">{workspace}</span><br />State, scripts and notes for this work (also in Documents).</p>
         )}

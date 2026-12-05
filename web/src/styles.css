@@ -221,10 +221,10 @@ a.card:hover { border-color: var(--line-strong); }
   display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px 8px 20px;
   border-bottom: 1px solid var(--line); background: var(--surface);
 }
-.chat-head .who { display: flex; flex-direction: column; min-width: 0; }
+.chat-head .who { display: flex; flex-direction: column; min-width: 120px; }
 .chat-head .who strong { font-weight: 600; }
 .chat-head .who span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-head .actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.chat-head .actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 
 .timeline { flex: 1; overflow-y: auto; }
 /* "Jump to latest" (components/ScrollToBottom.tsx): a zero-height sticky dock at the end of the scroller. */
@@ -504,6 +504,8 @@ a.feed-row:hover { background: var(--surface); }
 /* Documents */
 .panel .tabs { overflow-x: auto; scrollbar-width: none; }
 .panel .tabs { gap: 0; padding: 0 6px; }
+/* The close × stays visible when the tabs scroll. */
+.panel .tabs > .icon-btn { position: sticky; right: 0; flex: none; background: var(--surface); }
 .panel .tabs button { white-space: nowrap; padding: 10px 7px; font-size: 12.5px; }
 .doc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .doc-row {
@@ -1424,14 +1426,8 @@ select.text.crew-move { width: auto; flex: none; padding-top: 4px; padding-botto
 @media (max-width: 640px) { .crew-new { grid-template-columns: minmax(0, 1fr); } }
 
 /* Linked work (LinkedWork.tsx): other work a task may read, under the header. */
-.linked-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 24px; border-bottom: 1px solid var(--line); font-size: 12px; }
-.linked-label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
-.linked-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); max-width: 100%; min-width: 0; }
-.linked-chip a { color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
-.linked-chip a:hover { text-decoration: underline; }
 .linked-x { display: inline-grid; place-items: center; width: 18px; height: 18px; border: 0; border-radius: 999px; background: none; color: var(--muted); cursor: pointer; }
 .linked-x:hover { background: var(--raised); color: var(--text); }
-.linked-from { margin-left: auto; }
 .popover.link-picker { width: 340px; }
 .link-options { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; display: grid; }
 .link-options .menu-item { min-height: 40px; }
@@ -1529,3 +1525,33 @@ input.text.tag-input { width: 110px; height: 24px; min-height: 24px; padding: 0 
 @media (prefers-reduced-motion: reduce) {
   .msg.msg-flash { animation: none; outline: 2px solid var(--accent); }
 }
+
+/* Roadmap strip: Hide, Undo; the Roadmaps button's blocked dot; the Roadmaps section */
+.rm-strip-hide { flex: none; opacity: 0; color: var(--muted); }
+.rm-strip-line:hover .rm-strip-hide, .rm-strip-line:focus-within .rm-strip-hide { opacity: 1; }
+@media (hover: none) { .rm-strip-hide { opacity: 1; } }
+.rm-strip-undo { padding: 5px 0; font-size: 12.5px; color: var(--muted); }
+.rm-strip-note { font-size: 12.5px; padding: 3px 0; }
+.rm-strip-note.bad { color: var(--bad); }
+.rm-blocked-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--bad); }
+.rm-section { display: grid; gap: 18px; }
+.rm-group-head { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+.rm-group-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.rm-group-toggle:focus-visible { outline: 2px solid var(--accent); }
+.rm-summary.muted .rm-title { color: var(--muted); }
+.rm-row-action { margin-left: auto; flex: none; }
+.rm-lines { display: grid; gap: 2px; }
+.rm-line { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: var(--r-ctl); font-size: 13px; min-width: 0; }
+.rm-line:hover { background: var(--raised); }
+.rm-line:focus-visible { outline: 2px solid var(--accent); }
+.rm-line-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+
+/* Linked work popover (the Link button) */
+.popover.link-list { width: 320px; max-width: calc(100vw - 24px); }
+.link-rows { max-height: 50vh; overflow: auto; }
+.link-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.link-row .link-option-text { flex: 1; min-width: 0; }
+.link-row .link-option-text a { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-row .linked-x { flex: none; width: 24px; height: 24px; }
+
+.rm-section .rm-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

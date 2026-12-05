@@ -34,8 +34,8 @@ function mentioned(text: string, members: Agent[]) {
 // ---------------------------------------------------------------------------
 
 import { GroupWorkspaceList, useGroupWorkspaces } from "../components/GroupWorkspaces.tsx";
-import { RoadmapStrip } from "../components/Roadmap.tsx";
-import { LinkWorkButton, LinkedStrip } from "../components/LinkedWork.tsx";
+import { RoadmapStrip, RoadmapsButton, RoadmapsCount, RoadmapsSection } from "../components/Roadmap.tsx";
+import { LinkWorkButton } from "../components/LinkedWork.tsx";
 import { ShareButton } from "../components/Share.tsx";
 import { DepartmentsPanel, useDepartments } from "../components/Departments.tsx";
 
@@ -52,7 +52,7 @@ export function GroupChat({ id }: { id: string }) {
   const running = thread?.tasks.filter((t) => t.status === "running") ?? [];
   useEscToStop(running.length > 0, () => running.forEach((t) => api.stop(t.id)));
   const [docs, setDocs] = useState(false);
-  const [side, setSide] = useState<"workspaces" | "documents" | "departments">("workspaces");
+  const [side, setSide] = useState<"roadmaps" | "workspaces" | "documents" | "departments">("workspaces");
   const depts = useDepartments(id);
   const openReqs = depts?.requests.filter((r) => r.status === "open" || r.status === "accepted").length ?? 0;
   const program = useGroupWorkspaces(id);
@@ -85,6 +85,10 @@ export function GroupChat({ id }: { id: string }) {
               <Icon name="stop" size={14} />Stop
             </button>
           )}
+          {program?.lead_instance_id && (
+            <RoadmapsButton instanceId={program.lead_instance_id} pressed={docs && side === "roadmaps"}
+              onClick={() => { setSide("roadmaps"); setDocs(!(docs && side === "roadmaps")); }} />
+          )}
           <LinkWorkButton groupId={group.id} />
           <ShareButton roomId={group.id} group />
           <button className="btn sm" aria-pressed={docs && side === "workspaces"} title="Workspaces the group's lead launched"
@@ -99,8 +103,7 @@ export function GroupChat({ id }: { id: string }) {
           <a className="icon-btn" href={`#/groups/${id}/settings`} aria-label="Group settings" title="Group settings"><Icon name="panel" /></a>
         </div>
       </header>
-      <LinkedStrip groupId={group.id} />
-      {program?.lead_instance_id && <RoadmapStrip instanceId={program.lead_instance_id} />}
+      {program?.lead_instance_id && <RoadmapStrip instanceId={program.lead_instance_id} onOpenRoadmaps={() => { setSide("roadmaps"); setDocs(true); }} />}
 
       {thread ? (
         <ReplyProvider arm={setReply} has={(mid) => thread.messages.some((m) => m.id === mid)} jump={jumpTo}>
@@ -126,6 +129,11 @@ export function GroupChat({ id }: { id: string }) {
     {docs && (
       <aside className="panel" aria-label="Group details">
         <div className="tabs" role="tablist">
+          {program?.lead_instance_id && (
+            <button role="tab" aria-selected={side === "roadmaps"} onClick={() => setSide("roadmaps")}>
+              Roadmaps<RoadmapsCount instanceId={program.lead_instance_id} />
+            </button>
+          )}
           <button role="tab" aria-selected={side === "workspaces"} onClick={() => setSide("workspaces")}>
             Workspaces{liveWs ? <span className="tab-count">{liveWs}</span> : null}
           </button>
@@ -136,6 +144,7 @@ export function GroupChat({ id }: { id: string }) {
           <button className="icon-btn" style={{ marginLeft: "auto", alignSelf: "center" }} aria-label="Close" onClick={() => setDocs(false)}><Icon name="close" /></button>
         </div>
         <div className="panel-body">
+          {side === "roadmaps" && program?.lead_instance_id && <RoadmapsSection instanceId={program.lead_instance_id} place={group.id} />}
           {side === "workspaces" && (
             <>
               <p className="hint" style={{ margin: 0 }}>{lead?.name ?? "The lead"} launches a workspace per item you ask for, follows them and answers their questions; only what's yours comes to you.</p>

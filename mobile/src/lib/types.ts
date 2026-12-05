@@ -119,7 +119,7 @@ export type RoadmapItem = {
 /** A task's roadmap (the portal's Roadmap panel): items by phase with their status. */
 export type Roadmap = {
   id: string; root_id: string; created_by: string; created_by_name: string | null; thread_id: string | null; title: string;
-  status: "active" | "done" | "archived"; created_at: string; updated_at: string;
+  status: "active" | "done" | "archived"; hidden: boolean; created_at: string; updated_at: string;
   items: RoadmapItem[]; counts: Record<RoadmapStatus | "total", number>;
 };
 

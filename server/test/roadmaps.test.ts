@@ -188,3 +188,56 @@ test("a step leads to the message behind it: the reply of the turn that last cha
   // The instructions ask for the question in the note and in the reply.
   assert.match(RU.instructionLayers(t).find((l) => l.id === "work")!.text, /Blocked on the owner\? Put the decision itself in the note/);
 });
+
+test("hidden: view-only (agents still update it), strip = active and not hidden, done leaves and reopened returns, archive unchanged", async () => {
+  const app = Fastify();
+  registerReviewRoutes(app);
+  const t = A.spawnInstance(lead.id, { label: "Hide me", createdBy: "owner", asLead: true });
+  const tools = TM.teamTools(t, fakeTask(t.id));
+  const mkRm = async (title: string) => { await call(tools, "roadmap_create", { title, items: [{ id: "a", title: "A" }, { id: "b", title: "B" }] }); return RM.roadmapsOf(t.id).find((x) => x.title === title)!; };
+  const one = await mkRm("One"), two = await mkRm("Two"), three = await mkRm("Three");
+  const strip = async () => (await app.inject({ method: "GET", url: `/api/agents/${t.id}/roadmaps?strip=1` })).json().roadmaps.map((x: any) => x.title);
+  assert.deepEqual(await strip(), ["One", "Two", "Three"]);
+
+  // Hide: owner only; live event; the agents' note is unchanged; the agent can still update it.
+  let r = await app.inject({ method: "PATCH", url: `/api/roadmaps/${one.id}`, headers: { "x-agentbox-local-token": "t" }, payload: { hidden: true } });
+  assert.equal(r.statusCode, 403);
+  const before = RM.roadmapNote(t);
+  events.length = 0;
+  r = await app.inject({ method: "PATCH", url: `/api/roadmaps/${one.id}`, payload: { hidden: true } });
+  assert.equal(r.json().hidden, true);
+  assert.ok(r.json().hidden_at);
+  assert.ok(events.some((e) => e.type === "roadmap.updated" && e.roadmap.id === one.id && e.roadmap.hidden === true));
+  assert.equal(RM.roadmapNote(t), before);
+  const up = await call(tools, "roadmap_update", { roadmap: one.id, items: [{ id: "a", status: "doing" }] });
+  assert.ok(!up.isError, up.content[0].text);
+  assert.equal(RM.getRoadmap(one.id)!.hidden, true, "still hidden after an update");
+  assert.deepEqual(await strip(), ["Two", "Three"]);
+  // The default listing (cards, RoadmapsTab) still has it.
+  r = await app.inject({ method: "GET", url: `/api/agents/${t.id}/roadmaps` });
+  assert.deepEqual(r.json().roadmaps.map((x: any) => [x.title, x.hidden]), [["One", true], ["Two", false], ["Three", false]]);
+  r = await app.inject({ method: "PATCH", url: `/api/roadmaps/${one.id}`, payload: { hidden: false } });
+  assert.equal(r.json().hidden_at, null);
+  assert.deepEqual(await strip(), ["One", "Two", "Three"]);
+  assert.equal((await app.inject({ method: "PATCH", url: `/api/roadmaps/nope`, payload: { hidden: true } })).statusCode, 404);
+
+  // Done leaves the strip (kept, listed); a new todo step brings it back.
+  await call(tools, "roadmap_update", { roadmap: two.id, items: [{ id: "a", status: "done" }, { id: "b", status: "done" }] });
+  assert.equal(RM.getRoadmap(two.id)!.status, "done");
+  assert.deepEqual(await strip(), ["One", "Three"]);
+  await call(tools, "roadmap_update", { roadmap: two.id, add: [{ id: "c", title: "C" }] });
+  assert.deepEqual(await strip(), ["One", "Two", "Three"]);
+
+  // Archive is unchanged: refuses agent updates, leaves the strip, and hiding doesn't un-archive.
+  await app.inject({ method: "POST", url: `/api/roadmaps/${three.id}/archive`, payload: {} });
+  assert.match((await call(tools, "roadmap_update", { roadmap: three.id, items: [{ id: "a", status: "done" }] })).content[0].text, /archived/);
+  await app.inject({ method: "PATCH", url: `/api/roadmaps/${three.id}`, payload: { hidden: true } });
+  assert.equal(RM.getRoadmap(three.id)!.status, "archived");
+  assert.deepEqual(await strip(), ["One", "Two"]);
+
+  // The all-roadmaps listing: everything, with status, hidden and counts.
+  await app.inject({ method: "PATCH", url: `/api/roadmaps/${two.id}`, payload: { hidden: true } });
+  r = await app.inject({ method: "GET", url: `/api/agents/${t.id}/roadmaps?archived=1` });
+  assert.deepEqual(r.json().roadmaps.map((x: any) => [x.title, x.status, x.hidden, x.counts.total]), [["One", "active", false, 2], ["Two", "active", true, 3], ["Three", "archived", true, 2]]);
+  await app.close();
+});
