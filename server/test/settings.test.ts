@@ -57,7 +57,14 @@ test("show_group_workspaces: default true, validated, stored, and the Work list 
   const g1 = A.spawnInstance(lead.id, { label: "group ws", createdBy: "glead:g1" });
   assert.equal(ST.settingsView().show_group_workspaces, true);
   assert.throws(() => ST.updateSettings({ show_group_workspaces: "no" }), /true or false/);
+  const { subscribe } = await import("../src/bus.ts");
+  const events: any[] = [];
+  const off = subscribe((e: any) => { if (e.type === "settings.updated") events.push(e); });
   assert.equal(ST.updateSettings({ show_group_workspaces: false }).show_group_workspaces, false);
+  off();
+  // The event carries the setting, which the portal and phones apply without a reload.
+  assert.equal(events.length, 1);
+  assert.equal(events[0].settings.show_group_workspaces, false);
   assert.equal(ST.showGroupWorkspaces(), false);
   assert.equal(ST.updateSettings({ max_live_tasks: 300 }).show_group_workspaces, false);
   // The setting only drives the clients' rendering: the server's list still has the room.

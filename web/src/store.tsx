@@ -16,6 +16,8 @@ type State = {
   display: DisplayHolder;
   retired: RetiredAgent[];
   work: { live: WorkRoom[]; done: WorkRoom[] };
+  /** Owner setting: list the workspaces groups launched in Work (the Work rail filters at render time). */
+  showGroupWorkspaces: boolean;
   /** Bumped on any event that could change the activity feed. */
   activityVersion: number;
   threads: Record<string, ThreadData>;
@@ -42,6 +44,7 @@ type Action =
   | { type: "board"; tasks: Task[] }
   | { type: "routines"; routines: Routine[] }
   | { type: "work"; work: { live: WorkRoom[]; done: WorkRoom[] } }
+  | { type: "show-group-workspaces"; value: boolean }
   | { type: "live"; progress: Progress[]; attention: Attention[] }
   | { type: "runs"; runs: RoutineRun[] }
   | { type: "event"; e: any };
@@ -68,6 +71,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, routines: a.routines };
     case "live":
       return { ...s, progress: Object.fromEntries(a.progress.map((p) => [p.task_id, p])), attention: sortAttention(a.attention) };
+    case "show-group-workspaces":
+      return s.showGroupWorkspaces === a.value ? s : { ...s, showGroupWorkspaces: a.value };
     case "work":
       return { ...s, work: a.work };
     case "runs":
@@ -181,6 +186,9 @@ function reducer(s: State, a: Action): State {
             }),
           };
         }
+        case "settings.updated":
+          if (typeof e.settings?.show_group_workspaces !== "boolean") return s;
+          return s.showGroupWorkspaces === e.settings.show_group_workspaces ? s : { ...s, showGroupWorkspaces: e.settings.show_group_workspaces };
         case "attention.updated":
           return { ...s, attention: sortAttention([e.item, ...s.attention.filter((x) => x.id !== e.item.id)]).slice(0, 100) };
         case "turn.delta":
@@ -225,7 +233,7 @@ const Ctx = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, {
-    connected: false, loaded: false, agents: [], crews: [], usage: null, skills: [], drafts: [], groups: [], routines: [], paused: false, display: null, retired: [], work: { live: [], done: [] }, activityVersion: 0, threads: {}, live: {}, board: {}, threadsVersion: 0, devicesVersion: 0, progress: {}, attention: [], activeRuns: [],
+    connected: false, loaded: false, agents: [], crews: [], usage: null, skills: [], drafts: [], groups: [], routines: [], paused: false, display: null, retired: [], work: { live: [], done: [] }, showGroupWorkspaces: true, activityVersion: 0, threads: {}, live: {}, board: {}, threadsVersion: 0, devicesVersion: 0, progress: {}, attention: [], activeRuns: [],
   });
   const listeners = useRef(new Set<(e: any) => void>());
   const onEvent = useCallback((fn: (e: any) => void) => {
@@ -250,6 +258,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .then(([p, a]) => dispatch({ type: "live", progress: p, attention: a.items }))
       .catch(() => {});
     api.routineRuns({ state: "active" }).then((r) => dispatch({ type: "runs", runs: r.runs })).catch(() => {});
+    api.settings().then((v) => dispatch({ type: "show-group-workspaces", value: v.show_group_workspaces })).catch(() => {});
     refreshWork();
   }, []);
 
@@ -275,7 +284,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const e = JSON.parse(m.data);
         dispatch({ type: "event", e });
         listeners.current.forEach((fn) => { try { fn(e); } catch { /* a view's handler failing mustn't stop the stream */ } });
-        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted", "settings.updated"].includes(e.type)) refreshWork();
+        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted"].includes(e.type)) refreshWork();
       };
       ws.onclose = () => {
         dispatch({ type: "connected", value: false });

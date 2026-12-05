@@ -20,6 +20,8 @@ type State = {
   display: DisplayHolder;
   work: { live: WorkRoom[]; done: WorkRoom[] };
   workLoaded: boolean;
+  /** Owner setting (shared with the portal): list group workspaces in Work. Null until the server answers (treated as on). */
+  showGroupWorkspaces: boolean | null;
   routines: Routine[];
   threads: Record<string, ThreadData>;
   /** Text streamed so far for running turns, by task id. */
@@ -41,6 +43,7 @@ export type Ev = { type: string; [k: string]: any };
 type Action =
   | { type: "loaded"; agents: Agent[]; crews: Crew[]; retired: RetiredAgent[]; groups: Group[]; usage: Usage | null; paused: boolean; display: DisplayHolder; routines: Routine[] }
   | { type: "work"; work: State["work"] }
+  | { type: "showGroupWorkspaces"; value: boolean }
   | { type: "progress"; list: Progress[] }
   | { type: "attention"; items: Attention[] }
   | { type: "recent"; tasks: Task[] }
@@ -89,6 +92,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, loaded: true, agents: a.agents, crews: a.crews, retired: a.retired, groups: a.groups, usage: a.usage, paused: a.paused, display: a.display, routines: a.routines, error: null };
     case "work":
       return { ...s, work: a.work, workLoaded: true };
+    case "showGroupWorkspaces":
+      return s.showGroupWorkspaces === a.value ? s : { ...s, showGroupWorkspaces: a.value };
     case "progress":
       return { ...s, progress: Object.fromEntries(a.list.filter(isProgress).map((x) => [x.task_id, x])) };
     case "attention":
@@ -156,6 +161,9 @@ function reducer(s: State, a: Action): State {
           const rest = (s.runs ?? []).filter((r) => r.id !== run.id);
           return { ...s, runsSupported: true, runs: sortRuns(run.status === "running" ? [...rest, run] : rest) };
         }
+        case "settings.updated":
+          if (typeof e.settings?.show_group_workspaces !== "boolean") return s;
+          return s.showGroupWorkspaces === e.settings.show_group_workspaces ? s : { ...s, showGroupWorkspaces: e.settings.show_group_workspaces };
         case "attention.updated":
           if (!isAttention(e.item)) return s;
           return { ...s, attention: sortAttention(upsert(s.attention ?? [], e.item)) };
@@ -208,7 +216,7 @@ const Ctx = createContext<Store | null>(null);
 
 const INITIAL: State = {
   connected: false, loaded: false, agents: [], crews: [], retired: [], groups: [], usage: null, paused: false, display: null,
-  work: { live: [], done: [] }, workLoaded: false, routines: [], threads: {}, live: {},
+  work: { live: [], done: [] }, workLoaded: false, showGroupWorkspaces: null, routines: [], threads: {}, live: {},
   progress: null, attention: null, recent: [], runs: null, runsSupported: null, error: null,
 };
 
@@ -248,6 +256,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const [s, r, w] = await Promise.all([api.state(), api.routines(), api.work(), refreshLive()]);
       dispatch({ type: "loaded", agents: s.agents, crews: Array.isArray(s.crews) ? s.crews : [], retired: s.retired ?? [], groups: s.groups ?? [], usage: s.usage ?? null, paused: s.paused, display: s.display ?? null, routines: r });
       dispatch({ type: "work", work: w });
+      api.settings().then((v) => dispatch({ type: "showGroupWorkspaces", value: v.show_group_workspaces }), () => {});
     } catch (e) {
       dispatch({ type: "error", error: e instanceof Error ? e.message : "Couldn't load" });
     }
@@ -278,7 +287,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       onEvent: (e) => {
         dispatch({ type: "event", e });
         listeners.current.forEach((f) => { try { f(e); } catch { /* a screen's bug mustn't stop the feed */ } });
-        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted", "settings.updated"].includes(e.type)) refreshWork();
+        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted"].includes(e.type)) refreshWork();
       },
     });
     return () => {

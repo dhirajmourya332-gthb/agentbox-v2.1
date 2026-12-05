@@ -162,7 +162,7 @@ function TeamItem({ role, route }: { role: Agent; route: Route }) {
 }
 
 export function Shell({ route, children }: { route: Route; children: ReactNode }) {
-  const { agents, crews, usage, drafts, board, groups, work, attention, activeRuns } = useStore();
+  const { agents, crews, usage, drafts, board, groups, work, attention, activeRuns, showGroupWorkspaces } = useStore();
   const marks = useRoomMarks();
   const needsYou = attention.filter(needsOwner).length;
   const running = Object.values(board).filter((t) => t.status === "running" || t.status === "queued").length;
@@ -171,8 +171,16 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
   const setupIds = new Set(setupRole ? [setupRole.id, ...agents.filter((a) => a.base_agent_id === setupRole.id).map((a) => a.id)] : []);
   const setupWorking = agents.filter((a) => setupIds.has(a.id) && a.status === "working").length;
   const roles = agents.filter((a) => !a.base_agent_id && !a.builtin);
-  const allLive = work.live.filter((w) => !setupIds.has(w.root.id));
-  const allDone = work.done.filter((w) => !setupIds.has(w.root.id));
+  // Owner setting: workspaces a group launched (glead:) leave the list, before the tag filter, unless
+  // they need the owner or are open. Done ones just go (nothing there needs the owner).
+  const openId = route.name === "room" || route.name === "agent" ? route.id : null;
+  const askingRooms = new Set(attention.filter((i) => needsOwner(i) && i.room_id).map((i) => i.room_id));
+  const isGroupWs = (w: WorkRoom) => !!w.root.created_by?.startsWith("glead:");
+  const groupHidden = (w: WorkRoom) => !showGroupWorkspaces && isGroupWs(w) && !askingRooms.has(w.root.id) && w.root.id !== openId && !w.members.some((m) => m.id === openId);
+  const notSetup = work.live.filter((w) => !setupIds.has(w.root.id));
+  const groupWsHidden = notSetup.filter(groupHidden).length;
+  const allLive = notSetup.filter((w) => !groupHidden(w));
+  const allDone = work.done.filter((w) => !setupIds.has(w.root.id) && !groupHidden(w));
   // Tag filter (Tags.tsx): tags in use on the listed work, most used first. A tag nobody has any
   // more falls back to everything. The open room always stays listed.
   const [tagFilter, setTagFilter] = useWorkFilter();
@@ -181,7 +189,6 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
   const railTags = [...tagCounts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
   const anyUntagged = [...allLive, ...allDone].some((w) => !(w.root.tags ?? []).length);
   const filter = tagFilter === UNTAGGED ? (railTags.length && anyUntagged ? UNTAGGED : "") : railTags.includes(tagFilter) ? tagFilter : "";
-  const openId = route.name === "room" || route.name === "agent" ? route.id : null;
   const shown = (w: (typeof allLive)[number]) => matchesFilter(w.root.tags, filter) || w.root.id === openId || w.members.some((m) => m.id === openId);
   const liveWork = allLive.filter(shown);
   const doneWork = allDone.filter(shown);
@@ -250,11 +257,16 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
             </div>
           )}
           {liveWork.map((w) => <WorkItem key={w.root.id} room={w} route={route} mark={marks.get(w.root.id)} />)}
-          {allLive.length === 0 && activeRuns.length === 0 && <p className="empty">Nothing in progress. <a href="#/new">Start a task</a></p>}
+          {allLive.length === 0 && groupWsHidden === 0 && activeRuns.length === 0 && <p className="empty">Nothing in progress. <a href="#/new">Start a task</a></p>}
           {hidden.length > 0 && (
             <button className="rail-more" onClick={() => setTagFilter("")} title="Show all work">
               {hidden.length} more not #{filter === UNTAGGED ? "untagged" : filter}{hiddenNeedsYou > 0 && <span className="badge" title={`${hiddenNeedsYou} of them need you`}>{hiddenNeedsYou}</span>}
             </button>
+          )}
+          {groupWsHidden > 0 && (
+            <a className="rail-more" href="#/settings" title="Show them again in Settings">
+              {groupWsHidden} group workspace{groupWsHidden === 1 ? "" : "s"} hidden
+            </a>
           )}
           <RailRuns currentRunId={route.name === "routine-run" ? route.runId : undefined} />
           {doneWork.length > 0 && (

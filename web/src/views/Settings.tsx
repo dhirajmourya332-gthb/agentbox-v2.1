@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { api, type Settings as SettingsData } from "../api.ts";
 
 /**
- * The owner's settings (server/src/settings.ts). For now, how many tasks may be live at once: the
- * New task page links here when that limit is reached.
+ * The owner's settings (server/src/settings.ts). How many tasks may be live at once (the
+ * New task page links here when that limit is reached), and whether Work lists group workspaces.
  */
 export function Settings() {
   const [s, setS] = useState<SettingsData | null>(null);
@@ -18,6 +18,22 @@ export function Settings() {
   const n = Number(limit);
   const valid = !!s && Number.isInteger(n) && n >= s.min_live_tasks && n <= s.limit_live_tasks;
   const changed = !!s && valid && n !== s.max_live_tasks;
+
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupSaved, setGroupSaved] = useState(false);
+  async function setShowGroups(value: boolean) {
+    setGroupBusy(true);
+    setError(null);
+    setGroupSaved(false);
+    try {
+      setS(await api.saveSettings({ show_group_workspaces: value }));
+      setGroupSaved(true);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setGroupBusy(false);
+    }
+  }
 
   async function save() {
     if (!changed) return;
@@ -63,6 +79,19 @@ export function Settings() {
               {!valid && limit !== "" ? ` Enter a whole number from ${s.min_live_tasks} to ${s.limit_live_tasks}.` : ""}
             </span>
           )}
+        </div>
+
+        <div className="field">
+          <label htmlFor="s-group-ws" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
+            <input id="s-group-ws" type="checkbox" aria-describedby="s-group-ws-help" checked={s?.show_group_workspaces ?? true}
+              disabled={!s || groupBusy} onChange={(e) => setShowGroups(e.target.checked)} />
+            Show group workspaces in Work
+            {groupSaved && <span className="hint" role="status">Saved.</span>}
+          </label>
+          <span className="hint" id="s-group-ws-help">
+            Workspaces a group launches are listed in Work next to your own tasks. Turn this off to reach them from the group's Workspaces
+            button instead. Ones waiting on you stay in Work. Nothing is deleted.
+          </span>
         </div>
       </div>
     </div>
