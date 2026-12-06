@@ -21,7 +21,7 @@ fs.writeFileSync(configFile, `host: lima\naccess: ssh-tunnel\nuser: ${os.userInf
 Object.assign(process.env, {
   AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
   AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
-  AGENTBOX_PROGRESS_TICK_MS: "3600000", NO_COLOR: "1",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_WS_IDLE_MS: "120", NO_COLOR: "1",
 });
 
 const { setPaused } = await import("../src/control.ts");
@@ -325,4 +325,351 @@ test("a group's instances (and their children) hand work only to nobody outside:
   assert.equal(ws2.error, false, ws2.text);
   // Notes tell agents.
   assert.match(GW.groupLeadNote(lead), /can't hand work to agents outside #code-quality.*launch a workspace/);
+});
+
+// --- workspaces tell their launcher when their work ends --------------------------------------------
+
+const reports = (launcherId: string, title: string) =>
+  all<any>(`SELECT * FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE ?`, launcherId, `Workspace: ${title} — %`);
+let seq = 0;
+/** A task of this instance that ends now (the bus event is what groupWork listens to; no model runs). */
+const endTask = (agentId: string, status: string, o: { source?: string; from?: string | null; result?: string; error?: string } = {}) => {
+  const id = newId();
+  run(`INSERT INTO tasks (id, agent_id, thread_id, source, title, prompt, from_agent_id, status, result, error, created_at, finished_at) VALUES (?, ?, ?, ?, ?, 'p', ?, ?, ?, ?, ?, ?)`,
+    id, agentId, A.dmThreadOf(agentId)!, o.source ?? "result", `turn ${++seq}`, o.from ?? null, status, o.result ?? null, o.error ?? null, now(), new Date(Date.now() + seq).toISOString());
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, id) });
+  return id;
+};
+const openTask = (agentId: string, status = "running") => {
+  const id = newId();
+  run(`INSERT INTO tasks (id, agent_id, thread_id, source, title, prompt, status, created_at) VALUES (?, ?, ?, 'result', 'open', 'p', ?, ?)`, id, agentId, A.dmThreadOf(agentId)!, status, now());
+  return id;
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A fresh group, a workspace launched by its lead, its first (launcher-originated) turn already done. */
+let rg: any;
+const spent: string[] = [];
+const launched = async (name: string) => {
+  for (const id of spent.splice(0)) run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), id); // keep under the live-instance cap
+  rg ??= G.createGroup({ name: "reports", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
+  const g = rg;
+  const gl = G.groupInstance(g, techLead.id);
+  await call(gl, "launch_workspace", { title: name, brief: "b" }, g.id);
+  const root = A.listAgents().find((a) => a.label === name)!;
+  const first = get<any>(`SELECT id FROM tasks WHERE agent_id = ? AND source = 'agent'`, root.id);
+  run(`UPDATE tasks SET status = 'done', result = 'first reply', finished_at = ? WHERE id = ?`, now(), first.id);
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, first.id) });
+  const helper = A.spawnInstance(coder.id, { label: "h", createdBy: root.id, parentInstanceId: root.id });
+  spent.push(helper.id, root.id);
+  return { g, gl, root, helper };
+};
+
+test("a helper's report turn ending with the tree idle sends the launcher exactly one report, after the debounce", async () => {
+  const { gl, root, helper } = await launched("idle-ws");
+  await sleep(200); // the launcher-originated first turn: nothing for the launcher (returnResult covers it)
+  assert.equal(reports(gl.id, "idle-ws").length, 0);
+  endTask(helper.id, "done", { source: "agent", from: root.id, result: "helper done" });
+  endTask(root.id, "done", { result: "All shipped. PR #5." });
+  assert.equal(reports(gl.id, "idle-ws").length, 0, "debounced");
+  await sleep(300);
+  const r = reports(gl.id, "idle-ws");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].title, "Workspace: idle-ws — idle");
+  assert.match(r[0].prompt, /All shipped\. PR #5\./);
+  assert.match(r[0].prompt, /Roadmap|no roadmap/);
+  assert.equal(r[0].from_agent_id, null);
+  assert.equal(r[0].thread_id, A.dmThreadOf(gl.id));
+  GW.settleWorkspace(root.id); // same idle period again: nothing more
+  assert.equal(reports(gl.id, "idle-ws").length, 1);
+  // New work, then idle again: a second report.
+  endTask(root.id, "done", { result: "Second round" });
+  await sleep(300);
+  assert.equal(reports(gl.id, "idle-ws").length, 2);
+});
+
+test("a still-busy tree sends nothing; a lead woken inside the debounce cancels the report", async () => {
+  const { gl, root, helper } = await launched("busy-ws");
+  const open = openTask(helper.id);
+  endTask(root.id, "done", { result: "waiting on helper" });
+  await sleep(300);
+  assert.equal(reports(gl.id, "busy-ws").length, 0);
+  run(`UPDATE tasks SET status = 'done' WHERE id = ?`, open);
+  // Debounce: the lead is woken a moment after its turn ends.
+  endTask(helper.id, "done", { result: "x" });
+  const wake = openTask(root.id, "queued");
+  await sleep(300);
+  assert.equal(reports(gl.id, "busy-ws").length, 0);
+  run(`UPDATE tasks SET status = 'done', result = 'final', finished_at = ? WHERE id = ?`, new Date(Date.now() + 10_000).toISOString(), wake);
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, wake) });
+  await sleep(300);
+  assert.equal(reports(gl.id, "busy-ws").length, 1);
+  assert.match(reports(gl.id, "busy-ws")[0].prompt, /final/);
+});
+
+test("a launcher-originated turn (message_workspace) ending adds no duplicate report", async () => {
+  const { g, gl, root } = await launched("msg-ws");
+  await call(gl, "message_workspace", { workspace: "msg-ws", text: "Do more" }, g.id);
+  const t = get<any>(`SELECT * FROM tasks WHERE agent_id = ? AND title LIKE 'From #%'`, root.id);
+  assert.equal(t.from_agent_id, gl.id);
+  run(`UPDATE tasks SET status = 'done', result = 'more done', finished_at = ? WHERE id = ?`, new Date(Date.now() + 5_000).toISOString(), t.id);
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, t.id) });
+  await sleep(300);
+  assert.equal(reports(gl.id, "msg-ws").length, 0);
+});
+
+test("a failed root turn reports to the launcher with the error", async () => {
+  const { gl, root } = await launched("fail-ws");
+  endTask(root.id, "failed", { error: "boom" });
+  await sleep(300);
+  const r = reports(gl.id, "fail-ws");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].title, "Workspace: fail-ws — failed");
+  assert.match(r[0].prompt, /failed.*boom/s);
+  const { gl: gl2, root: root2 } = await launched("stop-ws");
+  endTask(root2.id, "stopped");
+  await sleep(300);
+  assert.match(reports(gl2.id, "stop-ws")[0].title, /failed/);
+  assert.match(reports(gl2.id, "stop-ws")[0].prompt, /was stopped/);
+});
+
+test("a workspace retired by the owner reports to its launcher; the launcher's own finish_workspace doesn't", async () => {
+  const a = await launched("owner-done");
+  endTask(a.root.id, "done", { result: "Wrapped up." });
+  W.finishTree(a.root.id);
+  const r = reports(a.gl.id, "owner-done");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].title, "Workspace: owner-done — finished");
+  assert.match(r[0].prompt, /was marked done[\s\S]*Wrapped up\./);
+  await sleep(300); // its pending idle timer was cancelled by the retirement
+  assert.equal(reports(a.gl.id, "owner-done").length, 1);
+
+  const b = await launched("self-done");
+  endTask(b.root.id, "done", { result: "ok" });
+  assert.equal((await call(b.gl, "finish_workspace", { workspace: "self-done" }, b.g.id)).error, false);
+  await sleep(300);
+  assert.equal(reports(b.gl.id, "self-done").length, 0);
+  assert.match(GW.groupLeadNote(b.gl), /go idle|goes idle/);
+});
+
+// --- needs-something notices (setup request, plan awaiting the owner, approval card) -------------------
+
+const needs = (launcherId: string) => all<any>(`SELECT * FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE 'Workspace: % — needs %'`, launcherId);
+const plan = (title: string) => ({
+  title, summary: "s", diagram: { before: { nodes: [], edges: [] }, after: { nodes: [{ id: "a", label: "New svc" }], edges: [] } },
+  changes: ["add it"], wait_for_owner: true,
+});
+
+test("a setup request from a workspace instance tells its launcher once; other work doesn't; a decision follows up", async () => {
+  const { gl, root, helper } = await launched("setup-ws");
+  const before = needs(gl.id).length;
+  const a = await call(helper, "request_setup", { title: "Connect GCP", why: "deploy", for_setup_agent: "set up gcp" }, A.dmThreadOf(helper.id)!);
+  assert.equal(a.error, false, a.text);
+  const n = needs(gl.id);
+  assert.equal(n.length, before + 1);
+  assert.equal(n.at(-1).title, "Workspace: setup-ws — needs setup");
+  assert.match(n.at(-1).prompt, /Connect GCP[\s\S]*You can:[\s\S]*Only the owner can:/);
+  // The same card seen again (joined by the lead, or any later update): no second notice.
+  const reqId = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  const view = () => ({ ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), waiters: [{ instance_id: helper.id }, { instance_id: root.id }] });
+  publish({ type: "setup_request.updated", request: view() });
+  publish({ type: "setup_request.updated", request: view() });
+  assert.equal(needs(gl.id).length, before + 1);
+  // Not workspace work: nothing.
+  const own = A.spawnInstance(coder.id, { label: "OwnSetup", createdBy: "owner" });
+  await call(own, "request_setup", { title: "Other", why: "w", for_setup_agent: "x" }, A.dmThreadOf(own.id)!);
+  assert.equal(needs(gl.id).length, before + 1);
+  // Declined: the launcher is told, once.
+  const tasksBefore = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  run(`UPDATE setup_requests SET status = 'rejected' WHERE id = ?`, reqId);
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), waiters: [] } });
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), waiters: [] } });
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, tasksBefore + 1);
+});
+
+test("a plan waiting on the owner tells the launcher once; a shared plan or non-workspace plan doesn't", async () => {
+  const { gl, root } = await launched("plan-ws");
+  const before = needs(gl.id).length;
+  const r = await call(root, "submit_plan", plan("Big change"), A.dmThreadOf(root.id)!);
+  assert.equal(r.error, false, r.text);
+  assert.equal(needs(gl.id).length, before + 1);
+  assert.equal(needs(gl.id).at(-1).title, "Workspace: plan-ws — needs plan approval");
+  assert.match(needs(gl.id).at(-1).prompt, /Big change[\s\S]*Only the owner can: approve/);
+  const pid = get<any>(`SELECT id FROM plans WHERE root_id = ? ORDER BY created_at DESC`, root.id).id;
+  publish({ type: "plan.updated", plan: { id: pid, status: "pending", reviewer_id: null, instance_id: root.id, title: "Big change", version: 1 } });
+  assert.equal(needs(gl.id).length, before + 1);
+  // Decided: a follow-up.
+  const t0 = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  // The owner approving it is no news to the launcher; sending it back is.
+  publish({ type: "plan.updated", plan: { id: pid, status: "approved", reviewer_id: null, instance_id: root.id, title: "Big change", version: 1 } });
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0, "approved: no follow-up");
+  // A plan only shared for the record raises nothing; neither does one from non-workspace work.
+  const { wait_for_owner, ...shared } = plan("Just sharing");
+  await call(root, "submit_plan", shared, A.dmThreadOf(root.id)!);
+  assert.equal(needs(gl.id).length, before + 1);
+  const own = A.spawnInstance(techLead.id, { label: "OwnPlan", createdBy: "owner" });
+  await call(own, "submit_plan", plan("Mine"), A.dmThreadOf(own.id)!);
+  assert.equal(needs(gl.id).length, before + 1);
+});
+
+test("an approval card for a workspace's setup request tells its launcher once", async () => {
+  const AP = await import("../src/approvals.ts");
+  const { gl, helper } = await launched("appr-ws");
+  await call(helper, "request_setup", { title: "Map it", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
+  const req = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  const setupInst = A.spawnInstance(coder.id, { label: "Setup: Map it", createdBy: "owner" });
+  run(`UPDATE setup_requests SET status = 'in_progress', setup_instance_id = ? WHERE id = ?`, setupInst.id, req);
+  const before = needs(gl.id).length;
+  const a = AP.create(setupInst, null, "team_rule", "Add rule", { x: 1 });
+  assert.equal(needs(gl.id).length, before + 1);
+  assert.equal(needs(gl.id).at(-1).title, "Workspace: appr-ws — needs an approval");
+  publish({ type: "approval.updated", approval: a });
+  assert.equal(needs(gl.id).length, before + 1);
+  // An approval from a setup session for non-workspace work: nothing.
+  const own = A.spawnInstance(coder.id, { label: "Setup: other", createdBy: "owner" });
+  AP.create(own, null, "team_rule", "Other rule", { x: 1 });
+  assert.equal(needs(gl.id).length, before + 1);
+  const t0 = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  publish({ type: "approval.updated", approval: { ...a, status: "rejected" } });
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0 + 1);
+  assert.match(GW.groupLeadNote(gl), /needs …|needs/);
+});
+
+test("after a restart (timers lost) the sweep sends the pending idle report once; old or busy workspaces get none", async () => {
+  const { gl, root, helper } = await launched("restart-ws");
+  // The turn ended, then the server died before the debounce fired: no timer, nothing sent.
+  const saved = GW.IDLE_MS;
+  endTask(root.id, "done", { result: "Done before the restart." });
+  while (GW.pendingReports()) await sleep(20);
+  await sleep(200);
+  run(`DELETE FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE 'Workspace: restart-ws%'`, gl.id);
+  run(`UPDATE group_workspaces SET last_notified_task = NULL WHERE root_id = ?`, root.id);
+  GW.sweepWorkspaces();
+  GW.sweepWorkspaces();
+  const r = reports(gl.id, "restart-ws");
+  assert.equal(r.length, 1);
+  assert.match(r[0].prompt, /Done before the restart\./);
+  // Busy tree: none.
+  const b = await launched("restart-busy");
+  endTask(b.root.id, "done", { result: "x" });
+  openTask(b.helper.id);
+  run(`UPDATE group_workspaces SET last_notified_task = NULL WHERE root_id = ?`, b.root.id);
+  GW.sweepWorkspaces();
+  assert.equal(reports(b.gl.id, "restart-busy").length, 0);
+  // Ended long ago: left alone.
+  const o = await launched("restart-old");
+  run(`UPDATE tasks SET finished_at = '2020-01-01T00:00:00.000Z' WHERE agent_id IN (?, ?)`, o.root.id, o.helper.id);
+  run(`UPDATE group_workspaces SET last_notified_task = NULL WHERE root_id = ?`, o.root.id);
+  GW.sweepWorkspaces();
+  assert.equal(reports(o.gl.id, "restart-old").length, 0);
+  void saved; void helper;
+});
+
+test("the group lead finishing a member's workspace tells the member who launched it", async () => {
+  for (const id of spent.splice(0)) run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), id);
+  run(`UPDATE agents SET retired_at = ? WHERE retired_at IS NULL AND created_by = 'owner' AND label LIKE 'Own%'`, now());
+  const solo = mk("solo-lead2");
+  C.createCrew({ name: "Solo2", members: [solo.id] });
+  const g = G.createGroup({ name: "lead-finishes", purpose: "", members: [techLead.id, coder.id, solo.id], lead: techLead.id });
+  const m = G.groupInstance(g, solo.id);
+  const gl = G.groupInstance(g, techLead.id);
+  await call(m, "launch_workspace", { title: "Member ws", brief: "b" }, g.id);
+  const root = A.listAgents().find((a) => a.label === "Member ws")!;
+  run(`UPDATE tasks SET status = 'done' WHERE agent_id = ? AND status = 'queued'`, root.id);
+  endTask(root.id, "done", { result: "Member work done." });
+  assert.equal((await call(gl, "finish_workspace", { workspace: "Member ws" }, g.id)).error, false);
+  assert.equal(reports(m.id, "Member ws").length, 1);
+  assert.equal(reports(m.id, "Member ws")[0].title, "Workspace: Member ws — finished");
+  assert.equal(reports(gl.id, "Member ws").length, 0);
+});
+
+// --- request cards also show in the group's chat ----------------------------------------------------
+
+const cardMsgs = (groupId: string, author: string) => all<any>(`SELECT * FROM messages WHERE thread_id = ? AND author = ?`, groupId, author);
+
+test("setup, plan and approval cards from a workspace are mirrored once into its group (same id, nobody woken); other work isn't", async () => {
+  const AP = await import("../src/approvals.ts");
+  const { g, gl, root, helper } = await launched("mirror-ws");
+  const tasks = () => all<any>(`SELECT id FROM tasks`).length;
+  const t0 = tasks();
+  const queued = () => all<any>(`SELECT id FROM tasks WHERE thread_id = ? AND status = 'queued'`, g.id).length;
+  const notes0 = queued();
+  // Setup request
+  await call(helper, "request_setup", { title: "Mirror GCP", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
+  const req = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  assert.deepEqual(cardMsgs(g.id, "setup_request").filter((m) => m.content === req).length, 1);
+  assert.match(cardMsgs(g.id, "system").at(-1)?.content ?? "", /^Workspace \[mirror-ws\]\(#\/work\/[0-9a-f-]+\) needs you: a setup request$/);
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, req), waiters: [{ instance_id: helper.id }] } });
+  assert.equal(cardMsgs(g.id, "setup_request").filter((m) => m.content === req).length, 1, "once");
+  // Plan
+  await call(root, "submit_plan", plan("Mirror plan"), A.dmThreadOf(root.id)!);
+  const pid = get<any>(`SELECT id FROM plans WHERE root_id = ? AND title = 'Mirror plan'`, root.id).id;
+  assert.equal(cardMsgs(g.id, "plan").filter((m) => m.content === pid).length, 1);
+  // Approval from the setup session working the request
+  const setupInst = A.spawnInstance(coder.id, { label: "Setup: Mirror", createdBy: "owner" });
+  run(`UPDATE setup_requests SET status = 'in_progress', setup_instance_id = ? WHERE id = ?`, setupInst.id, req);
+  const ap = AP.create(setupInst, null, "team_rule", "Mirror rule", { x: 1 });
+  assert.equal(cardMsgs(g.id, "approval").filter((m) => m.content === ap.id).length, 1);
+  // Nobody woken: no task was started for a group member by posting.
+  assert.equal(queued(), notes0);
+  // Resolving it from the group resolves the one card.
+  AP.reject(ap.id);
+  assert.equal(AP.getApproval(ap.id)!.status, "rejected");
+  // Not workspace work: nothing mirrored anywhere.
+  const before = all<any>(`SELECT id FROM messages WHERE author IN ('setup_request','plan','approval') AND thread_id = ?`, g.id).length;
+  const own = A.spawnInstance(coder.id, { label: "OwnMirror", createdBy: "owner" });
+  await call(own, "request_setup", { title: "Plain", why: "w", for_setup_agent: "x" }, A.dmThreadOf(own.id)!);
+  await call(own, "submit_plan", plan("Plain plan"), A.dmThreadOf(own.id)!);
+  assert.equal(all<any>(`SELECT id FROM messages WHERE author IN ('setup_request','plan','approval') AND thread_id = ?`, g.id).length, before);
+  void t0; void gl;
+});
+
+test("post_to_group's card option re-shows a card from the launcher's own workspaces only", async () => {
+  for (const id of spent.splice(0)) run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), id);
+  run(`UPDATE agents SET retired_at = ? WHERE retired_at IS NULL AND (created_by = 'owner' OR created_by LIKE 'glead:%' OR created_by LIKE 'group:%') AND label NOT IN ('x')`, now());
+  const solo = mk("solo-lead3");
+  C.createCrew({ name: "Solo3", members: [solo.id] });
+  const g = G.createGroup({ name: "show-cards", purpose: "", members: [techLead.id, coder.id, solo.id], lead: techLead.id });
+  const m = G.groupInstance(g, solo.id);
+  const gl = G.groupInstance(g, techLead.id);
+  await call(m, "launch_workspace", { title: "Mine", brief: "b" }, g.id);
+  await call(gl, "launch_workspace", { title: "Leads", brief: "b" }, g.id);
+  const mine = A.listAgents().find((a) => a.label === "Mine")!, theirs = A.listAgents().find((a) => a.label === "Leads")!;
+  await call(mine, "request_setup", { title: "M card", why: "w", for_setup_agent: "x" }, A.dmThreadOf(mine.id)!);
+  await call(theirs, "request_setup", { title: "L card", why: "w", for_setup_agent: "x" }, A.dmThreadOf(theirs.id)!);
+  const mid = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, mine.id).id;
+  const lid = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, theirs.id).id;
+  const shown = (id: string) => cardMsgs(g.id, "setup_request").filter((x) => x.content === id).length;
+  assert.equal(shown(mid), 1);
+  // Re-show: allowed for its launcher; refused for another member's workspace; the group lead may show any.
+  assert.equal((await call(m, "post_to_group", { card: mid }, g.id)).error, false);
+  assert.equal(shown(mid), 2);
+  const r = await call(m, "post_to_group", { card: lid }, g.id);
+  assert.equal(r.error, true);
+  assert.match(r.text, /isn't from a workspace you launched/);
+  assert.equal(shown(lid), 1);
+  assert.equal((await call(gl, "post_to_group", { card: mid }, g.id)).error, false);
+  assert.equal((await call(m, "post_to_group", { card: "nope" }, g.id)).error, true);
+  assert.match(GW.groupLeadNote(m), /same card in #show-cards[\s\S]*card/);
+});
+
+test("settled follow-ups: skipped when the owner approved or completed the card, sent when declined or sent back", async () => {
+  const { gl, root, helper } = await launched("settle-ws");
+  const n = () => all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  await call(helper, "request_setup", { title: "Settle A", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
+  const reqId = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  const view = (status: string) => ({ ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), status, waiters: [] });
+  const base = n();
+  publish({ type: "setup_request.updated", request: view("done") });
+  assert.equal(n(), base, "completed by the owner's setup: no follow-up");
+  await call(root, "request_setup", { title: "Settle B", why: "w", for_setup_agent: "x" }, A.dmThreadOf(root.id)!);
+  const b = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, root.id).id;
+  const base2 = n();
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, b), status: "cancelled", waiters: [] } });
+  assert.equal(n(), base2 + 1, "cancelled: told");
+  // A plan sent back for changes: told.
+  await call(root, "submit_plan", plan("Back plan"), A.dmThreadOf(root.id)!);
+  const pid = get<any>(`SELECT id FROM plans WHERE root_id = ? AND title = 'Back plan'`, root.id).id;
+  const base3 = n();
+  publish({ type: "plan.updated", plan: { id: pid, status: "changes", reviewer_id: null, instance_id: root.id, title: "Back plan", version: 1 } });
+  assert.equal(n(), base3 + 1);
 });

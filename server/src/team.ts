@@ -17,7 +17,7 @@ import { isOrchestrator } from "./roleGuards.ts";
 import { crewIdOf, crewName, crewmates, sameCrew } from "./crews.ts";
 import { linksOf, readLinked } from "./linkedWork.ts";
 import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from "./departments.ts";
-import { askGroupLead, groupHandoffRefusal, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup } from "./groupWork.ts";
+import { askGroupLead, groupHandoffRefusal, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup, showCardInGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
 import { cachedIntegrations, isConnected, mappedIntegrations } from "./integrations.ts";
 import { LIMITS as PLAN_LIMITS, decidePlan, getPlan, plansFor, submitPlan, type Decision } from "./plans.ts";
@@ -353,9 +353,9 @@ export function teamTools(agent: Agent, taskId: string) {
       tool(
         "post_to_group",
         "Group lead or crew lead only: post a short note to the group (a status, a finished item, a decision you need), from outside it, e.g. after a workspace's report. Nobody is woken.",
-        { text: z.string() },
-        async ({ text: body }) => {
-          try { postToGroup(agent, body); return text("Posted."); } catch (e: any) { return refuse(e.message); }
+        { text: z.string().optional(), card: z.string().optional().describe("Instead of text: the id of a setup request, plan or approval card from one of your workspaces, to show it in the group (agentbox does this automatically; use it to re-show one)") },
+        async ({ text: body, card }) => {
+          try { if (card) return text(showCardInGroup(agent, card)); postToGroup(agent, body ?? ""); return text("Posted."); } catch (e: any) { return refuse(e.message); }
         },
       ),
 

@@ -8,11 +8,12 @@ import { Avatar, Icon, Markdown, Spinner, StatusGlyph, duration, relTime, useEsc
 import { TaskPanel } from "./AgentPanel.tsx";
 import { RolePage } from "./RolePage.tsx";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
-import { ApprovalCard, IntegrationStepsCard, TerminalCtx, TerminalPanel } from "../components/Setup.tsx";
-import { RepoChips, SetupRequestCard } from "../components/Requests.tsx";
-import { PlanCard, PlanChip } from "../components/Plan.tsx";
-import { ChangesButton, ReviewCard } from "./Changes.tsx";
-import { RoadmapCard, RoadmapStrip } from "../components/Roadmap.tsx";
+import { TerminalCtx, TerminalPanel } from "../components/Setup.tsx";
+import { RepoChips } from "../components/Requests.tsx";
+import { PlanChip } from "../components/Plan.tsx";
+import { ChangesButton } from "./Changes.tsx";
+import { RoadmapStrip } from "../components/Roadmap.tsx";
+import { CARD_AUTHORS, CardMessage } from "../components/CardMessage.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
 import { onFocusRequest, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
@@ -335,18 +336,7 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
   // A quote chip pointing at a collapsed report opens it.
   useEffect(() => task?.source === "result" ? onFocusRequest((id) => { if (id === message.id) setOpen(true); }) : undefined, [message.id, task?.source]);
   // Setup agent cards: an integration's steps, or a proposal waiting for the owner.
-  if (["integration", "approval", "setup_request", "plan", "review", "roadmap"].includes(message.author)) {
-    return (
-      <div className="msg">
-        <span aria-hidden="true" />
-        {message.author === "integration" ? <IntegrationStepsCard id={message.content} active={active} />
-          : message.author === "setup_request" ? <SetupRequestCard id={message.content} />
-          : message.author === "plan" ? <PlanCard id={message.content} />
-          : message.author === "review" ? <ReviewCard id={message.content} />
-          : message.author === "roadmap" ? <RoadmapCard id={message.content} /> : <ApprovalCard id={message.content} />}
-      </div>
-    );
-  }
+  if (CARD_AUTHORS.includes(message.author)) return <CardMessage author={message.author} id={message.content} active={active} />;
   if (message.author === "user") {
     return (
       <div className="msg" id={`msg-${message.id}`} tabIndex={-1} data-msg-id={message.id} data-author="user">

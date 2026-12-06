@@ -1,14 +1,12 @@
 import { TagEditor, useWorkTags } from "../components/Tags.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
-import { PlanCard } from "../components/Plan.tsx";
-import { ReviewCard } from "./Changes.tsx";
-import { RoadmapCard, RoadmapStrip, RoadmapsButton, RoadmapsCount, RoadmapsSection } from "../components/Roadmap.tsx";
+import { CARD_AUTHORS, CardMessage } from "../components/CardMessage.tsx";
+import { RoadmapStrip, RoadmapsButton, RoadmapsCount, RoadmapsSection } from "../components/Roadmap.tsx";
 import { HostedList, HostedStrip, useHosted } from "../components/Hosted.tsx";
 import { NotesTab, SaveSelection, useNotes } from "../components/Notes.tsx";
 import { LinkWorkButton } from "../components/LinkedWork.tsx";
 import { ShareButton } from "../components/Share.tsx";
 import { AttachButton, AttachmentStrip, useAttachments } from "../components/Attachments.tsx";
-import { SetupRequestCard } from "../components/Requests.tsx";
 import { MicButton, VoiceStatus, useVoice } from "../components/Voice.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type DocumentInfo, type InstanceSummary, type Message, type RoomView, type Step, type Task } from "../api.ts";
@@ -198,10 +196,7 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
             const from = m.author !== inst?.id ? member(m.author) : undefined;
             if (!visible(inst?.id, from?.id)) return null;
             if (m.author === "system") return <p key={m.id} className="system-note">{inst ? `${inst.label ?? inst.name}: ` : ""}{m.content}</p>;
-            if (m.author === "setup_request") return <div key={m.id} className="msg"><span aria-hidden="true" /><SetupRequestCard id={m.content} /></div>;
-            if (m.author === "plan") return <div key={m.id} className="msg"><span aria-hidden="true" /><PlanCard id={m.content} /></div>;
-            if (m.author === "review") return <div key={m.id} className="msg"><span aria-hidden="true" /><ReviewCard id={m.content} /></div>;
-            if (m.author === "roadmap") return <div key={m.id} className="msg"><span aria-hidden="true" /><RoadmapCard id={m.content} /></div>;
+            if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} author={m.author} id={m.content} />;
             const task = m.task_id ? taskById.get(m.task_id) : undefined;
             const isReply = !!task && task.agent_id === m.author;
             const author = m.author === "user" ? null : everyone.find((a) => a.id === m.author);

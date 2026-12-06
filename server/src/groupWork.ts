@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
-import { dmThreadOf, getAgent, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
-import { enqueueTask, taskRow } from "./runner.ts";
+import { dmThreadOf, getAgent, instanceTree, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
+import { enqueueTask, openTasksOf, taskRow } from "./runner.ts";
 import { getGroup, groupInstance, type Group } from "./groups.ts";
 import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
 import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
@@ -31,6 +31,15 @@ run(`CREATE TABLE IF NOT EXISTS group_workspaces (
   created_at TEXT NOT NULL
 )`);
 if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "launched_by")) run(`ALTER TABLE group_workspaces ADD COLUMN launched_by TEXT`); // instance id; NULL = the group lead
+if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "last_notified_task")) run(`ALTER TABLE group_workspaces ADD COLUMN last_notified_task TEXT`); // the task a launcher report was last sent (or skipped) for
+run(`CREATE TABLE IF NOT EXISTS workspace_notices (
+  key TEXT PRIMARY KEY,                -- "<kind>:<card id>:<workspace root id>": one notice per card per workspace
+  kind TEXT NOT NULL,                  -- setup | plan | approval
+  launcher_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+)`);
 run(`CREATE TABLE IF NOT EXISTS group_programs (
   group_id TEXT PRIMARY KEY,
   roadmap_id TEXT NOT NULL             -- the group's roadmap (one step per workspace)
@@ -303,7 +312,10 @@ export function finishWorkspace(agent: Agent, ref: string) {
   if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
   const row = mustWorkspace(group, ref);
   mustControl(agent, group, row);
-  finishTree(row.root_id);
+  // The launcher finishing its own workspace knows: no "was marked done" report back to it.
+  const self = launcherOf(row)?.id === agent.id;
+  if (self) quiet.add(row.root_id);
+  try { finishTree(row.root_id); } finally { quiet.delete(row.root_id); }
   setStep(row, { status: "done", note: "" });
   changed(group.id);
   return row;
@@ -374,6 +386,14 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
   \`mcp__team__finish_workspace\`.${isLead ? " As the group's lead you can steer and finish any member's workspace too." : " Other crew leads' workspaces are theirs (and the lead's) to steer."}
 - Questions from a workspace you launched come to you first. Decide what you can; only the owner's own calls go to \`mcp__team__ask_owner\`.
 - You can't hand work to agents outside #${group.name} (only the owner adds members), nor spawn helper tasks from the group: for crew work, launch a workspace.
+- Workspaces report back on their own: when one finishes, goes idle (nothing left running or queued), or its lead's turn fails,
+  you get a "Workspace: …" report with the lead's last reply. Check it against what you asked, then steer it
+  (\`mcp__team__message_workspace\`) or finish it (\`mcp__team__finish_workspace\`), and tell the group what the owner should know with
+  \`mcp__team__post_to_group\`.
+- When a workspace raises a setup request, plan or approval, agentbox shows that same card in #${group.name} for the owner. If it's
+  missing there, re-show it with \`mcp__team__post_to_group\` (\`card\`: the card's id).
+- A "Workspace: … needs …" notice means someone in it is waiting on a setup, a plan decision or an approval (the owner's card stays
+  for them). Unblock what you can (\`mcp__team__message_workspace\`); if only the owner can, say so with \`mcp__team__post_to_group\`.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
@@ -395,12 +415,277 @@ mcp__team__ask_owner reaches ${who} first; they answer, or take it to the owner 
 
 // --- keeping the roadmap current -------------------------------------------------------------------
 
+// --- telling the launcher when a workspace's work ends ---------------------------------------------
+
+/** How long a workspace must stay quiet before its launcher hears it went idle (a lead woken a moment later cancels it). */
+export const IDLE_MS = Number(process.env.AGENTBOX_WS_IDLE_MS ?? 45_000);
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Workspaces whose retirement the launcher itself just caused (finish_workspace): it needs no report. */
+const quiet = new Set<string>();
+export const pendingReports = () => timers.size;
+
+type T = { id: string; agent_id: string; source: string; from_agent_id: string | null; status: string; result: string | null; error: string | null; title: string };
+const TERMINAL = ["done", "failed", "stopped"];
+const clip = (s: string, n = 6000) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+const lastTask = (ids: string[], statuses = TERMINAL) => ids.length ? get<T>(
+  `SELECT * FROM tasks WHERE agent_id IN (${ids.map(() => "?").join(",")}) AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY finished_at DESC, rowid DESC LIMIT 1`, ...ids, ...statuses) : undefined;
+
+/** The lead's last reply: its latest finished turn's result. */
+const lastReply = (rootId: string) => {
+  const t = lastTask([rootId], ["done"]);
+  return (t?.result ?? "").trim() || "(no reply yet)";
+};
+
+function mapsLine(rootId: string) {
+  const maps = roadmapsOf(rootId).map((m: any) => ({ title: m.title, ...counts(itemsOf(m.id)) }));
+  if (!maps.length) return "The workspace has no roadmap.";
+  const complete = maps.every((m) => m.total > 0 && m.done === m.total);
+  return `Roadmap ${complete ? "complete" : "not complete"}: ${maps.map((m) => `${m.title} ${m.done}/${m.total}${m.blocked ? ` (${m.blocked} blocked)` : ""}`).join("; ")}.`;
+}
+
+/** Send the launcher (the group lead when it's gone) a report card as its next turn. */
+function reportToLauncher(row: Row, kind: "finished" | "idle" | "failed", body: string) {
+  const to = launcherOf(row);
+  const thread = to ? dmThreadOf(to.id) : null;
+  if (!to || !thread) return;
+  const group = getGroup(row.group_id);
+  const head = kind === "finished" ? `Workspace "${row.title}" was marked done.`
+    : kind === "idle" ? `Workspace "${row.title}" went idle: nothing in it is running or queued.`
+    : `Workspace "${row.title}": its lead's turn did not complete.`;
+  const text = `${head}\n\n${body}`;
+  enqueueTask({
+    agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${row.title} — ${kind}`,
+    prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}. Check what it did against the brief, then steer it (message_workspace) or finish it (finish_workspace) if it's done,
+and tell the group what the owner should know with post_to_group. Don't repeat the report; say what matters.`,
+    fromAgentId: null, parentTaskId: null, depth: 0,
+    input: { author: row.root_id, content: `**Workspace: ${row.title} — ${kind}**\n\n${text}` },
+  });
+}
+
+/** A turn the launcher started (first brief, message_workspace) already reports back by itself (team.ts returnResult). */
+const launcherTurn = (t: T, row: Row) => t.source === "agent" && !!t.from_agent_id && t.from_agent_id === launcherOf(row)?.id;
+
+/**
+ * Decide whether the workspace's launcher hears something now. Called once the workspace has been quiet for IDLE_MS
+ * (and directly by tests). Each ending is reported once: group_workspaces.last_notified_task holds the task it was for.
+ */
+export function settleWorkspace(rootId: string) {
+  timers.delete(rootId);
+  const row = get<Row & { last_notified_task: string | null }>(`SELECT * FROM group_workspaces WHERE root_id = ?`, rootId);
+  const root = row ? getAgent(rootId) : undefined;
+  if (!row || !root || root.retired_at) return;
+  const tree = instanceTree(rootId).filter((a) => !a.retired_at).map((a) => a.id);
+  const rootLast = lastTask([rootId]);
+  let kind: "idle" | "failed" | null = null;
+  let key: T | undefined;
+  if (rootLast && rootLast.status !== "done" && !openTasksOf(rootId).length) { kind = "failed"; key = rootLast; }
+  else if (!tree.some((id) => openTasksOf(id).length)) { kind = "idle"; key = lastTask(tree); }
+  if (!kind || !key || key.id === row.last_notified_task) return;
+  run(`UPDATE group_workspaces SET last_notified_task = ? WHERE id = ?`, key.id, row.id);
+  if (launcherTurn(key, row)) return;
+  const outcome = key.status === "done" ? "" : `\nLast turn ${key.status === "stopped" ? "was stopped" : "failed"}: "${key.title}"${key.error ? ` (${clip(key.error, 500)})` : ""}.\n`;
+  const reply = kind === "failed" ? `${outcome}${(key.result ?? "").trim() ? `\nIts partial reply:\n\n${clip(key.result!.trim())}\n` : ""}`
+    : `${outcome}\n${root.name}'s last reply:\n\n${clip(lastReply(rootId))}\n`;
+  reportToLauncher(row, kind, `${reply}\n${mapsLine(rootId)}`);
+}
+
+/**
+ * After a restart the debounce timers are gone: settle every live workspace whose last task ended recently (settleWorkspace
+ * skips anything already reported, or still busy). Older ones are left alone, so a first start doesn't flood launchers.
+ */
+export function sweepWorkspaces(sinceMs = 6 * 3600_000) {
+  const cutoff = new Date(Date.now() - sinceMs).toISOString();
+  for (const row of all<Row>(`SELECT * FROM group_workspaces`)) {
+    if (!isLive(row)) continue;
+    const ids = instanceTree(row.root_id).filter((a) => !a.retired_at).map((a) => a.id);
+    const last = lastTask(ids);
+    if (!last || (get<{ f: string | null }>(`SELECT finished_at f FROM tasks WHERE id = ?`, last.id)?.f ?? "") < cutoff) continue;
+    try { settleWorkspace(row.root_id); } catch (e) { console.error("groupWork: sweep", e); }
+  }
+}
+setTimeout(() => sweepWorkspaces(), 5_000).unref?.();
+
+function workspaceEnded(t: T) {
+  const a = getAgent(t.agent_id);
+  if (!a?.base_agent_id) return;
+  const row = workspaceOf(a);
+  if (!row) return;
+  clearTimeout(timers.get(row.root_id));
+  const timer = setTimeout(() => { try { settleWorkspace(row.root_id); } catch (e) { console.error("groupWork: report", e); } }, IDLE_MS);
+  timer.unref?.();
+  timers.set(row.root_id, timer);
+}
+
+// --- telling the launcher a workspace needs something from someone else ------------------------------
+// Extra notices only: the owner's card stays where it is and nothing is resolved here. ask_owner is not covered
+// (askGroupLead already sends the launcher that question). Reviews (the owner's feedback to the lead) and
+// integration cards (the owner's own setup chats) have no workspace agent waiting, so they raise no notice.
+
+type Need = { kind: "setup" | "plan" | "approval"; card: string; by: Agent; what: string; link: string; can: string; owner: string };
+
+const CARD_AUTHOR = { setup: "setup_request", plan: "plan", approval: "approval" } as const;
+
+/**
+ * Show a workspace's card in its group's chat: a short "from workspace" note, then a card message holding the SAME card id,
+ * so the owner decides it there and that one card resolves everywhere. Nobody is woken (plain inserts, like post_to_group).
+ * Once per card per workspace, unless forced (the launcher re-showing it).
+ */
+const SHORT = { setup: "a setup request", plan: "a plan decision", approval: "an approval" } as const;
+function mirrorCard(row: Row, kind: Need["kind"], card: string, what: string, force = false) {
+  const key = `card:${kind}:${card}:${row.root_id}`;
+  if (!force && get(`SELECT 1 FROM workspace_notices WHERE key = ?`, key)) return false;
+  run(`INSERT OR REPLACE INTO workspace_notices (key, kind, launcher_id, title, created_at, resolved_at) VALUES (?, 'card', '', ?, ?, ?)`, key, what.slice(0, 200), now(), now());
+  for (const [author, content] of [["system", `Workspace [${row.title.replace(/[\[\]()]/g, " ").replace(/\s+/g, " ").trim()}](#/work/${row.root_id}) needs you: ${SHORT[kind]}`], [CARD_AUTHOR[kind], card]] as const) {
+    const message = { id: newId(), thread_id: row.group_id, author, task_id: null, content, created_at: now() };
+    run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at);
+    publish({ type: "message.created", message });
+  }
+  return true;
+}
+
+/** The workspaces a card belongs to (its requester, or the setup request an approval was proposed for). */
+function cardWorkspaces(kind: Need["kind"], id: string): { row: Row; what: string }[] {
+  const ids: string[] = []; let what = "";
+  if (kind === "plan") {
+    const p = get<any>(`SELECT instance_id, title FROM plans WHERE id = ?`, id);
+    if (p) { ids.push(p.instance_id); what = `a plan, "${p.title}"`; }
+  } else if (kind === "setup") {
+    const r = get<any>(`SELECT requester_id, title FROM setup_requests WHERE id = ?`, id);
+    if (r) { ids.push(r.requester_id, ...all<{ instance_id: string }>(`SELECT instance_id FROM setup_request_waiters WHERE request_id = ?`, id).map((w) => w.instance_id)); what = `a setup request, "${r.title}"`; }
+  } else {
+    const a = get<any>(`SELECT proposed_by, title FROM approvals WHERE id = ?`, id);
+    if (a) {
+      for (const r of all<{ id: string; requester_id: string | null }>(`SELECT id, requester_id FROM setup_requests WHERE setup_instance_id = ?`, a.proposed_by)) {
+        ids.push(r.requester_id as string, ...all<{ instance_id: string }>(`SELECT instance_id FROM setup_request_waiters WHERE request_id = ?`, r.id).map((w) => w.instance_id));
+      }
+      what = `an approval, "${a.title}"`;
+    }
+  }
+  const rows = new Map<string, Row>();
+  for (const i of ids.filter(Boolean)) { const by = getAgent(i); const row = by ? workspaceOf(by) : undefined; if (row) rows.set(row.id, row); }
+  return [...rows.values()].map((row) => ({ row, what }));
+}
+
+/** show_card on post_to_group: re-show a card from one of the workspaces this agent steers (its own, or any for the group lead). */
+export function showCardInGroup(agent: Agent, cardId: string) {
+  const group = memberGroup(agent);
+  if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
+  const id = String(cardId ?? "").trim();
+  for (const kind of ["setup", "plan", "approval"] as const) {
+    const hits = cardWorkspaces(kind, id).filter((h) => h.row.group_id === group.id);
+    if (!hits.length && !cardWorkspaces(kind, id).length) continue;
+    const mine = hits.filter((h) => ledGroup(agent)?.id === group.id || h.row.launched_by === agent.id);
+    if (!mine.length) throw new Error(`That card isn't from a workspace you launched in #${group.name}${hits.length ? ` (it's from "${hits[0].row.title}", launched by ${launcherOf(hits[0].row)?.name ?? "another member"})` : ""}.`);
+    mirrorCard(mine[0].row, kind, id, mine[0].what, true);
+    return `Showed it in #${group.name}.`;
+  }
+  throw new Error(`No setup request, plan or approval card with id "${id}" from your workspaces.`);
+}
+
+/** Tell the launcher once per card (and workspace) that one of its workspace's instances is waiting on someone. */
+function needNotice(n: Need) {
+  const row = workspaceOf(n.by);
+  if (!row) return;
+  mirrorCard(row, n.kind, n.card, n.what);
+  const key = `${n.kind}:${n.card}:${row.root_id}`;
+  const to = launcherOf(row);
+  const thread = to ? dmThreadOf(to.id) : null;
+  if (!to || !thread || get(`SELECT 1 FROM workspace_notices WHERE key = ?`, key)) return;
+  const title = `Workspace: ${row.title} — needs ${n.kind === "setup" ? "setup" : n.kind === "plan" ? "plan approval" : "an approval"}`;
+  run(`INSERT INTO workspace_notices (key, kind, launcher_id, title, created_at) VALUES (?, ?, ?, ?, ?)`, key, n.kind, to.id, n.what.slice(0, 200), now());
+  const text = `${n.by.name} (${n.by.title}) in workspace "${row.title}" is waiting: ${n.what}\nWhere: ${n.link} (the workspace room: #/work/${row.root_id}).\n\nYou can: ${n.can}\nOnly the owner can: ${n.owner}\nThe owner's card stays as it is; this is an extra heads-up.`;
+  enqueueTask({
+    agentId: to.id, threadId: thread, source: "result", title,
+    prompt: `[agentbox] ${text}\n\nUnblock what you can (message_workspace to change course or answer). If it's the owner's call, tell the group with post_to_group so they see it. Don't wait on it.`,
+    fromAgentId: null, parentTaskId: null, depth: 0,
+    input: { author: n.by.id, content: `**${title}**\n\n${text}` },
+  });
+}
+
+/** A card the launcher was told about is decided: a short follow-up (nothing if it was never told, or already told). */
+function needResolved(kind: Need["kind"], card: string, outcome: string) {
+  // Approved or completed is the owner's own act (only they approve plans and approvals or start a setup): no noise for the
+  // launcher. Declined, cancelled, failed, sent back or replaced may need steering, so those are told.
+  const ownerDone = outcome === "approved" || outcome === "done";
+  for (const n of all<{ key: string; launcher_id: string; title: string }>(`SELECT * FROM workspace_notices WHERE kind = ? AND key LIKE ? AND resolved_at IS NULL`, kind, `${kind}:${card}:%`)) {
+    run(`UPDATE workspace_notices SET resolved_at = ? WHERE key = ?`, now(), n.key);
+    if (ownerDone) continue;
+    const to = getAgent(n.launcher_id);
+    const thread = to && !to.retired_at ? dmThreadOf(to.id) : null;
+    if (!to || !thread) continue;
+    const text = `What you were told about is settled: ${n.title.split("\n")[0]} — ${outcome}.`;
+    enqueueTask({ agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${kind} ${outcome}`, prompt: `[agentbox] ${text}\nNothing for you to do unless you were holding the workspace for it.`, fromAgentId: null, parentTaskId: null, depth: 0, input: { author: "system", content: text } });
+  }
+}
+
+const SETUP_OPEN = ["pending", "in_progress"];
+function onSetupRequest(r: any) {
+  if (!r?.id) return;
+  if (r.status === "pending") {
+    const who = [r.requester_id, ...(r.waiters ?? []).map((w: any) => w.instance_id)].filter(Boolean) as string[];
+    for (const id of new Set(who)) {
+      const by = getAgent(id);
+      if (!by) continue;
+      needNotice({
+        kind: "setup", card: r.id, by, what: `a setup request, "${String(r.title).slice(0, 120)}"${r.why ? `: ${String(r.why).slice(0, 300)}` : ""}`,
+        link: `setup request card in ${by.name}'s conversation`,
+        can: "carry on with other parts of the workspace, or change the approach so it doesn't need this.",
+        owner: "start the setup (accounts, logins, tools, access): the setup agent only runs once they approve the card.",
+      });
+    }
+  } else if (!SETUP_OPEN.includes(r.status)) needResolved("setup", r.id, r.status === "done" ? "done" : r.status);
+}
+
+function onPlan(p: any) {
+  if (!p?.id) return;
+  if (p.status === "pending" && !p.reviewer_id) {
+    const by = getAgent(p.instance_id);
+    if (by) needNotice({
+      kind: "plan", card: p.id, by, what: `its plan "${String(p.title).slice(0, 120)}" (v${p.version}) is waiting for the owner's decision before any work starts`,
+      link: `plan card in ${by.name}'s conversation`,
+      can: "nothing needs deciding for it; you can tell the group it is waiting.",
+      owner: "approve, ask for changes, or reject the plan: no agent can.",
+    });
+  } else if (p.status !== "pending" && p.status !== "shared") needResolved("plan", p.id, p.status === "changes" ? "sent back for changes" : p.status);
+}
+
+/** An approval card comes from the setup agent: it reaches the workspaces whose setup requests that session is working. */
+function onApproval(a: any) {
+  if (!a?.id) return;
+  if (a.status !== "pending") { needResolved("approval", a.id, a.status); return; }
+  const reqs = all<{ id: string; requester_id: string | null }>(`SELECT id, requester_id FROM setup_requests WHERE setup_instance_id = ? AND status = 'in_progress'`, a.proposed_by);
+  for (const r of reqs) {
+    const ids = new Set([r.requester_id, ...all<{ instance_id: string }>(`SELECT instance_id FROM setup_request_waiters WHERE request_id = ?`, r.id).map((w) => w.instance_id)].filter(Boolean) as string[]);
+    for (const id of ids) {
+      const by = getAgent(id);
+      if (by) needNotice({
+        kind: "approval", card: a.id, by, what: `an approval card from the setup agent, "${String(a.title).slice(0, 120)}", for the setup ${by.name} asked for`,
+        link: "approval card in the setup agent's conversation",
+        can: "keep the workspace moving on other work.",
+        owner: "approve or reject the card: nothing is applied until they do.",
+      });
+    }
+  }
+}
+
 subscribe((e) => {
+  try {
+    if (e.type === "setup_request.updated") onSetupRequest((e as any).request);
+    else if (e.type === "plan.updated") onPlan(e.plan);
+    else if (e.type === "approval.updated") onApproval(e.approval);
+  } catch (err) { console.error("groupWork: notice", err); }
+  if (e.type === "task.updated" && TERMINAL.includes(e.task?.status)) workspaceEnded(e.task);
   // A workspace finished (marked done by the owner, or by the group lead): its step is done.
   if (e.type === "agent.retired") {
     const row = get<Row>(`SELECT * FROM group_workspaces WHERE root_id = ?`, e.agentId);
     if (row) {
       setStep(row, { status: "done", note: "" });
+      clearTimeout(timers.get(row.root_id)); timers.delete(row.root_id);
+      if (!quiet.has(row.root_id)) {
+        try { reportToLauncher(row, "finished", `The lead's last reply:\n\n${clip(lastReply(row.root_id))}\n\n${mapsLine(row.root_id)}`); } catch (err) { console.error("groupWork: report", err); }
+      }
       // The launcher's (and the lead's) reading link frees up for the next workspace (links are capped).
       const g = getGroup(row.group_id);
       const holders = [row.launched_by ? getAgent(row.launched_by) : undefined, g ? leadInstanceOf(g) : undefined].filter((a): a is Agent => !!a);
