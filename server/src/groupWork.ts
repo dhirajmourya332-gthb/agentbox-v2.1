@@ -390,6 +390,8 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
   you get a "Workspace: …" report with the lead's last reply. Check it against what you asked, then steer it
   (\`mcp__team__message_workspace\`) or finish it (\`mcp__team__finish_workspace\`), and tell the group what the owner should know with
   \`mcp__team__post_to_group\`.
+- When a workspace raises a setup request, plan or approval, agentbox shows that same card in #${group.name} for the owner. If it's
+  missing there, re-show it with \`mcp__team__post_to_group\` (\`card\`: the card's id).
 - A "Workspace: … needs …" notice means someone in it is waiting on a setup, a plan decision or an approval (the owner's card stays
   for them). Unblock what you can (\`mcp__team__message_workspace\`); if only the owner can, say so with \`mcp__team__post_to_group\`.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
@@ -522,10 +524,70 @@ function workspaceEnded(t: T) {
 
 type Need = { kind: "setup" | "plan" | "approval"; card: string; by: Agent; what: string; link: string; can: string; owner: string };
 
+const CARD_AUTHOR = { setup: "setup_request", plan: "plan", approval: "approval" } as const;
+
+/**
+ * Show a workspace's card in its group's chat: a short "from workspace" note, then a card message holding the SAME card id,
+ * so the owner decides it there and that one card resolves everywhere. Nobody is woken (plain inserts, like post_to_group).
+ * Once per card per workspace, unless forced (the launcher re-showing it).
+ */
+function mirrorCard(row: Row, kind: Need["kind"], card: string, what: string, force = false) {
+  const key = `card:${kind}:${card}:${row.root_id}`;
+  if (!force && get(`SELECT 1 FROM workspace_notices WHERE key = ?`, key)) return false;
+  run(`INSERT OR REPLACE INTO workspace_notices (key, kind, launcher_id, title, created_at, resolved_at) VALUES (?, 'card', '', ?, ?, ?)`, key, what.slice(0, 200), now(), now());
+  for (const [author, content] of [["system", `Workspace "${row.title}" needs you: ${what}`], [CARD_AUTHOR[kind], card]] as const) {
+    const message = { id: newId(), thread_id: row.group_id, author, task_id: null, content, created_at: now() };
+    run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at);
+    publish({ type: "message.created", message });
+  }
+  return true;
+}
+
+/** The workspaces a card belongs to (its requester, or the setup request an approval was proposed for). */
+function cardWorkspaces(kind: Need["kind"], id: string): { row: Row; what: string }[] {
+  const ids: string[] = []; let what = "";
+  if (kind === "plan") {
+    const p = get<any>(`SELECT instance_id, title FROM plans WHERE id = ?`, id);
+    if (p) { ids.push(p.instance_id); what = `a plan, "${p.title}"`; }
+  } else if (kind === "setup") {
+    const r = get<any>(`SELECT requester_id, title FROM setup_requests WHERE id = ?`, id);
+    if (r) { ids.push(r.requester_id, ...all<{ instance_id: string }>(`SELECT instance_id FROM setup_request_waiters WHERE request_id = ?`, id).map((w) => w.instance_id)); what = `a setup request, "${r.title}"`; }
+  } else {
+    const a = get<any>(`SELECT proposed_by, title FROM approvals WHERE id = ?`, id);
+    if (a) {
+      for (const r of all<{ id: string; requester_id: string | null }>(`SELECT id, requester_id FROM setup_requests WHERE setup_instance_id = ?`, a.proposed_by)) {
+        ids.push(r.requester_id as string, ...all<{ instance_id: string }>(`SELECT instance_id FROM setup_request_waiters WHERE request_id = ?`, r.id).map((w) => w.instance_id));
+      }
+      what = `an approval, "${a.title}"`;
+    }
+  }
+  const rows = new Map<string, Row>();
+  for (const i of ids.filter(Boolean)) { const by = getAgent(i); const row = by ? workspaceOf(by) : undefined; if (row) rows.set(row.id, row); }
+  return [...rows.values()].map((row) => ({ row, what }));
+}
+
+/** show_card on post_to_group: re-show a card from one of the workspaces this agent steers (its own, or any for the group lead). */
+export function showCardInGroup(agent: Agent, cardId: string) {
+  const group = memberGroup(agent);
+  if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
+  const id = String(cardId ?? "").trim();
+  for (const kind of ["setup", "plan", "approval"] as const) {
+    const hits = cardWorkspaces(kind, id).filter((h) => h.row.group_id === group.id);
+    if (!hits.length && !cardWorkspaces(kind, id).length) continue;
+    const mine = hits.filter((h) => ledGroup(agent)?.id === group.id || h.row.launched_by === agent.id);
+    if (!mine.length) throw new Error(`That card isn't from a workspace you launched in #${group.name}${hits.length ? ` (it's from "${hits[0].row.title}", launched by ${launcherOf(hits[0].row)?.name ?? "another member"})` : ""}.`);
+    mirrorCard(mine[0].row, kind, id, mine[0].what, true);
+    return `Showed it in #${group.name}.`;
+  }
+  throw new Error(`No setup request, plan or approval card with id "${id}" from your workspaces.`);
+}
+
 /** Tell the launcher once per card (and workspace) that one of its workspace's instances is waiting on someone. */
 function needNotice(n: Need) {
   const row = workspaceOf(n.by);
   if (!row) return;
+  mirrorCard(row, n.kind, n.card, n.what);
   const key = `${n.kind}:${n.card}:${row.root_id}`;
   const to = launcherOf(row);
   const thread = to ? dmThreadOf(to.id) : null;

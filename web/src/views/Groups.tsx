@@ -11,6 +11,9 @@ import { WorkLog } from "./AgentChat.tsx";
 import { WorkDocuments } from "./Room.tsx";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
+import { ApprovalCard } from "../components/Setup.tsx";
+import { SetupRequestCard } from "../components/Requests.tsx";
+import { PlanCard } from "../components/Plan.tsx";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
 
 const MENTION = /@([A-Za-z0-9][A-Za-z0-9_-]*)/g;
@@ -193,6 +196,15 @@ function GroupTimeline({ group, members, lead, data, live }: {
         )}
         {data.messages.map((m) => {
           if (m.author === "system") return <p key={m.id} className="system-note">{m.content}</p>;
+          // A workspace's request card, shown here so the owner can act on it (the same card, by id).
+          if (m.author === "setup_request" || m.author === "plan" || m.author === "approval") {
+            return (
+              <div key={m.id} className="msg">
+                <span aria-hidden="true" />
+                {m.author === "setup_request" ? <SetupRequestCard id={m.content} /> : m.author === "plan" ? <PlanCard id={m.content} /> : <ApprovalCard id={m.content} />}
+              </div>
+            );
+          }
           if (m.author === "user") {
             return (
               <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author="user">

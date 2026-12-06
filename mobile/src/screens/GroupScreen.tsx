@@ -171,6 +171,15 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
                 }
                 const m = item.m;
                 if (m.author === "system") return <T muted size={13} style={{ textAlign: "center" }}>{m.content}</T>;
+                if (m.author === "setup_request" || m.author === "plan" || m.author === "approval") {
+                  const what = m.author === "setup_request" ? "setup request" : m.author === "plan" ? "plan" : "approval";
+                  return (
+                    <View style={[st.msg, { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
+                      <T weight="600" size={14}>A workspace needs you: {what}</T>
+                      <T muted size={13}>Open the web portal to answer it; the card is the same one there.</T>
+                    </View>
+                  );
+                }
                 const mine = m.author === "user";
                 const task = m.task_id ? tasks.get(m.task_id) : undefined;
                 const author = mine ? "You" : nameOf(m.author) ?? "Deleted agent";

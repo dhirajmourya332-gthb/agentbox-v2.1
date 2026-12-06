@@ -580,3 +580,73 @@ test("the group lead finishing a member's workspace tells the member who launche
   assert.equal(reports(m.id, "Member ws")[0].title, "Workspace: Member ws — finished");
   assert.equal(reports(gl.id, "Member ws").length, 0);
 });
+
+// --- request cards also show in the group's chat ----------------------------------------------------
+
+const cardMsgs = (groupId: string, author: string) => all<any>(`SELECT * FROM messages WHERE thread_id = ? AND author = ?`, groupId, author);
+
+test("setup, plan and approval cards from a workspace are mirrored once into its group (same id, nobody woken); other work isn't", async () => {
+  const AP = await import("../src/approvals.ts");
+  const { g, gl, root, helper } = await launched("mirror-ws");
+  const tasks = () => all<any>(`SELECT id FROM tasks`).length;
+  const t0 = tasks();
+  const queued = () => all<any>(`SELECT id FROM tasks WHERE thread_id = ? AND status = 'queued'`, g.id).length;
+  const notes0 = queued();
+  // Setup request
+  await call(helper, "request_setup", { title: "Mirror GCP", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
+  const req = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  assert.deepEqual(cardMsgs(g.id, "setup_request").filter((m) => m.content === req).length, 1);
+  assert.match(cardMsgs(g.id, "system").at(-1)?.content ?? "", /Workspace "mirror-ws" needs you: a setup request, "Mirror GCP"/);
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, req), waiters: [{ instance_id: helper.id }] } });
+  assert.equal(cardMsgs(g.id, "setup_request").filter((m) => m.content === req).length, 1, "once");
+  // Plan
+  await call(root, "submit_plan", plan("Mirror plan"), A.dmThreadOf(root.id)!);
+  const pid = get<any>(`SELECT id FROM plans WHERE root_id = ? AND title = 'Mirror plan'`, root.id).id;
+  assert.equal(cardMsgs(g.id, "plan").filter((m) => m.content === pid).length, 1);
+  // Approval from the setup session working the request
+  const setupInst = A.spawnInstance(coder.id, { label: "Setup: Mirror", createdBy: "owner" });
+  run(`UPDATE setup_requests SET status = 'in_progress', setup_instance_id = ? WHERE id = ?`, setupInst.id, req);
+  const ap = AP.create(setupInst, null, "team_rule", "Mirror rule", { x: 1 });
+  assert.equal(cardMsgs(g.id, "approval").filter((m) => m.content === ap.id).length, 1);
+  // Nobody woken: no task was started for a group member by posting.
+  assert.equal(queued(), notes0);
+  // Resolving it from the group resolves the one card.
+  AP.reject(ap.id);
+  assert.equal(AP.getApproval(ap.id)!.status, "rejected");
+  // Not workspace work: nothing mirrored anywhere.
+  const before = all<any>(`SELECT id FROM messages WHERE author IN ('setup_request','plan','approval') AND thread_id = ?`, g.id).length;
+  const own = A.spawnInstance(coder.id, { label: "OwnMirror", createdBy: "owner" });
+  await call(own, "request_setup", { title: "Plain", why: "w", for_setup_agent: "x" }, A.dmThreadOf(own.id)!);
+  await call(own, "submit_plan", plan("Plain plan"), A.dmThreadOf(own.id)!);
+  assert.equal(all<any>(`SELECT id FROM messages WHERE author IN ('setup_request','plan','approval') AND thread_id = ?`, g.id).length, before);
+  void t0; void gl;
+});
+
+test("post_to_group's card option re-shows a card from the launcher's own workspaces only", async () => {
+  for (const id of spent.splice(0)) run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), id);
+  run(`UPDATE agents SET retired_at = ? WHERE retired_at IS NULL AND (created_by = 'owner' OR created_by LIKE 'glead:%' OR created_by LIKE 'group:%') AND label NOT IN ('x')`, now());
+  const solo = mk("solo-lead3");
+  C.createCrew({ name: "Solo3", members: [solo.id] });
+  const g = G.createGroup({ name: "show-cards", purpose: "", members: [techLead.id, coder.id, solo.id], lead: techLead.id });
+  const m = G.groupInstance(g, solo.id);
+  const gl = G.groupInstance(g, techLead.id);
+  await call(m, "launch_workspace", { title: "Mine", brief: "b" }, g.id);
+  await call(gl, "launch_workspace", { title: "Leads", brief: "b" }, g.id);
+  const mine = A.listAgents().find((a) => a.label === "Mine")!, theirs = A.listAgents().find((a) => a.label === "Leads")!;
+  await call(mine, "request_setup", { title: "M card", why: "w", for_setup_agent: "x" }, A.dmThreadOf(mine.id)!);
+  await call(theirs, "request_setup", { title: "L card", why: "w", for_setup_agent: "x" }, A.dmThreadOf(theirs.id)!);
+  const mid = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, mine.id).id;
+  const lid = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, theirs.id).id;
+  const shown = (id: string) => cardMsgs(g.id, "setup_request").filter((x) => x.content === id).length;
+  assert.equal(shown(mid), 1);
+  // Re-show: allowed for its launcher; refused for another member's workspace; the group lead may show any.
+  assert.equal((await call(m, "post_to_group", { card: mid }, g.id)).error, false);
+  assert.equal(shown(mid), 2);
+  const r = await call(m, "post_to_group", { card: lid }, g.id);
+  assert.equal(r.error, true);
+  assert.match(r.text, /isn't from a workspace you launched/);
+  assert.equal(shown(lid), 1);
+  assert.equal((await call(gl, "post_to_group", { card: mid }, g.id)).error, false);
+  assert.equal((await call(m, "post_to_group", { card: "nope" }, g.id)).error, true);
+  assert.match(GW.groupLeadNote(m), /same card in #show-cards[\s\S]*card/);
+});
