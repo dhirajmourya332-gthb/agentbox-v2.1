@@ -26,6 +26,9 @@ import { useVoice } from "../ui/Voice";
 
 type Row = { kind: "msg"; id: string; m: Message } | { kind: "pending"; id: string; t: Task };
 
+const CARD_TITLE: Record<string, string> = {
+  setup_request: "Setup request card", plan: "Plan card", approval: "Approval card", roadmap: "Roadmap card", review: "Review card", integration: "Integration card",
+};
 const isMessage = (r: Row) => r.kind === "msg" && r.m.author !== "system";
 const isMine = (r: Row) => r.kind === "msg" && r.m.author === "user";
 
@@ -170,13 +173,13 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
                   );
                 }
                 const m = item.m;
-                if (m.author === "system") return <T muted size={13} style={{ textAlign: "center" }}>{m.content}</T>;
-                if (m.author === "setup_request" || m.author === "plan" || m.author === "approval") {
-                  const what = m.author === "setup_request" ? "setup request" : m.author === "plan" ? "plan" : "approval";
+                if (m.author === "system") return <T muted size={13} style={{ textAlign: "center" }}>{m.content.replace(/\[([^\]]*)\]\(#\/work\/[\w-]+\)/, "$1")}</T>;
+                if (CARD_TITLE[m.author]) {
+                  // Cards (the content is the card's id) aren't built for the phone yet: say what it is and where to act on it.
                   return (
                     <View style={[st.msg, { backgroundColor: p.surface2, borderRadius: 12, padding: 10 }]}>
-                      <T weight="600" size={14}>A workspace needs you: {what}</T>
-                      <T muted size={13}>Open the web portal to answer it; the card is the same one there.</T>
+                      <T weight="600" size={14}>{CARD_TITLE[m.author]}</T>
+                      <T muted size={13}>Open it in the web portal to see it or answer it.</T>
                     </View>
                   );
                 }

@@ -531,11 +531,12 @@ const CARD_AUTHOR = { setup: "setup_request", plan: "plan", approval: "approval"
  * so the owner decides it there and that one card resolves everywhere. Nobody is woken (plain inserts, like post_to_group).
  * Once per card per workspace, unless forced (the launcher re-showing it).
  */
+const SHORT = { setup: "a setup request", plan: "a plan decision", approval: "an approval" } as const;
 function mirrorCard(row: Row, kind: Need["kind"], card: string, what: string, force = false) {
   const key = `card:${kind}:${card}:${row.root_id}`;
   if (!force && get(`SELECT 1 FROM workspace_notices WHERE key = ?`, key)) return false;
   run(`INSERT OR REPLACE INTO workspace_notices (key, kind, launcher_id, title, created_at, resolved_at) VALUES (?, 'card', '', ?, ?, ?)`, key, what.slice(0, 200), now(), now());
-  for (const [author, content] of [["system", `Workspace "${row.title}" needs you: ${what}`], [CARD_AUTHOR[kind], card]] as const) {
+  for (const [author, content] of [["system", `Workspace [${row.title.replace(/[\[\]()]/g, " ").replace(/\s+/g, " ").trim()}](#/work/${row.root_id}) needs you: ${SHORT[kind]}`], [CARD_AUTHOR[kind], card]] as const) {
     const message = { id: newId(), thread_id: row.group_id, author, task_id: null, content, created_at: now() };
     run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
       message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at);
@@ -605,8 +606,12 @@ function needNotice(n: Need) {
 
 /** A card the launcher was told about is decided: a short follow-up (nothing if it was never told, or already told). */
 function needResolved(kind: Need["kind"], card: string, outcome: string) {
+  // Approved or completed is the owner's own act (only they approve plans and approvals or start a setup): no noise for the
+  // launcher. Declined, cancelled, failed, sent back or replaced may need steering, so those are told.
+  const ownerDone = outcome === "approved" || outcome === "done";
   for (const n of all<{ key: string; launcher_id: string; title: string }>(`SELECT * FROM workspace_notices WHERE kind = ? AND key LIKE ? AND resolved_at IS NULL`, kind, `${kind}:${card}:%`)) {
     run(`UPDATE workspace_notices SET resolved_at = ? WHERE key = ?`, now(), n.key);
+    if (ownerDone) continue;
     const to = getAgent(n.launcher_id);
     const thread = to && !to.retired_at ? dmThreadOf(to.id) : null;
     if (!to || !thread) continue;

@@ -11,10 +11,15 @@ import { WorkLog } from "./AgentChat.tsx";
 import { WorkDocuments } from "./Room.tsx";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
-import { ApprovalCard } from "../components/Setup.tsx";
-import { SetupRequestCard } from "../components/Requests.tsx";
-import { PlanCard } from "../components/Plan.tsx";
+import { CARD_AUTHORS, CardMessage } from "../components/CardMessage.tsx";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
+
+/** A system note; "Workspace [title](#/work/id) needs you: …" (a workspace's card posted here) links to the workspace. */
+function SystemText({ text }: { text: string }) {
+  const m = text.match(/^(Workspace )\[([^\]]*)\]\((#\/work\/[\w-]+)\)(.*)$/s);
+  if (!m) return <>{text}</>;
+  return <>{m[1]}<a href={m[3]}>{m[2]}</a>{m[4]}</>;
+}
 
 const MENTION = /@([A-Za-z0-9][A-Za-z0-9_-]*)/g;
 
@@ -195,16 +200,9 @@ function GroupTimeline({ group, members, lead, data, live }: {
           </div>
         )}
         {data.messages.map((m) => {
-          if (m.author === "system") return <p key={m.id} className="system-note">{m.content}</p>;
+          if (m.author === "system") return <p key={m.id} className="system-note"><SystemText text={m.content} /></p>;
           // A workspace's request card, shown here so the owner can act on it (the same card, by id).
-          if (m.author === "setup_request" || m.author === "plan" || m.author === "approval") {
-            return (
-              <div key={m.id} className="msg">
-                <span aria-hidden="true" />
-                {m.author === "setup_request" ? <SetupRequestCard id={m.content} /> : m.author === "plan" ? <PlanCard id={m.content} /> : <ApprovalCard id={m.content} />}
-              </div>
-            );
-          }
+          if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} author={m.author} id={m.content} />;
           if (m.author === "user") {
             return (
               <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author="user">

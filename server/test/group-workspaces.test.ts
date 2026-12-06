@@ -499,8 +499,9 @@ test("a plan waiting on the owner tells the launcher once; a shared plan or non-
   assert.equal(needs(gl.id).length, before + 1);
   // Decided: a follow-up.
   const t0 = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  // The owner approving it is no news to the launcher; sending it back is.
   publish({ type: "plan.updated", plan: { id: pid, status: "approved", reviewer_id: null, instance_id: root.id, title: "Big change", version: 1 } });
-  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0 + 1);
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0, "approved: no follow-up");
   // A plan only shared for the record raises nothing; neither does one from non-workspace work.
   const { wait_for_owner, ...shared } = plan("Just sharing");
   await call(root, "submit_plan", shared, A.dmThreadOf(root.id)!);
@@ -596,7 +597,7 @@ test("setup, plan and approval cards from a workspace are mirrored once into its
   await call(helper, "request_setup", { title: "Mirror GCP", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
   const req = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
   assert.deepEqual(cardMsgs(g.id, "setup_request").filter((m) => m.content === req).length, 1);
-  assert.match(cardMsgs(g.id, "system").at(-1)?.content ?? "", /Workspace "mirror-ws" needs you: a setup request, "Mirror GCP"/);
+  assert.match(cardMsgs(g.id, "system").at(-1)?.content ?? "", /^Workspace \[mirror-ws\]\(#\/work\/[0-9a-f-]+\) needs you: a setup request$/);
   publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, req), waiters: [{ instance_id: helper.id }] } });
   assert.equal(cardMsgs(g.id, "setup_request").filter((m) => m.content === req).length, 1, "once");
   // Plan
@@ -649,4 +650,26 @@ test("post_to_group's card option re-shows a card from the launcher's own worksp
   assert.equal((await call(gl, "post_to_group", { card: mid }, g.id)).error, false);
   assert.equal((await call(m, "post_to_group", { card: "nope" }, g.id)).error, true);
   assert.match(GW.groupLeadNote(m), /same card in #show-cards[\s\S]*card/);
+});
+
+test("settled follow-ups: skipped when the owner approved or completed the card, sent when declined or sent back", async () => {
+  const { gl, root, helper } = await launched("settle-ws");
+  const n = () => all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  await call(helper, "request_setup", { title: "Settle A", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
+  const reqId = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  const view = (status: string) => ({ ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), status, waiters: [] });
+  const base = n();
+  publish({ type: "setup_request.updated", request: view("done") });
+  assert.equal(n(), base, "completed by the owner's setup: no follow-up");
+  await call(root, "request_setup", { title: "Settle B", why: "w", for_setup_agent: "x" }, A.dmThreadOf(root.id)!);
+  const b = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, root.id).id;
+  const base2 = n();
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, b), status: "cancelled", waiters: [] } });
+  assert.equal(n(), base2 + 1, "cancelled: told");
+  // A plan sent back for changes: told.
+  await call(root, "submit_plan", plan("Back plan"), A.dmThreadOf(root.id)!);
+  const pid = get<any>(`SELECT id FROM plans WHERE root_id = ? AND title = 'Back plan'`, root.id).id;
+  const base3 = n();
+  publish({ type: "plan.updated", plan: { id: pid, status: "changes", reviewer_id: null, instance_id: root.id, title: "Back plan", version: 1 } });
+  assert.equal(n(), base3 + 1);
 });
