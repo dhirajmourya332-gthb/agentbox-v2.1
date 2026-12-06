@@ -9,6 +9,8 @@ import { Avatar, Icon, Markdown, Spinner, relTime, useEscToStop } from "../compo
 import { AgentPicker } from "./Skills.tsx";
 import { WorkLog } from "./AgentChat.tsx";
 import { WorkDocuments } from "./Room.tsx";
+import { TodosButton, TodosCount, TodosTab, todosTabName, useTodos, TAB_LABEL } from "../components/Todos.tsx";
+import { openMessage } from "../components/focusMessage.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { CARD_AUTHORS, CardMessage } from "../components/CardMessage.tsx";
@@ -60,7 +62,8 @@ export function GroupChat({ id }: { id: string }) {
   const running = thread?.tasks.filter((t) => t.status === "running") ?? [];
   useEscToStop(running.length > 0, () => running.forEach((t) => api.stop(t.id)));
   const [docs, setDocs] = useState(false);
-  const [side, setSide] = useState<"roadmaps" | "workspaces" | "documents" | "departments">("workspaces");
+  const todos = useTodos({ group: id });
+  const [side, setSide] = useState<"todos" | "roadmaps" | "workspaces" | "documents" | "departments">("workspaces");
   const depts = useDepartments(id);
   const openReqs = depts?.requests.filter((r) => r.status === "open" || r.status === "accepted").length ?? 0;
   const program = useGroupWorkspaces(id);
@@ -93,6 +96,10 @@ export function GroupChat({ id }: { id: string }) {
               <Icon name="stop" size={14} />Stop
             </button>
           )}
+          <TodosButton n={todos.todos?.length} onClick={() => {
+            setSide("todos"); setDocs(true);
+            setTimeout(() => document.querySelector<HTMLElement>(".panel [data-show]")?.focus(), 0);
+          }} />
           {program?.lead_instance_id && (
             <RoadmapsButton instanceId={program.lead_instance_id} pressed={docs && side === "roadmaps"}
               onClick={() => { setSide("roadmaps"); setDocs(!(docs && side === "roadmaps")); }} />
@@ -137,6 +144,7 @@ export function GroupChat({ id }: { id: string }) {
     {docs && (
       <aside className="panel" aria-label="Group details">
         <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={side === "todos"} aria-label={todosTabName(todos.todos?.length)} onClick={() => setSide("todos")}>{TAB_LABEL}<TodosCount n={todos.todos?.length} /></button>
           {program?.lead_instance_id && (
             <button role="tab" aria-selected={side === "roadmaps"} onClick={() => setSide("roadmaps")}>
               Roadmaps<RoadmapsCount instanceId={program.lead_instance_id} />
@@ -152,6 +160,13 @@ export function GroupChat({ id }: { id: string }) {
           <button className="icon-btn" style={{ marginLeft: "auto", alignSelf: "center" }} aria-label="Close" onClick={() => setDocs(false)}><Icon name="close" /></button>
         </div>
         <div className="panel-body">
+          {side === "todos" && (
+            <TodosTab {...todos} noun="group" onShow={(t) => {
+              // A workspace's card with no copy in this group's chat: open it where it is.
+              if (t.workspace && t.thread_id !== group.id) openMessage(`#/work/${t.workspace.root_id}`, t.message_id);
+              else jumpTo(t.message_id ?? "");
+            }} />
+          )}
           {side === "roadmaps" && program?.lead_instance_id && <RoadmapsSection instanceId={program.lead_instance_id} place={group.id} />}
           {side === "workspaces" && (
             <>

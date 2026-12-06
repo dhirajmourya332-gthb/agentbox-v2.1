@@ -15,7 +15,8 @@ import {
   DocumentsList, entryFromProgress, entryFromTask, FilterChip, LiveBars, MembersSheet, MemberStack, type LiveEntry, type MemberRow,
 } from "../ui/Live";
 import { Markdown } from "../ui/Markdown";
-import { canReply, QuoteChip, Replyable, useReplyTarget, type ReplyA11y, type ReplyApi, type ReplyTarget } from "../ui/Reply";
+import { canReply, excerptOf, QuoteChip, Replyable, useReplyTarget, type ReplyA11y, type ReplyApi, type ReplyTarget } from "../ui/Reply";
+import { TodosPanel, todosTab, useTodos } from "../ui/Todos";
 import { relTime, usePalette } from "../ui/theme";
 import { useVoice } from "../ui/Voice";
 
@@ -40,7 +41,10 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   const group = groups.find((g) => g.id === id);
   const data = threads[id];
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"chat" | "roadmaps" | "docs">("chat");
+  const [tab, setTab] = useState<"chat" | "roadmaps" | "docs" | "todos">("chat");
+  const td = useTodos({ group: id });
+  const tdTab = todosTab(td.todos.length);
+  useEffect(() => { if (tab === "todos" && td.data && !td.todos.length) setTab("chat"); }, [tab, td.data, td.todos.length]);
   const { subscribe } = useStore();
   const [leadId, setLeadId] = useState<string | null>(null);
   useEffect(() => {
@@ -138,9 +142,16 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   return (
     <Screen>
       <View style={st.tabs}>
-        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Conversation" }, ...(rmTab ? [{ key: "roadmaps" as const, label: rmTab.label, a11y: rmTab.a11y }] : []), { key: "docs", label: "Documents" }]} />
+        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Conversation" }, ...(tdTab ? [{ key: "todos" as const, label: tdTab.label, a11y: tdTab.a11y }] : []), ...(rmTab ? [{ key: "roadmaps" as const, label: rmTab.label, a11y: rmTab.a11y }] : []), { key: "docs", label: "Documents" }]} />
       </View>
-      {tab === "roadmaps" && leadId ? (
+      {tab === "todos" ? (
+        <TodosPanel todos={td.todos}
+          onShow={(t) => { setTab("chat"); setTimeout(() => t.message_id && chat.current?.scrollToId(t.message_id), 300); }}
+          onReply={(t) => {
+            if (t.message_id) setReply({ id: t.message_id, author: t.requested_by?.name ?? "agent", excerpt: excerptOf(t.title.replace(/^.*? asks: /s, "")) });
+            setTab("chat"); setTimeout(() => t.message_id && chat.current?.scrollToId(t.message_id), 300);
+          }} />
+      ) : tab === "roadmaps" && leadId ? (
         <RoadmapPanel instanceId={leadId} />
       ) : tab === "docs" ? (
         <DocumentsList load={() => api.groupDocuments(group.id)} nameOf={nameOf}

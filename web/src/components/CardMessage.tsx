@@ -9,10 +9,11 @@ import { ReviewCard } from "../views/Changes.tsx";
 export const CARD_AUTHORS = ["integration", "approval", "setup_request", "plan", "review", "roadmap"];
 
 /** The card a card message shows, in the usual message row. */
-export function CardMessage({ author, id, active = false }: { author: string; id: string; active?: boolean }): ReactNode {
+/** `bare`: just the card, without the message row's avatar gutter (the Admin Todos tab). */
+export function CardMessage({ author, id, active = false, bare = false }: { author: string; id: string; active?: boolean; bare?: boolean }): ReactNode {
   return (
-    <div className="msg">
-      <span aria-hidden="true" />
+    <div className={bare ? undefined : "msg"}>
+      {!bare && <span aria-hidden="true" />}
       {author === "integration" ? <IntegrationStepsCard id={id} active={active} />
         : author === "setup_request" ? <SetupRequestCard id={id} />
         : author === "plan" ? <PlanCard id={id} />

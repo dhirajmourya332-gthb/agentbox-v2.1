@@ -231,7 +231,7 @@ export type Progress = {
 export type Attention = {
   id: string; kind: "reply" | "failed" | "stalled" | "question";
   agent_id: string; task_id: string | null; room_id: string | null;
-  title: string; created_at: string; seen_at: string | null;
+  title: string; created_at: string; seen_at: string | null; answered_at?: string | null;
 };
 
 export type Usage = {
@@ -391,6 +391,8 @@ export type Todo = {
   kind: TodoKind; id: string; title: string;
   requested_by: { id: string; name: string } | null;
   workspace: { root_id: string; title: string } | null;
+  /** The work (task room) it came from. */
+  task: { id: string; label: string } | null;
   created_at: string;
   /** The chat message showing the card (null: none was posted). */
   message_id: string | null; thread_id: string | null;
@@ -525,6 +527,7 @@ export const api = {
   todoCounts: () => call<TodoCounts>("GET", "/api/todos/counts"),
   attention: () => call<{ items: Attention[] }>("GET", "/api/attention"),
   attentionSeen: (id: string) => call<Attention>("POST", `/api/attention/${id}/seen`),
+  attentionAnswered: (id: string) => call<Attention>("POST", `/api/attention/${id}/answered`),
   attentionSeenAll: () => call<{ seen: number }>("POST", "/api/attention/seen-all"),
   attentionSeenRoom: (roomId: string) => call<{ seen: number }>("POST", `/api/attention/seen-room/${roomId}`),
   // Device admin always sends a JSON body: the server requires it (it forces a CORS preflight).

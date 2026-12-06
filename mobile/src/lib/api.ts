@@ -219,6 +219,7 @@ export const api = {
   todos: (scope: TodoScope = {}) => json<{ todos: Todo[] }>("GET", `/m/v1/todos${todoQuery(scope)}`),
   todoCounts: () => json<TodoCounts>("GET", "/m/v1/todos/counts"),
   attention: () => json<{ items: Attention[] }>("GET", "/m/v1/attention"),
+  attentionAnswered: (id: string) => json<unknown>("POST", `/m/v1/attention/${seg(id)}/answered`),
   attentionSeen: (id: string) => json<unknown>("POST", `/m/v1/attention/${seg(id)}/seen`),
   attentionSeenAll: () => json<unknown>("POST", "/m/v1/attention/seen-all"),
   /** Newest first (the portal's board). Top-level work is depth 0. */
