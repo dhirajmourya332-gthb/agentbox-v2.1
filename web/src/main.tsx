@@ -65,7 +65,7 @@ function App() {
       {route.name === "new-group" && <GroupEditor />}
       {route.name === "activity" && <Activity />}
       {route.name === "new-task" && <NewTask key={route.role ?? "any"} roleId={route.role} />}
-      {route.name === "room" && <Room key={route.id} id={route.id} />}
+      {route.name === "room" && <Room key={route.id} id={route.id} msg={route.msg} />}
       {route.name === "documents" && <DocumentsPage />}
       {route.name === "routines" && <RoutinesList />}
       {route.name === "routine" && <RoutineEditor key={route.id} id={route.id} />}

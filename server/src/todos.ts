@@ -66,7 +66,7 @@ function build(kind: TodoKind, id: string, title: string, created_at: string, ag
   const who = by ? getAgent(by) : undefined;
   return {
     kind, id, title, created_at, workspace,
-    task: top?.base_agent_id ? { id: top.id, label: top.label ?? top.name } : null,
+    task: top?.base_agent_id && !top.created_by?.startsWith("group:") ? { id: top.id, label: top.label ?? top.name } : null,
     requested_by: who ? { id: who.id, name: who.name } : null,
     message_id: card?.id ?? null, thread_id: card?.thread_id ?? null,
     status: kind === "question" ? "open" : "pending",

@@ -181,7 +181,7 @@ export function TaskPanel({ agent, onClose, openTab }: { agent: Agent; onClose: 
         </button>
       </div>
       <div className="panel-body" role="tabpanel">
-        {tab === "todos" && <TodosTab {...todos} noun="task" onShow={(t) => jumpTo(t.message_id ?? "")} />}
+        {tab === "todos" && <TodosTab {...todos} noun="task" here={[agent.id, agent.parent_instance_id ?? ""]} onShow={(t) => jumpTo(t.message_id ?? "")} />}
         {tab === "overview" && <TaskOverview agent={agent} />}
         {tab === "roadmaps" && <RoadmapsSection instanceId={agent.id} place={agent.id} />}
         {tab === "documents" && <AgentDocuments agent={agent} />}

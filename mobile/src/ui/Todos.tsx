@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { FlatList, Pressable, View } from "react-native";
 import { api, type Todo, type TodoScope } from "../lib/api";
 import { useStore } from "../lib/store";
-import { Button, Card, T } from "./kit";
+import { Button, Card, ErrorBox, T } from "./kit";
 import { relTime, usePalette } from "./theme";
 import { useFetch } from "./useFetch";
 
@@ -27,7 +27,7 @@ export function useTodos(scope: TodoScope) {
 
 /** The Segmented option: null while nothing waits (five segments don't fit for nothing). */
 export function todosTab(n: number): { label: string; a11y: string } | null {
-  return n ? { label: `Admin Todos ${n}`, a11y: `Admin Todos, ${n} waiting` } : null;
+  return n ? { label: `Todos ${n}`, a11y: `Admin Todos, ${n} waiting` } : null;
 }
 
 export function TodosPanel({ todos, onShow, onReply }: { todos: Todo[]; onShow: (t: Todo) => void; onReply: (t: Todo) => void }) {
@@ -63,15 +63,22 @@ function TodoRow({ todo: t, onShow, onReply }: { todo: Todo; onShow: (t: Todo) =
 }
 
 function QuestionActions({ todo, onReply }: { todo: Todo; onReply: (t: Todo) => void }) {
-  const [busy, setBusy] = useBusy();
+  const [busy, error, setBusy] = useBusy();
   return (
-    <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
-      <Button small variant="primary" label="Reply" onPress={() => onReply(todo)} />
-      <Button small label="Mark answered" busy={busy} onPress={() => setBusy(() => api.attentionAnswered(todo.id))} />
+    <View style={{ marginTop: 8, gap: 8 }}>
+      {error && <ErrorBox text={error} />}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Button small variant="primary" label="Reply" onPress={() => onReply(todo)} />
+        <Button small label="Mark answered" busy={busy} onPress={() => setBusy(() => api.attentionAnswered(todo.id))} />
+      </View>
     </View>
   );
 }
 function useBusy() {
   const [busy, set] = useState(false);
-  return [busy, (fn: () => Promise<unknown>) => { set(true); fn().catch(() => {}).finally(() => set(false)); }] as const;
+  const [error, setError] = useState<string | null>(null);
+  return [busy, error, (fn: () => Promise<unknown>) => {
+    set(true); setError(null);
+    fn().catch((e: unknown) => setError(e instanceof Error ? e.message : "Couldn't mark it answered")).finally(() => set(false));
+  }] as const;
 }

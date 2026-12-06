@@ -46,7 +46,7 @@ export const todoLabel = (n: number) => `${n} admin todo${n === 1 ? "" : "s"}`;
 export function TodosCount({ n }: { n: number | undefined }) {
   return n ? <span className="tab-count attn" aria-hidden="true">{n}</span> : null;
 }
-export const todosTabName = (n: number | undefined) => `${TAB_LABEL}, ${n ? `${n} waiting` : "nothing waiting"}`;
+export const todosTabName = (n: number | undefined) => n === undefined ? TAB_LABEL : `${TAB_LABEL}, ${n ? `${n} waiting` : "nothing waiting"}`;
 
 /** The header button ("3 admin todos"): shown only when something waits. */
 export function TodosButton({ n, onClick }: { n: number | undefined; onClick: () => void }) {
@@ -82,8 +82,10 @@ function QuestionCard({ todo, resolved, onAnswer }: { todo: Todo; resolved: bool
  * (so the answer reaches that agent and resolves the question) and jumps to it. A task's place is its room, so a card
  * names a source only when it came from a workspace.
  */
-export function TodosTab({ todos, error, retry, noun, onShow }: {
+export function TodosTab({ todos, error, retry, noun, here = [], onShow }: {
   todos: Todo[] | null; error: string | null; retry: () => void; noun: "room" | "group" | "task";
+  /** Task ids this panel is already about (a card from any other task names it, and opens it when it has no message). */
+  here?: string[];
   onShow: (t: Todo) => void;
 }) {
   // A card that was just decided stays up (showing its own resolved state) for HOLD_MS, then goes.
@@ -93,6 +95,7 @@ export function TodosTab({ todos, error, retry, noun, onShow }: {
   const listRef = useRef<HTMLDivElement>(null);
   const emptyRef = useRef<HTMLParagraphElement>(null);
   const focusNext = useRef<string | null>(null);
+  const focusNow = useRef<string | null>(null);
   const [said, setSaid] = useState("");
   useEffect(() => () => { Object.values(timers.current).forEach(clearTimeout); }, []);
   useEffect(() => {
@@ -101,6 +104,9 @@ export function TodosTab({ todos, error, retry, noun, onShow }: {
     for (const old of prev.current) {
       if (ids.has(old.id) || timers.current[old.id]) continue;
       setHeld((h) => ({ ...h, [old.id]: old }));
+      // Its buttons are gone: keep the keyboard's place on this card's Show in chat during the hold.
+      const here = document.getElementById(`todo-${old.id}`);
+      if (here && (here.contains(document.activeElement) || document.activeElement === document.body)) focusNow.current = old.id;
       timers.current[old.id] = setTimeout(() => {
         const el = document.getElementById(`todo-${old.id}`);
         if (el && (el.contains(document.activeElement) || document.activeElement === document.body)) {
@@ -116,13 +122,23 @@ export function TodosTab({ todos, error, retry, noun, onShow }: {
   }, [todos]);
   useEffect(() => { if (todos) setSaid(`${todos.length} waiting`); }, [todos?.length]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
+    if (focusNow.current) {
+      document.querySelector<HTMLElement>(`[data-show="${CSS.escape(focusNow.current)}"]`)?.focus();
+      focusNow.current = null;
+    }
     if (focusNext.current === null) return;
     const id = focusNext.current; focusNext.current = null;
     if (id) document.querySelector<HTMLElement>(`[data-show="${CSS.escape(id)}"]`)?.focus();
     else emptyRef.current?.focus();
   });
+  // Where a card's own message isn't in this chat (an approval from "Setup: Figma"): open its task or workspace instead.
+  const elsewhere = (t: Todo) => t.workspace && !here.includes(t.workspace.root_id) ? `#/work/${t.workspace.root_id}` : t.task && !here.includes(t.task.id) ? `#/work/${t.task.id}` : null;
+  const show = (t: Todo) => {
+    if (t.message_id) onShow(t);
+    else { const to = elsewhere(t); if (to) location.hash = to; }
+  };
   const answer = (t: Todo) => {
-    if (!t.message_id) return onShow(t);
+    if (!t.message_id) return show(t);
     armReply({ id: t.message_id, author: t.requested_by?.name ?? "agent", excerpt: excerptOf(t.title.replace(/^.*? asks: /s, "")) });
     onShow(t);
   };
@@ -151,10 +167,11 @@ export function TodosTab({ todos, error, retry, noun, onShow }: {
               <div className="todo-source hint">
                 <span id={labelId}>
                   {t.requested_by?.name ?? "An agent"}
-                  {t.workspace && <> · in workspace <a href={`#/work/${t.workspace.root_id}`}>{t.workspace.title}</a></>}
+                  {t.workspace && !here.includes(t.workspace.root_id) ? <> · in workspace <a href={`#/work/${t.workspace.root_id}`}>{t.workspace.title}</a></>
+                    : t.task && !here.includes(t.task.id) ? <> · in <a href={`#/work/${t.task.id}`}>{t.task.label}</a></> : null}
                   {" · "}{relTime(t.created_at)}
                 </span>
-                <button className="btn sm ghost" data-show={t.id} onClick={() => onShow(t)}>Show in chat ↗</button>
+                {(t.message_id || elsewhere(t)) && <button className="btn sm ghost" data-show={t.id} onClick={() => show(t)}>Show in chat ↗</button>}
               </div>
               {t.kind === "question" ? <QuestionCard todo={t} resolved={resolved} onAnswer={() => answer(t)} /> : <CardMessage bare author={CARD_AUTHOR[t.kind]} id={t.id} />}
             </section>

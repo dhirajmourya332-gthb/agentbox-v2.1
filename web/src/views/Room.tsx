@@ -24,7 +24,7 @@ import { LiveBar, useSeenRoom } from "../components/Live.tsx";
  * A task room: a task and every task it started, as one timeline. Each entry says which task it
  * belongs to; chips filter by task. The composer talks to the room's lead task.
  */
-export function Room({ id }: { id: string }) {
+export function Room({ id, msg }: { id: string; msg?: string }) {
   const { threads, live, loadThread, work, everyone, progress } = useStore();
   useSeenRoom(id);
   const [view, setView] = useState<RoomView | null>(null);
@@ -161,7 +161,7 @@ export function Room({ id }: { id: string }) {
 
         <ReplyProvider arm={setReply} has={(mid) => merged.msgs.some((m) => m.id === mid)}
           jump={(mid) => { setFilter(null); jumpTo(mid); }}>
-          <RoomTimeline>
+          <RoomTimeline focus={msg}>
             <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
               taskById={taskById} visible={visible} />
           </RoomTimeline>
@@ -203,7 +203,7 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
             const from = m.author !== inst?.id ? member(m.author) : undefined;
             if (!visible(inst?.id, from?.id)) return null;
             if (m.author === "system") return <p key={m.id} className="system-note">{inst ? `${inst.label ?? inst.name}: ` : ""}{m.content}</p>;
-            if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} author={m.author} id={m.content} />;
+            if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} messageId={m.id} author={m.author} id={m.content} />;
             const task = m.task_id ? taskById.get(m.task_id) : undefined;
             const isReply = !!task && task.agent_id === m.author;
             const author = m.author === "user" ? null : everyone.find((a) => a.id === m.author);
@@ -261,14 +261,14 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
   );
 }
 
-export function RoomTimeline({ children }: { children: React.ReactNode }) {
+export function RoomTimeline({ children, focus }: { children: React.ReactNode; focus?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
-  useFocusMessage(stick);
+  useFocusMessage(stick, focus);
   return (
     <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions"
       onScroll={() => { const el = ref.current!; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
@@ -415,7 +415,7 @@ function RoomPanel({ id, todos, onShowTodo, tab, setTab, members, workspace, onC
         <button className="icon-btn" style={{ marginLeft: "auto", alignSelf: "center" }} aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
       </div>
       <div className="panel-body" role="tabpanel">
-        {tab === "todos" && <TodosTab {...todos} noun="room" onShow={onShowTodo} />}
+        {tab === "todos" && <TodosTab {...todos} noun="room" here={[id]} onShow={onShowTodo} />}
         {tab === "roadmaps" && <RoadmapsSection instanceId={id} place={id} />}
         {tab === "tasks" && workspace && (
           <p className="hint" style={{ margin: 0 }}>Shared folder: <span className="mono">{workspace}</span><br />State, scripts and notes for this work (also in Documents).</p>

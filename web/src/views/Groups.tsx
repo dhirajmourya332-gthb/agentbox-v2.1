@@ -163,7 +163,7 @@ export function GroupChat({ id }: { id: string }) {
           {side === "todos" && (
             <TodosTab {...todos} noun="group" onShow={(t) => {
               // A workspace's card with no copy in this group's chat: open it where it is.
-              if (t.workspace && t.thread_id !== group.id) openMessage(`#/work/${t.workspace.root_id}`, t.message_id);
+              if (t.workspace && t.thread_id !== group.id) openMessage(`#/work/${t.workspace.root_id}${t.message_id ? `/m/${t.message_id}` : ""}`, t.message_id);
               else jumpTo(t.message_id ?? "");
             }} />
           )}
@@ -217,7 +217,7 @@ function GroupTimeline({ group, members, lead, data, live }: {
         {data.messages.map((m) => {
           if (m.author === "system") return <p key={m.id} className="system-note"><SystemText text={m.content} /></p>;
           // A workspace's request card, shown here so the owner can act on it (the same card, by id).
-          if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} author={m.author} id={m.content} />;
+          if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} messageId={m.id} author={m.author} id={m.content} />;
           if (m.author === "user") {
             return (
               <div key={m.id} className="msg" id={`msg-${m.id}`} tabIndex={-1} data-msg-id={m.id} data-author="user">
