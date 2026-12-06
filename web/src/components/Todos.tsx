@@ -121,6 +121,29 @@ export function TodosTab({ todos, error, retry, noun, here = [], onShow }: {
     prev.current = todos;
   }, [todos]);
   useEffect(() => { if (todos) setSaid(`${todos.length} waiting`); }, [todos?.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // While a card is held its own response re-renders it and focus can fall to the page body again: put it back on the
+  // held card's Show in chat (only when it was last inside that card).
+  const lastIn = useRef<string | null>(null);
+  const holding = Object.keys(held).length > 0;
+  useEffect(() => {
+    const onIn = (e: FocusEvent) => { lastIn.current = (e.target as HTMLElement).closest?.<HTMLElement>("[data-todo]")?.dataset.todo ?? lastIn.current; };
+    document.addEventListener("focusin", onIn);
+    return () => document.removeEventListener("focusin", onIn);
+  }, []);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!holding || !list) return;
+    const restore = () => {
+      const a = document.activeElement;
+      if ((a && a !== document.body) || !lastIn.current || !heldRef.current[lastIn.current]) return;
+      document.querySelector<HTMLElement>(`[data-show="${CSS.escape(lastIn.current)}"]`)?.focus();
+    };
+    const mo = new MutationObserver(restore);
+    mo.observe(list, { childList: true, subtree: true, attributes: true });
+    return () => mo.disconnect();
+  }, [holding]);
+  const heldRef = useRef(held);
+  heldRef.current = held;
   useLayoutEffect(() => {
     if (focusNow.current) {
       document.querySelector<HTMLElement>(`[data-show="${CSS.escape(focusNow.current)}"]`)?.focus();
