@@ -21,7 +21,7 @@ fs.writeFileSync(configFile, `host: lima\naccess: ssh-tunnel\nuser: ${os.userInf
 Object.assign(process.env, {
   AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
   AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
-  AGENTBOX_PROGRESS_TICK_MS: "3600000", NO_COLOR: "1",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_WS_IDLE_MS: "120", NO_COLOR: "1",
 });
 
 const { setPaused } = await import("../src/control.ts");
@@ -325,4 +325,128 @@ test("a group's instances (and their children) hand work only to nobody outside:
   assert.equal(ws2.error, false, ws2.text);
   // Notes tell agents.
   assert.match(GW.groupLeadNote(lead), /can't hand work to agents outside #code-quality.*launch a workspace/);
+});
+
+// --- workspaces tell their launcher when their work ends --------------------------------------------
+
+const reports = (launcherId: string, title: string) =>
+  all<any>(`SELECT * FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE ?`, launcherId, `Workspace: ${title} — %`);
+let seq = 0;
+/** A task of this instance that ends now (the bus event is what groupWork listens to; no model runs). */
+const endTask = (agentId: string, status: string, o: { source?: string; from?: string | null; result?: string; error?: string } = {}) => {
+  const id = newId();
+  run(`INSERT INTO tasks (id, agent_id, thread_id, source, title, prompt, from_agent_id, status, result, error, created_at, finished_at) VALUES (?, ?, ?, ?, ?, 'p', ?, ?, ?, ?, ?, ?)`,
+    id, agentId, A.dmThreadOf(agentId)!, o.source ?? "result", `turn ${++seq}`, o.from ?? null, status, o.result ?? null, o.error ?? null, now(), new Date(Date.now() + seq).toISOString());
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, id) });
+  return id;
+};
+const openTask = (agentId: string, status = "running") => {
+  const id = newId();
+  run(`INSERT INTO tasks (id, agent_id, thread_id, source, title, prompt, status, created_at) VALUES (?, ?, ?, 'result', 'open', 'p', ?, ?)`, id, agentId, A.dmThreadOf(agentId)!, status, now());
+  return id;
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A fresh group, a workspace launched by its lead, its first (launcher-originated) turn already done. */
+let rg: any;
+const spent: string[] = [];
+const launched = async (name: string) => {
+  for (const id of spent.splice(0)) run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), id); // keep under the live-instance cap
+  rg ??= G.createGroup({ name: "reports", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
+  const g = rg;
+  const gl = G.groupInstance(g, techLead.id);
+  await call(gl, "launch_workspace", { title: name, brief: "b" }, g.id);
+  const root = A.listAgents().find((a) => a.label === name)!;
+  const first = get<any>(`SELECT id FROM tasks WHERE agent_id = ? AND source = 'agent'`, root.id);
+  run(`UPDATE tasks SET status = 'done', result = 'first reply', finished_at = ? WHERE id = ?`, now(), first.id);
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, first.id) });
+  const helper = A.spawnInstance(coder.id, { label: "h", createdBy: root.id, parentInstanceId: root.id });
+  spent.push(helper.id, root.id);
+  return { g, gl, root, helper };
+};
+
+test("a helper's report turn ending with the tree idle sends the launcher exactly one report, after the debounce", async () => {
+  const { gl, root, helper } = await launched("idle-ws");
+  await sleep(200); // the launcher-originated first turn: nothing for the launcher (returnResult covers it)
+  assert.equal(reports(gl.id, "idle-ws").length, 0);
+  endTask(helper.id, "done", { source: "agent", from: root.id, result: "helper done" });
+  endTask(root.id, "done", { result: "All shipped. PR #5." });
+  assert.equal(reports(gl.id, "idle-ws").length, 0, "debounced");
+  await sleep(300);
+  const r = reports(gl.id, "idle-ws");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].title, "Workspace: idle-ws — idle");
+  assert.match(r[0].prompt, /All shipped\. PR #5\./);
+  assert.match(r[0].prompt, /Roadmap|no roadmap/);
+  assert.equal(r[0].from_agent_id, null);
+  assert.equal(r[0].thread_id, A.dmThreadOf(gl.id));
+  GW.settleWorkspace(root.id); // same idle period again: nothing more
+  assert.equal(reports(gl.id, "idle-ws").length, 1);
+  // New work, then idle again: a second report.
+  endTask(root.id, "done", { result: "Second round" });
+  await sleep(300);
+  assert.equal(reports(gl.id, "idle-ws").length, 2);
+});
+
+test("a still-busy tree sends nothing; a lead woken inside the debounce cancels the report", async () => {
+  const { gl, root, helper } = await launched("busy-ws");
+  const open = openTask(helper.id);
+  endTask(root.id, "done", { result: "waiting on helper" });
+  await sleep(300);
+  assert.equal(reports(gl.id, "busy-ws").length, 0);
+  run(`UPDATE tasks SET status = 'done' WHERE id = ?`, open);
+  // Debounce: the lead is woken a moment after its turn ends.
+  endTask(helper.id, "done", { result: "x" });
+  const wake = openTask(root.id, "queued");
+  await sleep(300);
+  assert.equal(reports(gl.id, "busy-ws").length, 0);
+  run(`UPDATE tasks SET status = 'done', result = 'final', finished_at = ? WHERE id = ?`, new Date(Date.now() + 10_000).toISOString(), wake);
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, wake) });
+  await sleep(300);
+  assert.equal(reports(gl.id, "busy-ws").length, 1);
+  assert.match(reports(gl.id, "busy-ws")[0].prompt, /final/);
+});
+
+test("a launcher-originated turn (message_workspace) ending adds no duplicate report", async () => {
+  const { g, gl, root } = await launched("msg-ws");
+  await call(gl, "message_workspace", { workspace: "msg-ws", text: "Do more" }, g.id);
+  const t = get<any>(`SELECT * FROM tasks WHERE agent_id = ? AND title LIKE 'From #%'`, root.id);
+  assert.equal(t.from_agent_id, gl.id);
+  run(`UPDATE tasks SET status = 'done', result = 'more done', finished_at = ? WHERE id = ?`, new Date(Date.now() + 5_000).toISOString(), t.id);
+  publish({ type: "task.updated", task: get<any>(`SELECT * FROM tasks WHERE id = ?`, t.id) });
+  await sleep(300);
+  assert.equal(reports(gl.id, "msg-ws").length, 0);
+});
+
+test("a failed root turn reports to the launcher with the error", async () => {
+  const { gl, root } = await launched("fail-ws");
+  endTask(root.id, "failed", { error: "boom" });
+  await sleep(300);
+  const r = reports(gl.id, "fail-ws");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].title, "Workspace: fail-ws — failed");
+  assert.match(r[0].prompt, /failed.*boom/s);
+  const { gl: gl2, root: root2 } = await launched("stop-ws");
+  endTask(root2.id, "stopped");
+  await sleep(300);
+  assert.match(reports(gl2.id, "stop-ws")[0].title, /failed/);
+  assert.match(reports(gl2.id, "stop-ws")[0].prompt, /was stopped/);
+});
+
+test("a workspace retired by the owner reports to its launcher; the launcher's own finish_workspace doesn't", async () => {
+  const a = await launched("owner-done");
+  endTask(a.root.id, "done", { result: "Wrapped up." });
+  W.finishTree(a.root.id);
+  const r = reports(a.gl.id, "owner-done");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].title, "Workspace: owner-done — finished");
+  assert.match(r[0].prompt, /was marked done[\s\S]*Wrapped up\./);
+  await sleep(300); // its pending idle timer was cancelled by the retirement
+  assert.equal(reports(a.gl.id, "owner-done").length, 1);
+
+  const b = await launched("self-done");
+  endTask(b.root.id, "done", { result: "ok" });
+  assert.equal((await call(b.gl, "finish_workspace", { workspace: "self-done" }, b.g.id)).error, false);
+  await sleep(300);
+  assert.equal(reports(b.gl.id, "self-done").length, 0);
+  assert.match(GW.groupLeadNote(b.gl), /go idle|goes idle/);
 });

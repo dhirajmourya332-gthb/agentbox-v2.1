@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
-import { dmThreadOf, getAgent, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
-import { enqueueTask, taskRow } from "./runner.ts";
+import { dmThreadOf, getAgent, instanceTree, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
+import { enqueueTask, openTasksOf, taskRow } from "./runner.ts";
 import { getGroup, groupInstance, type Group } from "./groups.ts";
 import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
 import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
@@ -31,6 +31,7 @@ run(`CREATE TABLE IF NOT EXISTS group_workspaces (
   created_at TEXT NOT NULL
 )`);
 if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "launched_by")) run(`ALTER TABLE group_workspaces ADD COLUMN launched_by TEXT`); // instance id; NULL = the group lead
+if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "last_notified_task")) run(`ALTER TABLE group_workspaces ADD COLUMN last_notified_task TEXT`); // the task a launcher report was last sent (or skipped) for
 run(`CREATE TABLE IF NOT EXISTS group_programs (
   group_id TEXT PRIMARY KEY,
   roadmap_id TEXT NOT NULL             -- the group's roadmap (one step per workspace)
@@ -303,7 +304,10 @@ export function finishWorkspace(agent: Agent, ref: string) {
   if (!group) throw new Error(NOT_ALLOWED(groupOfInstance(agent)));
   const row = mustWorkspace(group, ref);
   mustControl(agent, group, row);
-  finishTree(row.root_id);
+  // The launcher finishing its own workspace knows: no "was marked done" report back to it.
+  const self = launcherOf(row)?.id === agent.id;
+  if (self) quiet.add(row.root_id);
+  try { finishTree(row.root_id); } finally { quiet.delete(row.root_id); }
   setStep(row, { status: "done", note: "" });
   changed(group.id);
   return row;
@@ -374,6 +378,10 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
   \`mcp__team__finish_workspace\`.${isLead ? " As the group's lead you can steer and finish any member's workspace too." : " Other crew leads' workspaces are theirs (and the lead's) to steer."}
 - Questions from a workspace you launched come to you first. Decide what you can; only the owner's own calls go to \`mcp__team__ask_owner\`.
 - You can't hand work to agents outside #${group.name} (only the owner adds members), nor spawn helper tasks from the group: for crew work, launch a workspace.
+- Workspaces report back on their own: when one finishes, goes idle (nothing left running or queued), or its lead's turn fails,
+  you get a "Workspace: …" report with the lead's last reply. Check it against what you asked, then steer it
+  (\`mcp__team__message_workspace\`) or finish it (\`mcp__team__finish_workspace\`), and tell the group what the owner should know with
+  \`mcp__team__post_to_group\`.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
@@ -395,12 +403,103 @@ mcp__team__ask_owner reaches ${who} first; they answer, or take it to the owner 
 
 // --- keeping the roadmap current -------------------------------------------------------------------
 
+// --- telling the launcher when a workspace's work ends ---------------------------------------------
+
+/** How long a workspace must stay quiet before its launcher hears it went idle (a lead woken a moment later cancels it). */
+export const IDLE_MS = Number(process.env.AGENTBOX_WS_IDLE_MS ?? 45_000);
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Workspaces whose retirement the launcher itself just caused (finish_workspace): it needs no report. */
+const quiet = new Set<string>();
+export const pendingReports = () => timers.size;
+
+type T = { id: string; agent_id: string; source: string; from_agent_id: string | null; status: string; result: string | null; error: string | null; title: string };
+const TERMINAL = ["done", "failed", "stopped"];
+const clip = (s: string, n = 6000) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+const lastTask = (ids: string[], statuses = TERMINAL) => ids.length ? get<T>(
+  `SELECT * FROM tasks WHERE agent_id IN (${ids.map(() => "?").join(",")}) AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY finished_at DESC, rowid DESC LIMIT 1`, ...ids, ...statuses) : undefined;
+
+/** The lead's last reply: its latest finished turn's result. */
+const lastReply = (rootId: string) => {
+  const t = lastTask([rootId], ["done"]);
+  return (t?.result ?? "").trim() || "(no reply yet)";
+};
+
+function mapsLine(rootId: string) {
+  const maps = roadmapsOf(rootId).map((m: any) => ({ title: m.title, ...counts(itemsOf(m.id)) }));
+  if (!maps.length) return "The workspace has no roadmap.";
+  const complete = maps.every((m) => m.total > 0 && m.done === m.total);
+  return `Roadmap ${complete ? "complete" : "not complete"}: ${maps.map((m) => `${m.title} ${m.done}/${m.total}${m.blocked ? ` (${m.blocked} blocked)` : ""}`).join("; ")}.`;
+}
+
+/** Send the launcher (the group lead when it's gone) a report card as its next turn. */
+function reportToLauncher(row: Row, kind: "finished" | "idle" | "failed", body: string) {
+  const to = launcherOf(row);
+  const thread = to ? dmThreadOf(to.id) : null;
+  if (!to || !thread) return;
+  const group = getGroup(row.group_id);
+  const head = kind === "finished" ? `Workspace "${row.title}" was marked done.`
+    : kind === "idle" ? `Workspace "${row.title}" went idle: nothing in it is running or queued.`
+    : `Workspace "${row.title}": its lead's turn did not complete.`;
+  const text = `${head}\n\n${body}`;
+  enqueueTask({
+    agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${row.title} — ${kind}`,
+    prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}. Check what it did against the brief, then steer it (message_workspace) or finish it (finish_workspace) if it's done,
+and tell the group what the owner should know with post_to_group. Don't repeat the report; say what matters.`,
+    fromAgentId: null, parentTaskId: null, depth: 0,
+    input: { author: row.root_id, content: `**Workspace: ${row.title} — ${kind}**\n\n${text}` },
+  });
+}
+
+/** A turn the launcher started (first brief, message_workspace) already reports back by itself (team.ts returnResult). */
+const launcherTurn = (t: T, row: Row) => t.source === "agent" && !!t.from_agent_id && t.from_agent_id === launcherOf(row)?.id;
+
+/**
+ * Decide whether the workspace's launcher hears something now. Called once the workspace has been quiet for IDLE_MS
+ * (and directly by tests). Each ending is reported once: group_workspaces.last_notified_task holds the task it was for.
+ */
+export function settleWorkspace(rootId: string) {
+  timers.delete(rootId);
+  const row = get<Row & { last_notified_task: string | null }>(`SELECT * FROM group_workspaces WHERE root_id = ?`, rootId);
+  const root = row ? getAgent(rootId) : undefined;
+  if (!row || !root || root.retired_at) return;
+  const tree = instanceTree(rootId).filter((a) => !a.retired_at).map((a) => a.id);
+  const rootLast = lastTask([rootId]);
+  let kind: "idle" | "failed" | null = null;
+  let key: T | undefined;
+  if (rootLast && rootLast.status !== "done" && !openTasksOf(rootId).length) { kind = "failed"; key = rootLast; }
+  else if (!tree.some((id) => openTasksOf(id).length)) { kind = "idle"; key = lastTask(tree); }
+  if (!kind || !key || key.id === row.last_notified_task) return;
+  run(`UPDATE group_workspaces SET last_notified_task = ? WHERE id = ?`, key.id, row.id);
+  if (launcherTurn(key, row)) return;
+  const outcome = key.status === "done" ? "" : `\nLast turn ${key.status === "stopped" ? "was stopped" : "failed"}: "${key.title}"${key.error ? ` (${clip(key.error, 500)})` : ""}.\n`;
+  const reply = kind === "failed" ? `${outcome}${(key.result ?? "").trim() ? `\nIts partial reply:\n\n${clip(key.result!.trim())}\n` : ""}`
+    : `${outcome}\n${root.name}'s last reply:\n\n${clip(lastReply(rootId))}\n`;
+  reportToLauncher(row, kind, `${reply}\n${mapsLine(rootId)}`);
+}
+
+function workspaceEnded(t: T) {
+  const a = getAgent(t.agent_id);
+  if (!a?.base_agent_id) return;
+  const row = workspaceOf(a);
+  if (!row) return;
+  clearTimeout(timers.get(row.root_id));
+  const timer = setTimeout(() => { try { settleWorkspace(row.root_id); } catch (e) { console.error("groupWork: report", e); } }, IDLE_MS);
+  timer.unref?.();
+  timers.set(row.root_id, timer);
+}
+
 subscribe((e) => {
+  if (e.type === "task.updated" && TERMINAL.includes(e.task?.status)) workspaceEnded(e.task);
   // A workspace finished (marked done by the owner, or by the group lead): its step is done.
   if (e.type === "agent.retired") {
     const row = get<Row>(`SELECT * FROM group_workspaces WHERE root_id = ?`, e.agentId);
     if (row) {
       setStep(row, { status: "done", note: "" });
+      clearTimeout(timers.get(row.root_id)); timers.delete(row.root_id);
+      if (!quiet.has(row.root_id)) {
+        try { reportToLauncher(row, "finished", `The lead's last reply:\n\n${clip(lastReply(row.root_id))}\n\n${mapsLine(row.root_id)}`); } catch (err) { console.error("groupWork: report", err); }
+      }
       // The launcher's (and the lead's) reading link frees up for the next workspace (links are capped).
       const g = getGroup(row.group_id);
       const holders = [row.launched_by ? getAgent(row.launched_by) : undefined, g ? leadInstanceOf(g) : undefined].filter((a): a is Agent => !!a);
