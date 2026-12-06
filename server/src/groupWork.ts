@@ -32,6 +32,7 @@ run(`CREATE TABLE IF NOT EXISTS group_workspaces (
 )`);
 if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "launched_by")) run(`ALTER TABLE group_workspaces ADD COLUMN launched_by TEXT`); // instance id; NULL = the group lead
 if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "last_notified_task")) run(`ALTER TABLE group_workspaces ADD COLUMN last_notified_task TEXT`); // the task a launcher report was last sent (or skipped) for
+if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "last_checkin_at")) run(`ALTER TABLE group_workspaces ADD COLUMN last_checkin_at TEXT`); // when the launcher was last sent a check-in due
 run(`CREATE TABLE IF NOT EXISTS workspace_notices (
   key TEXT PRIMARY KEY,                -- "<kind>:<card id>:<workspace root id>": one notice per card per workspace
   kind TEXT NOT NULL,                  -- setup | plan | approval
@@ -377,6 +378,8 @@ export function groupLeadNote(agent: Agent): string {
   const isLead = ledGroup(agent) !== undefined;
   const ws = rowsOf(group.id).filter(isLive).length;
   return `## ${isLead ? `You lead #${group.name}` : `You're a crew lead in #${group.name}`}
+**You own every workspace you launch until it's finished.** You're accountable for it reaching done: keep it moving (check in when there's
+no news, nudge, unblock, re-plan, escalate in the group). Handing the work off doesn't end your job; finishing it does.
 The owner sets the direction in #${group.name}; ${isLead ? "you turn it into work and run it" : "you, as a crew lead, can turn it into work and run it"}. When the owner asks for items or
 areas to be worked on, give each independent one its own **workspace**: \`mcp__team__launch_workspace\` (a short
 title, a complete brief, who leads it from your crew, repos). Each is a step on the group's roadmap, which agentbox
@@ -394,6 +397,10 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
   missing there, re-show it with \`mcp__team__post_to_group\` (\`card\`: the card's id).
 - A "Workspace: … needs …" notice means someone in it is waiting on a setup, a plan decision or an approval (the owner's card stays
   for them). Unblock what you can (\`mcp__team__message_workspace\`); if only the owner can, say so with \`mcp__team__post_to_group\`.
+- **You own it.** Following up is your job. After launching or steering a workspace, don't wait in silence: if no report has come in after a
+  reasonable time, check it (\`mcp__team__list_workspaces\`, \`mcp__team__read_linked_work\`), nudge it with \`mcp__team__message_workspace\`,
+  or escalate with \`mcp__team__post_to_group\` if it's stuck. Set \`mcp__team__schedule_wakeup\` to come back and check, rather than
+  waiting. A hung turn, a lost event or a restart sends no report; agentbox also sends a "check-in due" after ${Math.round(CHECKIN_MS / 60000)} min of silence.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
@@ -505,6 +512,83 @@ export function sweepWorkspaces(sinceMs = 6 * 3600_000) {
   }
 }
 setTimeout(() => sweepWorkspaces(), 5_000).unref?.();
+
+// --- the backstop: a check-in when a workspace has been silent too long ------------------------------
+// A hung turn, a task that never starts or a lost event raises no event, so the launcher would wait forever. The system
+// guarantees the interval: every CHECKIN_EVERY_MS (and at startup) live workspaces silent for CHECKIN_MS get one check-in.
+
+/** How long a workspace may stay silent toward its launcher before it gets a "check-in due" (env only, no UI). */
+export const CHECKIN_MS = Number(process.env.AGENTBOX_WS_CHECKIN_MS ?? 2 * 3600_000);
+const CHECKIN_EVERY_MS = Number(process.env.AGENTBOX_WS_CHECKIN_TICK_MS ?? 15 * 60_000);
+/** A turn running longer than this, or a task queued longer than QUEUED_STALL_MS with its agent idle, is flagged as a likely stall. */
+export const RUNNING_STALL_MS = 60 * 60_000;
+export const QUEUED_STALL_MS = 15 * 60_000;
+
+const mins = (ms: number) => ms >= 90 * 60_000 ? `${(ms / 3600_000).toFixed(1)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+/** The last time the launcher heard from, or spoke to, the workspace: its launch, a report or notice to the launcher, a launcher turn into it (and its reply). */
+function lastContact(row: Row, launcher: Agent): string {
+  const t = get<{ at: string | null }>(
+    `SELECT MAX(x) at FROM (
+       SELECT created_at x FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE ?
+       UNION ALL SELECT MAX(created_at, COALESCE(finished_at, '')) FROM tasks WHERE agent_id = ? AND from_agent_id = ?
+       UNION ALL SELECT MAX(created_at, COALESCE(finished_at, '')) FROM tasks WHERE agent_id = ? AND from_agent_id = ? AND source = 'agent'
+     )`, launcher.id, `Workspace: ${row.title.replace(/[%_\\]/g, "")}%`, row.root_id, launcher.id, launcher.id, row.root_id)?.at;
+  return [row.created_at, (row as any).last_checkin_at, t].filter(Boolean).sort().pop() as string;
+}
+
+/** What describeWorkspaces knows about one workspace, plus the stalls worth flagging. */
+function checkinBody(row: Row, root: Agent, nowMs: number) {
+  const s = instanceSummary(root);
+  const tree = instanceTree(root.id).filter((a) => !a.retired_at);
+  const open = tree.flatMap((a) => all<{ id: string; title: string; status: string; created_at: string; started_at: string | null }>(
+    `SELECT id, title, status, created_at, started_at FROM tasks WHERE agent_id = ? AND status IN ('running', 'queued') ORDER BY created_at`, a.id).map((t) => ({ ...t, by: a })));
+  const age = (iso: string | null) => nowMs - new Date(iso ?? nowMs).getTime();
+  const running = open.filter((t) => t.status === "running");
+  const queued = open.filter((t) => t.status === "queued");
+  const stalls: string[] = [];
+  for (const t of running) if (age(t.started_at ?? t.created_at) > RUNNING_STALL_MS) stalls.push(`${t.by.name}'s turn "${t.title}" has been running for ${mins(age(t.started_at ?? t.created_at))}, far longer than usual: it may be hung.`);
+  for (const t of queued) if (age(t.created_at) > QUEUED_STALL_MS && !running.some((r) => r.by.id === t.by.id)) stalls.push(`${t.by.name}'s task "${t.title}" has been queued for ${mins(age(t.created_at))} and ${t.by.name} is not running anything: it isn't starting.`);
+  const maps = roadmapsOf(root.id).map((m: any) => counts(itemsOf(m.id)));
+  if (!open.length && maps.some((m) => m.total > 0 && m.done < m.total)) stalls.push("Nothing is running or queued, but the workspace roadmap is not complete: its lead may be waiting for something nobody is doing.");
+  const lines = [
+    `Lead ${root.name}: ${s.status}${s.current ? `, on "${s.current}"` : ""}.`,
+    running.length ? `Running: ${running.map((t) => `"${t.title}" (${t.by.name}, ${mins(age(t.started_at ?? t.created_at))})`).join("; ")}.` : "Nothing running.",
+    queued.length ? `Queued, not started: ${queued.map((t) => `"${t.title}" (${t.by.name}, ${mins(age(t.created_at))})`).join("; ")}.` : "Nothing queued.",
+    mapsLine(root.id),
+    `${root.name}'s last reply:\n\n${clip(lastReply(root.id), 3000)}`,
+  ];
+  return { stalls, text: `${stalls.length ? `LIKELY STALL:\n${stalls.map((x) => `- ${x}`).join("\n")}\n\n` : "No stall signs.\n\n"}${lines.join("\n")}` };
+}
+
+/**
+ * Send one check-in per silent live workspace. Once per CHECKIN_MS per workspace (last_checkin_at is persisted, and any
+ * report or launcher exchange restarts the clock), so a restart can't double-send. Finished workspaces get none.
+ */
+export function checkinWorkspaces(nowMs = Date.now(), intervalMs = CHECKIN_MS) {
+  for (const row of all<Row>(`SELECT * FROM group_workspaces`)) {
+    try {
+      const root = getAgent(row.root_id);
+      const to = launcherOf(row);
+      const thread = to ? dmThreadOf(to.id) : null;
+      if (!root || root.retired_at || !to || !thread) continue;
+      if (nowMs - new Date(lastContact(row, to)).getTime() < intervalMs) continue;
+      run(`UPDATE group_workspaces SET last_checkin_at = ? WHERE id = ?`, new Date(nowMs).toISOString(), row.id);
+      const b = checkinBody(row, root, nowMs);
+      const group = getGroup(row.group_id);
+      const text = `Workspace "${row.title}": check-in due. You've had no report from it, and no exchange with it, for ${mins(intervalMs)}.\n\n${b.text}`;
+      enqueueTask({
+        agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${row.title} — check-in due`,
+        prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}: following up is your job. If it's fine, say nothing more than needed and set a wake-up (schedule_wakeup) to check again. If it looks stuck, read it (read_linked_work),
+nudge it (message_workspace), or tell the group (post_to_group) if only the owner can unblock it.`,
+        fromAgentId: null, parentTaskId: null, depth: 0,
+        input: { author: row.root_id, content: `**Workspace: ${row.title} — check-in due**\n\n${text}` },
+      });
+    } catch (e) { console.error("groupWork: check-in", e); }
+  }
+}
+setTimeout(() => checkinWorkspaces(), 10_000).unref?.();
+setInterval(() => checkinWorkspaces(), CHECKIN_EVERY_MS).unref?.();
 
 function workspaceEnded(t: T) {
   const a = getAgent(t.agent_id);
