@@ -11,7 +11,7 @@ export type Route =
   | { name: "routines" }
   | { name: "activity" }
   | { name: "new-task"; role?: string }
-  | { name: "room"; id: string }
+  | { name: "room"; id: string; msg?: string }
   | { name: "documents" }
   | { name: "routine"; id: string }
   | { name: "routine-run"; routineId: string; runId: string }
@@ -57,7 +57,7 @@ export function parse(hash: string): Route {
   // The helper's workspace (#/setup from before it was the helper still works).
   if (parts[0] === "helper" || parts[0] === "setup") return { name: "setup", id: parts[1] };
   if (parts[0] === "new") return { name: "new-task", role: parts[1] };
-  if (parts[0] === "work" && parts[1]) return { name: "room", id: parts[1] };
+  if (parts[0] === "work" && parts[1]) return { name: "room", id: parts[1], msg: parts[2] === "m" ? parts[3] : undefined };
   if (parts[0] === "documents") return { name: "documents" };
   if (parts[0] === "screen" || parts[0] === "terminal" || parts[0] === "system" || parts[0] === "devices" || parts[0] === "settings") return { name: parts[0] };
   return { name: "home" };

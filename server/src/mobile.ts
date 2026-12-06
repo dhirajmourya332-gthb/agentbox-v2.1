@@ -60,7 +60,7 @@ const PHONE_EVENTS = new Set([
   "task.updated", "message.created", "turn.delta", "step.updated", "thread.created", "usage",
   "group.updated", "group.deleted", "routine.updated", "routine.deleted", "display.updated", "paused",
   // Live progress and "needs you" (CONTRACTS-v2 § A, B): the same records GET progress / attention return.
-  "progress.updated", "progress.cleared", "attention.updated",
+  "progress.updated", "progress.cleared", "attention.updated", "todos.changed",
   // The owner's settings changed (the Work list shows or hides group workspaces).
   "settings.updated",
   // Routine runs (contract G): the same records GET routine-runs returns.
@@ -79,7 +79,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
   // threads/:id and threads/:id/messages. Creating, editing, deleting and continuing groups stay off.
   // Live progress and "needs you" (contract A, B). Routine runs, active and archive (contract G).
   ...["state", "work", `work/${ID}`, `work/${ID}/documents`, `threads/${ID}`, "tasks", "routines", `routines/${ID}`, "documents", "file", "control",
-    "groups", `groups/${ID}/documents`, "progress", "attention", "routine-runs", `routine-runs/${ID}`,
+    "groups", `groups/${ID}/documents`, "progress", "attention", "todos", "todos/counts", "routine-runs", `routine-runs/${ID}`,
     // Setup requests from agents: the card's status. ("Set up now" answers web_only: the terminal is on the web.)
     "setup-requests", `setup-requests/${ID}`,
     // Plans (v2.1): the card, so a plan can be decided from the phone. Diff review stays on the web.
@@ -95,7 +95,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
     "settings"]
     .map((p) => ({ method: "GET" as const, re: new RegExp(`^${p}$`) })),
   ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, "pause", "resume", `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
-    `attention/${ID}/seen`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
+    `attention/${ID}/seen`, `attention/${ID}/answered`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
     // The screen: take and give back control, and tap / scroll / type while holding it.
     "display/take", "display/release", "screen/input",
     `work/${ID}/notes`, `hosting/${ID}/stop`,

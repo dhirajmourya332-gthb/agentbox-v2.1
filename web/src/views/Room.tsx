@@ -14,6 +14,8 @@ import { useStore } from "../store.tsx";
 import { Avatar, Icon, Markdown, Spinner, StatusGlyph, relTime, useEscToStop } from "../components/ui.tsx";
 import { WorkLog } from "./AgentChat.tsx";
 import { DocumentReader } from "./Documents.tsx";
+import { TodosButton, TodosCount, TodosTab, todosTabName, useTodos, TAB_LABEL } from "../components/Todos.tsx";
+import type { Todo } from "../api.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
@@ -22,7 +24,7 @@ import { LiveBar, useSeenRoom } from "../components/Live.tsx";
  * A task room: a task and every task it started, as one timeline. Each entry says which task it
  * belongs to; chips filter by task. The composer talks to the room's lead task.
  */
-export function Room({ id }: { id: string }) {
+export function Room({ id, msg }: { id: string; msg?: string }) {
   const { threads, live, loadThread, work, everyone, progress } = useStore();
   useSeenRoom(id);
   const [view, setView] = useState<RoomView | null>(null);
@@ -37,6 +39,7 @@ export function Room({ id }: { id: string }) {
   const [panel, setPanel] = useState(true);
   const [panelTab, setPanelTab] = useState<RoomTab>("tasks");
   const [reply, setReply] = useReplyTarget(id);
+  const todos = useTodos({ room: id });
 
   // Membership comes from the server; refetch when the work list changes (tasks started/finished).
   const signature = JSON.stringify([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m.status]) ?? []);
@@ -124,6 +127,10 @@ export function Room({ id }: { id: string }) {
                 <Icon name="stop" size={14} />Stop
               </button>
             )}
+            <TodosButton n={todos.todos?.length} onClick={() => {
+              setPanelTab("todos"); setPanel(true);
+              setTimeout(() => document.querySelector<HTMLElement>(".panel [data-show]")?.focus(), 0);
+            }} />
             <RoadmapsButton instanceId={root.id} pressed={panel && panelTab === "roadmaps"}
               onClick={() => { setPanelTab("roadmaps"); setPanel(!(panel && panelTab === "roadmaps")); }} />
             <LinkWorkButton instanceId={root.id} readOnly={done} />
@@ -154,7 +161,7 @@ export function Room({ id }: { id: string }) {
 
         <ReplyProvider arm={setReply} has={(mid) => merged.msgs.some((m) => m.id === mid)}
           jump={(mid) => { setFilter(null); jumpTo(mid); }}>
-          <RoomTimeline>
+          <RoomTimeline focus={msg}>
             <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
               taskById={taskById} visible={visible} />
           </RoomTimeline>
@@ -170,7 +177,7 @@ export function Room({ id }: { id: string }) {
         {!done && rootThread && <RoomComposer threadId={rootThread} lead={root} reply={reply} onReplyDone={() => setReply(null)} onShow={(mid) => { setFilter(null); jumpTo(mid); }} />}
         {done && <p className="composer-hint" style={{ padding: "12px 24px 20px", margin: 0, maxWidth: "none", textAlign: "center" }}>This task room is done; its history stays readable.</p>}
       </section>
-      {panel && <RoomPanel id={id} tab={panelTab} setTab={setPanelTab} members={members} workspace={view.workspace} onClose={() => setPanel(false)} />}
+      {panel && <RoomPanel id={id} todos={todos} onShowTodo={(t) => { setFilter(null); jumpTo(t.message_id ?? ""); }} tab={panelTab} setTab={setPanelTab} members={members} workspace={view.workspace} onClose={() => setPanel(false)} />}
       <SaveSelection instanceId={id} />
     </>
   );
@@ -196,7 +203,7 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
             const from = m.author !== inst?.id ? member(m.author) : undefined;
             if (!visible(inst?.id, from?.id)) return null;
             if (m.author === "system") return <p key={m.id} className="system-note">{inst ? `${inst.label ?? inst.name}: ` : ""}{m.content}</p>;
-            if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} author={m.author} id={m.content} />;
+            if (CARD_AUTHORS.includes(m.author)) return <CardMessage key={m.id} messageId={m.id} author={m.author} id={m.content} />;
             const task = m.task_id ? taskById.get(m.task_id) : undefined;
             const isReply = !!task && task.agent_id === m.author;
             const author = m.author === "user" ? null : everyone.find((a) => a.id === m.author);
@@ -254,14 +261,14 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
   );
 }
 
-export function RoomTimeline({ children }: { children: React.ReactNode }) {
+export function RoomTimeline({ children, focus }: { children: React.ReactNode; focus?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
-  useFocusMessage(stick);
+  useFocusMessage(stick, focus);
   return (
     <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions"
       onScroll={() => { const el = ref.current!; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
@@ -388,13 +395,14 @@ function RoomLifecycle({ root }: { root: InstanceSummary }) {
   );
 }
 
-type RoomTab = "roadmaps" | "tasks" | "documents" | "notes" | "services";
-function RoomPanel({ id, tab, setTab, members, workspace, onClose }: { id: string; tab: RoomTab; setTab: (t: RoomTab) => void; members: InstanceSummary[]; workspace: string | null; onClose: () => void }) {
+type RoomTab = "todos" | "roadmaps" | "tasks" | "documents" | "notes" | "services";
+function RoomPanel({ id, todos, onShowTodo, tab, setTab, members, workspace, onClose }: { id: string; todos: ReturnType<typeof useTodos>; onShowTodo: (t: Todo) => void; tab: RoomTab; setTab: (t: RoomTab) => void; members: InstanceSummary[]; workspace: string | null; onClose: () => void }) {
   const hosted = useHosted(id);
   const notes = useNotes(id);
   return (
     <aside className="panel" aria-label="Room details">
       <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "todos"} aria-label={todosTabName(todos.todos?.length)} onClick={() => setTab("todos")}>{TAB_LABEL}<TodosCount n={todos.todos?.length} /></button>
         <button role="tab" aria-selected={tab === "roadmaps"} onClick={() => setTab("roadmaps")}>Roadmaps<RoadmapsCount instanceId={id} /></button>
         <button role="tab" aria-selected={tab === "tasks"} onClick={() => setTab("tasks")}>Tasks</button>
         <button role="tab" aria-selected={tab === "documents"} onClick={() => setTab("documents")}>Documents</button>
@@ -407,6 +415,7 @@ function RoomPanel({ id, tab, setTab, members, workspace, onClose }: { id: strin
         <button className="icon-btn" style={{ marginLeft: "auto", alignSelf: "center" }} aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
       </div>
       <div className="panel-body" role="tabpanel">
+        {tab === "todos" && <TodosTab {...todos} noun="room" here={[id]} onShow={onShowTodo} />}
         {tab === "roadmaps" && <RoadmapsSection instanceId={id} place={id} />}
         {tab === "tasks" && workspace && (
           <p className="hint" style={{ margin: 0 }}>Shared folder: <span className="mono">{workspace}</span><br />State, scripts and notes for this work (also in Documents).</p>

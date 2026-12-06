@@ -24,9 +24,18 @@ export function ReplyProvider({ arm, has, jump, children }: Ctx & { children: Re
 }
 
 /** The armed reply of a composer; switching conversation (`key`) clears it. */
+const ARM = "agentbox:arm-reply";
+/** Arm a reply in the open conversation from elsewhere (the Admin Todos tab's "Answer in chat"). */
+export const armReply = (t: ReplyTarget) => window.dispatchEvent(new CustomEvent(ARM, { detail: t }));
+
 export function useReplyTarget(key: string) {
   const [target, setTarget] = useState<ReplyTarget | null>(null);
   useEffect(() => setTarget(null), [key]);
+  useEffect(() => {
+    const h = (e: Event) => setTarget((e as CustomEvent).detail as ReplyTarget);
+    window.addEventListener(ARM, h);
+    return () => window.removeEventListener(ARM, h);
+  }, []);
   return [target, setTarget] as const;
 }
 

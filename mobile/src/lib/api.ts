@@ -176,6 +176,21 @@ export { isRun as isRoutineRun };
 
 const q = (path: string) => `?path=${strictEncode(path)}`;
 
+/** A card waiting on the owner (server todos.ts). id is the card id (a question's is its attention id). */
+export type TodoKind = "setup" | "approval" | "plan" | "question";
+export type Todo = {
+  kind: TodoKind; id: string; title: string;
+  requested_by: { id: string; name: string } | null;
+  workspace: { root_id: string; title: string } | null;
+  created_at: string;
+  /** The chat message showing the card (null: none was posted). */
+  message_id: string | null; thread_id: string | null;
+  status: "pending" | "open";
+};
+export type TodoScope = { room?: string; group?: string; agent?: string };
+export type TodoCounts = { total: number; rooms: Record<string, number>; groups: Record<string, number>; agents: Record<string, number> };
+const todoQuery = (s: TodoScope) => { const k = (["room", "group", "agent"] as const).find((x) => s[x]); return k ? `?${k}=${encodeURIComponent(s[k]!)}` : ""; };
+
 export const api = {
   whoami: () => json<{ status: "pending" } | { status: "active"; device_id: string; name: string }>("GET", "/m/v1/whoami"),
   state: () => json<{ agents: Agent[]; crews?: Crew[]; usage: Usage | null; groups: Group[]; paused: boolean; display: DisplayHolder; retired: RetiredAgent[] }>("GET", "/m/v1/state"),
@@ -201,7 +216,10 @@ export const api = {
     json<{ path: string; name: string; size: number }>("POST", "/m/v1/uploads", { name, type, data }, UPLOAD_TIMEOUT_MS),
   // Contracts A and B: live progress and "needs you".
   progress: () => json<Progress[]>("GET", "/m/v1/progress"),
+  todos: (scope: TodoScope = {}) => json<{ todos: Todo[] }>("GET", `/m/v1/todos${todoQuery(scope)}`),
+  todoCounts: () => json<TodoCounts>("GET", "/m/v1/todos/counts"),
   attention: () => json<{ items: Attention[] }>("GET", "/m/v1/attention"),
+  attentionAnswered: (id: string) => json<unknown>("POST", `/m/v1/attention/${seg(id)}/answered`),
   attentionSeen: (id: string) => json<unknown>("POST", `/m/v1/attention/${seg(id)}/seen`),
   attentionSeenAll: () => json<unknown>("POST", "/m/v1/attention/seen-all"),
   /** Newest first (the portal's board). Top-level work is depth 0. */

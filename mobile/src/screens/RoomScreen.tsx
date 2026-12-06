@@ -17,7 +17,8 @@ import {
 import { NotesPanel } from "../ui/Notes";
 import { RoadmapPanel, useRoadmapsTab } from "../ui/Roadmap";
 import { buildRows, isMessageRow, isMineRow, TimelineItem, type TimelineRow } from "../ui/Timeline";
-import { useReplyTarget, type ReplyApi, type ReplyTarget } from "../ui/Reply";
+import { excerptOf, useReplyTarget, type ReplyApi, type ReplyTarget } from "../ui/Reply";
+import { TodosPanel, todosTab, useTodos } from "../ui/Todos";
 import { statusColor, usePalette } from "../ui/theme";
 import { useVoice } from "../ui/Voice";
 
@@ -43,7 +44,10 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const { threads, live, loadThread, work, progress, attention, markSeen, agents, nameOf } = useStore();
   const [view, setView] = useState<RoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"chat" | "docs" | "notes" | "roadmap">("chat");
+  const [tab, setTab] = useState<"chat" | "docs" | "notes" | "roadmap" | "todos">("chat");
+  const td = useTodos({ room: id });
+  const tdTab = todosTab(td.todos.length);
+  useEffect(() => { if (tab === "todos" && td.data && !td.todos.length) setTab("chat"); }, [tab, td.data, td.todos.length]);
   const [sheet, setSheet] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);
   const chat = useRef<ChatListHandle>(null);
@@ -183,9 +187,16 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
     <Screen>
       {listed && <View style={{ paddingHorizontal: 16, paddingTop: 8 }}><TagEditor workId={root.id} tags={listed.root.tags ?? []} /></View>}
       <View style={st.tabs}>
-        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Chat" }, { key: "roadmap", label: rmTab?.label ?? "Roadmaps", a11y: rmTab?.a11y }, { key: "docs", label: "Docs" }, { key: "notes", label: "Notes" }]} />
+        <Segmented value={tab} onChange={setTab} options={[{ key: "chat", label: "Chat" }, ...(tdTab ? [{ key: "todos" as const, label: tdTab.label, a11y: tdTab.a11y }] : []), { key: "roadmap", label: rmTab?.label ?? "Roadmaps", a11y: rmTab?.a11y }, { key: "docs", label: "Docs" }, { key: "notes", label: "Notes" }]} />
       </View>
-      {tab === "roadmap" ? (
+      {tab === "todos" ? (
+        <TodosPanel todos={td.todos}
+          onShow={(t) => { setTab("chat"); setTimeout(() => t.message_id && replyApi.jump(t.message_id), 300); }}
+          onReply={(t) => {
+            if (t.message_id) replyApi.arm({ id: t.message_id, author: t.requested_by?.name ?? "agent", excerpt: excerptOf(t.title.replace(/^.*? asks: /s, "")) });
+            setTab("chat"); setTimeout(() => t.message_id && replyApi.jump(t.message_id), 300);
+          }} />
+      ) : tab === "roadmap" ? (
         <RoadmapPanel instanceId={root.id} />
       ) : tab === "notes" ? (
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }} keyboardVerticalOffset={headerHeight}>

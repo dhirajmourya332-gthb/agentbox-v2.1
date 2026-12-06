@@ -25,7 +25,10 @@ export type Attention = {
   agent_id: string; task_id: string | null; room_id: string | null;
   title: string;
   created_at: string; seen_at: string | null;
+  /** question only: the owner answered it (replied to it, or marked it answered). Separate from seen_at, which opening a room sets. */
+  answered_at?: string | null;
 };
+if (!all<{ name: string }>(`PRAGMA table_info(attention)`).some((c) => c.name === "answered_at")) run(`ALTER TABLE attention ADD COLUMN answered_at TEXT`);
 
 const listeners: ((item: Attention) => void)[] = [];
 /** Called for each new (or refreshed) unseen item: the push workstream sends notifications from it. */
@@ -71,6 +74,16 @@ export function markSeen(id: string): Attention | null {
   if (!item) return null;
   if (item.seen_at) return item;
   run(`UPDATE attention SET seen_at = ? WHERE id = ?`, now(), id);
+  const next = row(id)!;
+  announce(next, false);
+  return next;
+}
+
+export function markAnswered(id: string): Attention | null {
+  const item = row(id);
+  if (!item) return null;
+  if (item.kind !== "question" || item.answered_at) return item;
+  run(`UPDATE attention SET answered_at = ? WHERE id = ?`, now(), id);
   const next = row(id)!;
   announce(next, false);
   return next;
@@ -194,6 +207,14 @@ export function startAttention() {
   if (started) return;
   started = true;
   subscribe((e) => {
+    // The owner's Reply to the agent message that carries a question answers it (any other message doesn't).
+    if (e.type === "message.created" && e.message?.author === "user" && e.message.reply_to) {
+      try {
+        const m = get<{ author: string; task_id: string | null }>(`SELECT author, task_id FROM messages WHERE id = ?`, e.message.reply_to);
+        if (m?.task_id) for (const q of all<Attention>(`SELECT * FROM attention WHERE kind = 'question' AND answered_at IS NULL AND task_id = ? AND agent_id = ?`, m.task_id, m.author)) markAnswered(q.id);
+      } catch (err) { console.error("attention: reply check failed", err); }
+      return;
+    }
     if (e.type !== "task.updated") return;
     if (e.task?.status !== "done" && e.task?.status !== "failed") return;
     try { onTaskEnd(e.task); } catch (err) { console.error("attention: task end failed", err); }

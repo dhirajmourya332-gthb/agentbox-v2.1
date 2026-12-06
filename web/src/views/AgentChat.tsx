@@ -336,7 +336,7 @@ function Input({ message, task, active }: { message: Message; task?: Task; activ
   // A quote chip pointing at a collapsed report opens it.
   useEffect(() => task?.source === "result" ? onFocusRequest((id) => { if (id === message.id) setOpen(true); }) : undefined, [message.id, task?.source]);
   // Setup agent cards: an integration's steps, or a proposal waiting for the owner.
-  if (CARD_AUTHORS.includes(message.author)) return <CardMessage author={message.author} id={message.content} active={active} />;
+  if (CARD_AUTHORS.includes(message.author)) return <CardMessage messageId={message.id} author={message.author} id={message.content} active={active} />;
   if (message.author === "user") {
     return (
       <div className="msg" id={`msg-${message.id}`} tabIndex={-1} data-msg-id={message.id} data-author="user">

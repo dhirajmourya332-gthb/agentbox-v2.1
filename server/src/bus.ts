@@ -27,6 +27,7 @@ export type BusEvent =
   | { type: "progress.updated"; progress: any } // progress.ts: a running task's live status changed
   | { type: "progress.cleared"; agent_id: string; task_id: string } // its turn ended
   | { type: "attention.updated"; item: any } // attention.ts: a "needs you" item was created, refreshed or seen
+  | { type: "todos.changed" } // todos.ts: a card waiting on the owner was raised or decided (refetch /api/todos)
   | { type: "routine-run.updated"; run: any } // routineRuns.ts: a routine run started, changed or finished
   | { type: "integration.output"; integrationId: string; taskId: string | null; line: string } // integrations.ts: CLI output
   | { type: "integration.updated"; integrationId: string } // its state may have changed: refetch

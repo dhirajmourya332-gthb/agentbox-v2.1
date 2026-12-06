@@ -9,10 +9,13 @@ import { ReviewCard } from "../views/Changes.tsx";
 export const CARD_AUTHORS = ["integration", "approval", "setup_request", "plan", "review", "roadmap"];
 
 /** The card a card message shows, in the usual message row. */
-export function CardMessage({ author, id, active = false }: { author: string; id: string; active?: boolean }): ReactNode {
+/** `bare`: just the card, without the message row's avatar gutter (the Admin Todos tab). */
+export function CardMessage({ author, id, active = false, bare = false, messageId }: { author: string; id: string; active?: boolean; bare?: boolean; messageId?: string }): ReactNode {
+  // The same anchor as a normal message, so "Show in chat" can scroll to it and flash it.
+  const anchor = messageId && !bare ? { id: `msg-${messageId}`, tabIndex: -1, "data-msg-id": messageId, "data-author": author } : {};
   return (
-    <div className="msg">
-      <span aria-hidden="true" />
+    <div className={bare ? undefined : "msg"} {...anchor}>
+      {!bare && <span aria-hidden="true" />}
       {author === "integration" ? <IntegrationStepsCard id={id} active={active} />
         : author === "setup_request" ? <SetupRequestCard id={id} />
         : author === "plan" ? <PlanCard id={id} />
