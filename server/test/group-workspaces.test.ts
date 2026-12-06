@@ -532,3 +532,51 @@ test("an approval card for a workspace's setup request tells its launcher once",
   assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0 + 1);
   assert.match(GW.groupLeadNote(gl), /needs …|needs/);
 });
+
+test("after a restart (timers lost) the sweep sends the pending idle report once; old or busy workspaces get none", async () => {
+  const { gl, root, helper } = await launched("restart-ws");
+  // The turn ended, then the server died before the debounce fired: no timer, nothing sent.
+  const saved = GW.IDLE_MS;
+  endTask(root.id, "done", { result: "Done before the restart." });
+  while (GW.pendingReports()) await sleep(20);
+  await sleep(200);
+  run(`DELETE FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE 'Workspace: restart-ws%'`, gl.id);
+  run(`UPDATE group_workspaces SET last_notified_task = NULL WHERE root_id = ?`, root.id);
+  GW.sweepWorkspaces();
+  GW.sweepWorkspaces();
+  const r = reports(gl.id, "restart-ws");
+  assert.equal(r.length, 1);
+  assert.match(r[0].prompt, /Done before the restart\./);
+  // Busy tree: none.
+  const b = await launched("restart-busy");
+  endTask(b.root.id, "done", { result: "x" });
+  openTask(b.helper.id);
+  run(`UPDATE group_workspaces SET last_notified_task = NULL WHERE root_id = ?`, b.root.id);
+  GW.sweepWorkspaces();
+  assert.equal(reports(b.gl.id, "restart-busy").length, 0);
+  // Ended long ago: left alone.
+  const o = await launched("restart-old");
+  run(`UPDATE tasks SET finished_at = '2020-01-01T00:00:00.000Z' WHERE agent_id IN (?, ?)`, o.root.id, o.helper.id);
+  run(`UPDATE group_workspaces SET last_notified_task = NULL WHERE root_id = ?`, o.root.id);
+  GW.sweepWorkspaces();
+  assert.equal(reports(o.gl.id, "restart-old").length, 0);
+  void saved; void helper;
+});
+
+test("the group lead finishing a member's workspace tells the member who launched it", async () => {
+  for (const id of spent.splice(0)) run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), id);
+  run(`UPDATE agents SET retired_at = ? WHERE retired_at IS NULL AND created_by = 'owner' AND label LIKE 'Own%'`, now());
+  const solo = mk("solo-lead2");
+  C.createCrew({ name: "Solo2", members: [solo.id] });
+  const g = G.createGroup({ name: "lead-finishes", purpose: "", members: [techLead.id, coder.id, solo.id], lead: techLead.id });
+  const m = G.groupInstance(g, solo.id);
+  const gl = G.groupInstance(g, techLead.id);
+  await call(m, "launch_workspace", { title: "Member ws", brief: "b" }, g.id);
+  const root = A.listAgents().find((a) => a.label === "Member ws")!;
+  run(`UPDATE tasks SET status = 'done' WHERE agent_id = ? AND status = 'queued'`, root.id);
+  endTask(root.id, "done", { result: "Member work done." });
+  assert.equal((await call(gl, "finish_workspace", { workspace: "Member ws" }, g.id)).error, false);
+  assert.equal(reports(m.id, "Member ws").length, 1);
+  assert.equal(reports(m.id, "Member ws")[0].title, "Workspace: Member ws — finished");
+  assert.equal(reports(gl.id, "Member ws").length, 0);
+});

@@ -488,6 +488,22 @@ export function settleWorkspace(rootId: string) {
   reportToLauncher(row, kind, `${reply}\n${mapsLine(rootId)}`);
 }
 
+/**
+ * After a restart the debounce timers are gone: settle every live workspace whose last task ended recently (settleWorkspace
+ * skips anything already reported, or still busy). Older ones are left alone, so a first start doesn't flood launchers.
+ */
+export function sweepWorkspaces(sinceMs = 6 * 3600_000) {
+  const cutoff = new Date(Date.now() - sinceMs).toISOString();
+  for (const row of all<Row>(`SELECT * FROM group_workspaces`)) {
+    if (!isLive(row)) continue;
+    const ids = instanceTree(row.root_id).filter((a) => !a.retired_at).map((a) => a.id);
+    const last = lastTask(ids);
+    if (!last || (get<{ f: string | null }>(`SELECT finished_at f FROM tasks WHERE id = ?`, last.id)?.f ?? "") < cutoff) continue;
+    try { settleWorkspace(row.root_id); } catch (e) { console.error("groupWork: sweep", e); }
+  }
+}
+setTimeout(() => sweepWorkspaces(), 5_000).unref?.();
+
 function workspaceEnded(t: T) {
   const a = getAgent(t.agent_id);
   if (!a?.base_agent_id) return;
