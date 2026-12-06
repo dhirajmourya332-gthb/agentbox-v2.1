@@ -95,7 +95,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
     "settings"]
     .map((p) => ({ method: "GET" as const, re: new RegExp(`^${p}$`) })),
   ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, "pause", "resume", `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
-    `attention/${ID}/seen`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
+    `attention/${ID}/seen`, `attention/${ID}/answered`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
     // The screen: take and give back control, and tap / scroll / type while holding it.
     "display/take", "display/release", "screen/input",
     `work/${ID}/notes`, `hosting/${ID}/stop`,

@@ -14,12 +14,14 @@ import { workspaceOf } from "./groupWork.ts";
  *  - approval: an approval card `pending`;
  *  - plan: a plan `pending` with no reviewing lead (a lead's `pending` plans are the lead's to decide; `shared` ones
  *    aren't waited on);
- *  - question: an unseen `question` attention item from ask_owner (the ones plans and setup requests raise are their
- *    own cards above; agentbox's "started a helper" notice isn't a decision). Opening the room marks it seen, so
- *    it leaves the list then: ask_owner has no card to resolve.
+ *  - question: an unanswered `question` attention item from ask_owner (the ones plans and setup requests raise are their
+ *    own cards above; agentbox's "started a helper" notice isn't a decision). It is answered by the owner's Reply
+ *    to the agent's message or POST /api/attention/:id/answered; opening the room (seen) doesn't clear it.
+ *  - integration steps in state `human` are left out: "your turn" there is the owner's own checklist in the Setup
+ *    workspace (no agent waits on a card), not a pending card.
  * Excluded: replies, failures and stalls (information, not a decision), review feedback, setup requests the owner
  * raised herself (no chat card), and anything already decided.
- * Sorted setup, approval, plan, question; oldest first within each.
+ * Sorted setup, plan, approval, question; oldest first within each.
  */
 
 export type TodoKind = "setup" | "approval" | "plan" | "question";
@@ -30,6 +32,8 @@ export type Todo = {
   title: string;
   requested_by: { id: string; name: string } | null;
   workspace: { root_id: string; title: string } | null;
+  /** The work (task room) the requester belongs to: where the card came from. */
+  task: { id: string; label: string } | null;
   created_at: string;
   /** The chat message showing the card (null: none was posted). */
   message_id: string | null;
@@ -38,7 +42,7 @@ export type Todo = {
 };
 type Internal = Todo & { agents: string[]; rooms: string[]; groups: string[] };
 
-const ORDER: TodoKind[] = ["setup", "approval", "plan", "question"];
+const ORDER: TodoKind[] = ["setup", "plan", "approval", "question"];
 const HELPER_NOTICE = "agentbox started a helper%";
 
 /** The message showing a card; in a group scope the group's own copy first, else the oldest outside any group. */
@@ -58,9 +62,11 @@ function build(kind: TodoKind, id: string, title: string, created_at: string, ag
     const w = workspaceOf(a);
     if (w) { groups.add(w.group_id); workspace ??= { root_id: w.root_id, title: w.title }; }
   }
+  const top = people[0] ? rootOf(people[0]) : undefined;
   const who = by ? getAgent(by) : undefined;
   return {
     kind, id, title, created_at, workspace,
+    task: top?.base_agent_id ? { id: top.id, label: top.label ?? top.name } : null,
     requested_by: who ? { id: who.id, name: who.name } : null,
     message_id: card?.id ?? null, thread_id: card?.thread_id ?? null,
     status: kind === "question" ? "open" : "pending",
@@ -85,7 +91,7 @@ function collect(groupId?: string | null): Internal[] {
     out.push(build("plan", p.id, p.title, p.created_at, [p.instance_id], messageOf("plan", p.id, groupId), p.instance_id));
   }
   for (const q of all<any>(
-    `SELECT * FROM attention WHERE kind = 'question' AND seen_at IS NULL AND title NOT LIKE ?
+    `SELECT * FROM attention WHERE kind = 'question' AND answered_at IS NULL AND title NOT LIKE ?
        AND id NOT IN (SELECT attention_id FROM plans WHERE attention_id IS NOT NULL)
        AND id NOT IN (SELECT attention_id FROM setup_requests WHERE attention_id IS NOT NULL)`, HELPER_NOTICE)) {
     const m = q.task_id ? get<{ id: string; thread_id: string }>(`SELECT id, thread_id FROM messages WHERE task_id = ? AND author = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, q.task_id, q.agent_id) : undefined;

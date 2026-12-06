@@ -38,7 +38,7 @@ import { startPush, wirePush } from "./push.ts";
 import { listProgress, startProgress } from "./progress.ts";
 import { listRuns, runDetail, startRoutineRuns } from "./routineRuns.ts";
 import { registerBench } from "./bench.ts";
-import { listAttention, markAllSeen, markRoomSeen, markSeen, onAttention, startAttention } from "./attention.ts";
+import { listAttention, markAllSeen, markAnswered, markRoomSeen, markSeen, onAttention, startAttention } from "./attention.ts";
 import { config, enabled, ports, publicConfig } from "./config.ts";
 import { ensureSetupRole } from "./setup.ts";
 import { mappedIntegrations, refreshIntegrations } from "./integrations.ts";
@@ -547,6 +547,11 @@ app.get("/api/progress", async () => listProgress());
 app.get("/api/attention", async () => ({ items: listAttention() }));
 app.post("/api/attention/seen-all", async () => ({ seen: markAllSeen() }));
 app.post("/api/attention/seen-room/:roomId", async (req) => ({ seen: markRoomSeen((req.params as any).roomId) }));
+app.post("/api/attention/:id/answered", async (req) => {
+  const item = markAnswered((req.params as any).id);
+  if (!item) throw new HttpError(404, "No such item");
+  return item;
+});
 app.post("/api/attention/:id/seen", async (req) => {
   const item = markSeen((req.params as any).id);
   if (!item) throw new HttpError(404, "No such item");

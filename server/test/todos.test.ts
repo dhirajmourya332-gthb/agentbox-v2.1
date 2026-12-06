@@ -34,6 +34,8 @@ const PL = await import("../src/plans.ts");
 const AP = await import("../src/approvals.ts");
 const AT = await import("../src/attention.ts");
 const T = await import("../src/todos.ts");
+const bus = await import("../src/bus.ts");
+AT.startAttention();
 const Fastify = (await import("fastify")).default;
 const app = Fastify();
 T.registerTodoRoutes(app);
@@ -77,11 +79,14 @@ test("each kind appears for its room's whole tree, setup first; other rooms and 
   const a = cards(helperA, "a");
   const approval = AP.create(helperA, taskIn(helperA.id, A.dmThreadOf(helperA.id)!), "team_rule", "Add a rule", { rule: "x" });
   await ask(roomA, "Which DB?");
+  // The agent repeats the question in its reply (a message of the task that asked).
+  const qa = get<any>(`SELECT * FROM attention WHERE title LIKE '%Which DB%'`);
+  run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, 'Which DB?', ?)`, newId(), A.dmThreadOf(roomA.id), roomA.id, qa.task_id, now());
   cards(roomB, "b");
 
   const todos = (await get_(`/api/todos?room=${roomA.id}`)).todos;
-  assert.deepEqual(kinds(todos), ["setup", "approval", "plan", "question"]);
-  assert.deepEqual(todos.map((t: any) => t.id).slice(0, 3), [a.s.id, approval.id, a.p.id]);
+  assert.deepEqual(kinds(todos), ["setup", "plan", "approval", "question"]);
+  assert.deepEqual(todos.map((t: any) => t.id).slice(0, 3), [a.s.id, a.p.id, approval.id]);
   const setup = todos[0];
   assert.equal(setup.title, "setup a");
   assert.deepEqual(setup.requested_by, { id: helperA.id, name: helperA.name });
@@ -93,6 +98,7 @@ test("each kind appears for its room's whole tree, setup first; other rooms and 
   assert.ok(todos[3].message_id === null || get(`SELECT 1 FROM messages WHERE id = ?`, todos[3].message_id));
 
   assert.deepEqual(kinds((await get_(`/api/todos?room=${roomB.id}`)).todos), ["setup", "plan"], "room B has its own two");
+  assert.deepEqual(todos.map((t: any) => t.task), todos.map(() => ({ id: roomA.id, label: "A" })), "the work each came from");
   assert.deepEqual(kinds((await get_(`/api/todos?agent=${helperA.id}`)).todos), ["setup", "approval"], "one instance");
   assert.deepEqual(kinds((await get_(`/api/todos?agent=${roomA.id}`)).todos), ["plan", "question"]);
   PL.submitPlan(helperA, taskIn(helperA.id, A.dmThreadOf(helperA.id)!), plan("helper plan"));
@@ -135,7 +141,13 @@ test("a resolved card leaves the list: setup rejected, plan decided, approval re
   run(`UPDATE setup_requests SET status = 'rejected' WHERE id = ?`, find("setup").id);
   run(`UPDATE plans SET status = 'approved' WHERE id = ?`, find("plan").id);
   run(`UPDATE approvals SET status = 'rejected' WHERE id = ?`, find("approval").id);
-  AT.markSeen(find("question").id);
+  AT.markSeen(find("question").id); // opening the room: still waiting
+  assert.ok((await get_(`/api/todos?room=${roomA.id}`)).todos.some((t: any) => t.kind === "question"));
+  const m = find("question").message_id;
+  assert.ok(m, "the question points at the agent's message");
+  bus.publish({ type: "message.created", message: { id: newId(), thread_id: A.dmThreadOf(roomA.id), author: "user", content: "hi", reply_to: null } });
+  assert.ok((await get_(`/api/todos?room=${roomA.id}`)).todos.some((t: any) => t.kind === "question"), "a plain owner message doesn't answer it");
+  bus.publish({ type: "message.created", message: { id: newId(), thread_id: A.dmThreadOf(roomA.id), author: "user", content: "Postgres", reply_to: m } });
   const left = (await get_(`/api/todos?room=${roomA.id}`)).todos;
   assert.deepEqual(left.map((t: any) => t.title), ["setup later"], "only the second setup remains");
 });
@@ -163,6 +175,17 @@ test("counts match the lists, per room, group and instance", async () => {
   assert.equal(c.groups[other.id], undefined);
   assert.equal(c.agents[wsHelper.id], (await get_(`/api/todos?agent=${wsHelper.id}`)).todos.length);
   assert.equal(c.total, (await get_(`/api/todos`)).todos.length);
+});
+
+test("Mark answered resolves a question; seen never does", async () => {
+  await ask(roomB, "Which region?");
+  const q = get<any>(`SELECT * FROM attention WHERE title LIKE '%Which region%'`);
+  AT.markSeen(q.id);
+  assert.ok((await get_(`/api/todos?room=${roomB.id}`)).todos.some((t: any) => t.id === q.id));
+  const r = await app.inject({ method: "POST", url: `/api/attention/${q.id}/answered` });
+  assert.equal(r.statusCode, 404, "this test app has no attention route");
+  AT.markAnswered(q.id);
+  assert.ok(!(await get_(`/api/todos?room=${roomB.id}`)).todos.some((t: any) => t.id === q.id));
 });
 
 test("a todos.changed event follows a card being raised or decided", async () => {
