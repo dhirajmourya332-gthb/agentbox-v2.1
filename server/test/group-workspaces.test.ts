@@ -450,3 +450,85 @@ test("a workspace retired by the owner reports to its launcher; the launcher's o
   assert.equal(reports(b.gl.id, "self-done").length, 0);
   assert.match(GW.groupLeadNote(b.gl), /go idle|goes idle/);
 });
+
+// --- needs-something notices (setup request, plan awaiting the owner, approval card) -------------------
+
+const needs = (launcherId: string) => all<any>(`SELECT * FROM tasks WHERE agent_id = ? AND source = 'result' AND title LIKE 'Workspace: % — needs %'`, launcherId);
+const plan = (title: string) => ({
+  title, summary: "s", diagram: { before: { nodes: [], edges: [] }, after: { nodes: [{ id: "a", label: "New svc" }], edges: [] } },
+  changes: ["add it"], wait_for_owner: true,
+});
+
+test("a setup request from a workspace instance tells its launcher once; other work doesn't; a decision follows up", async () => {
+  const { gl, root, helper } = await launched("setup-ws");
+  const before = needs(gl.id).length;
+  const a = await call(helper, "request_setup", { title: "Connect GCP", why: "deploy", for_setup_agent: "set up gcp" }, A.dmThreadOf(helper.id)!);
+  assert.equal(a.error, false, a.text);
+  const n = needs(gl.id);
+  assert.equal(n.length, before + 1);
+  assert.equal(n.at(-1).title, "Workspace: setup-ws — needs setup");
+  assert.match(n.at(-1).prompt, /Connect GCP[\s\S]*You can:[\s\S]*Only the owner can:/);
+  // The same card seen again (joined by the lead, or any later update): no second notice.
+  const reqId = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  const view = () => ({ ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), waiters: [{ instance_id: helper.id }, { instance_id: root.id }] });
+  publish({ type: "setup_request.updated", request: view() });
+  publish({ type: "setup_request.updated", request: view() });
+  assert.equal(needs(gl.id).length, before + 1);
+  // Not workspace work: nothing.
+  const own = A.spawnInstance(coder.id, { label: "OwnSetup", createdBy: "owner" });
+  await call(own, "request_setup", { title: "Other", why: "w", for_setup_agent: "x" }, A.dmThreadOf(own.id)!);
+  assert.equal(needs(gl.id).length, before + 1);
+  // Declined: the launcher is told, once.
+  const tasksBefore = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  run(`UPDATE setup_requests SET status = 'rejected' WHERE id = ?`, reqId);
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), waiters: [] } });
+  publish({ type: "setup_request.updated", request: { ...get<any>(`SELECT * FROM setup_requests WHERE id = ?`, reqId), waiters: [] } });
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, tasksBefore + 1);
+});
+
+test("a plan waiting on the owner tells the launcher once; a shared plan or non-workspace plan doesn't", async () => {
+  const { gl, root } = await launched("plan-ws");
+  const before = needs(gl.id).length;
+  const r = await call(root, "submit_plan", plan("Big change"), A.dmThreadOf(root.id)!);
+  assert.equal(r.error, false, r.text);
+  assert.equal(needs(gl.id).length, before + 1);
+  assert.equal(needs(gl.id).at(-1).title, "Workspace: plan-ws — needs plan approval");
+  assert.match(needs(gl.id).at(-1).prompt, /Big change[\s\S]*Only the owner can: approve/);
+  const pid = get<any>(`SELECT id FROM plans WHERE root_id = ? ORDER BY created_at DESC`, root.id).id;
+  publish({ type: "plan.updated", plan: { id: pid, status: "pending", reviewer_id: null, instance_id: root.id, title: "Big change", version: 1 } });
+  assert.equal(needs(gl.id).length, before + 1);
+  // Decided: a follow-up.
+  const t0 = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  publish({ type: "plan.updated", plan: { id: pid, status: "approved", reviewer_id: null, instance_id: root.id, title: "Big change", version: 1 } });
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0 + 1);
+  // A plan only shared for the record raises nothing; neither does one from non-workspace work.
+  const { wait_for_owner, ...shared } = plan("Just sharing");
+  await call(root, "submit_plan", shared, A.dmThreadOf(root.id)!);
+  assert.equal(needs(gl.id).length, before + 1);
+  const own = A.spawnInstance(techLead.id, { label: "OwnPlan", createdBy: "owner" });
+  await call(own, "submit_plan", plan("Mine"), A.dmThreadOf(own.id)!);
+  assert.equal(needs(gl.id).length, before + 1);
+});
+
+test("an approval card for a workspace's setup request tells its launcher once", async () => {
+  const AP = await import("../src/approvals.ts");
+  const { gl, helper } = await launched("appr-ws");
+  await call(helper, "request_setup", { title: "Map it", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
+  const req = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
+  const setupInst = A.spawnInstance(coder.id, { label: "Setup: Map it", createdBy: "owner" });
+  run(`UPDATE setup_requests SET status = 'in_progress', setup_instance_id = ? WHERE id = ?`, setupInst.id, req);
+  const before = needs(gl.id).length;
+  const a = AP.create(setupInst, null, "team_rule", "Add rule", { x: 1 });
+  assert.equal(needs(gl.id).length, before + 1);
+  assert.equal(needs(gl.id).at(-1).title, "Workspace: appr-ws — needs an approval");
+  publish({ type: "approval.updated", approval: a });
+  assert.equal(needs(gl.id).length, before + 1);
+  // An approval from a setup session for non-workspace work: nothing.
+  const own = A.spawnInstance(coder.id, { label: "Setup: other", createdBy: "owner" });
+  AP.create(own, null, "team_rule", "Other rule", { x: 1 });
+  assert.equal(needs(gl.id).length, before + 1);
+  const t0 = all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length;
+  publish({ type: "approval.updated", approval: { ...a, status: "rejected" } });
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ?`, gl.id).length, t0 + 1);
+  assert.match(GW.groupLeadNote(gl), /needs …|needs/);
+});

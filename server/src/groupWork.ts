@@ -32,6 +32,14 @@ run(`CREATE TABLE IF NOT EXISTS group_workspaces (
 )`);
 if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "launched_by")) run(`ALTER TABLE group_workspaces ADD COLUMN launched_by TEXT`); // instance id; NULL = the group lead
 if (!all<{ name: string }>(`PRAGMA table_info(group_workspaces)`).some((c) => c.name === "last_notified_task")) run(`ALTER TABLE group_workspaces ADD COLUMN last_notified_task TEXT`); // the task a launcher report was last sent (or skipped) for
+run(`CREATE TABLE IF NOT EXISTS workspace_notices (
+  key TEXT PRIMARY KEY,                -- "<kind>:<card id>:<workspace root id>": one notice per card per workspace
+  kind TEXT NOT NULL,                  -- setup | plan | approval
+  launcher_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+)`);
 run(`CREATE TABLE IF NOT EXISTS group_programs (
   group_id TEXT PRIMARY KEY,
   roadmap_id TEXT NOT NULL             -- the group's roadmap (one step per workspace)
@@ -382,6 +390,8 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
   you get a "Workspace: …" report with the lead's last reply. Check it against what you asked, then steer it
   (\`mcp__team__message_workspace\`) or finish it (\`mcp__team__finish_workspace\`), and tell the group what the owner should know with
   \`mcp__team__post_to_group\`.
+- A "Workspace: … needs …" notice means someone in it is waiting on a setup, a plan decision or an approval (the owner's card stays
+  for them). Unblock what you can (\`mcp__team__message_workspace\`); if only the owner can, say so with \`mcp__team__post_to_group\`.
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
@@ -489,7 +499,100 @@ function workspaceEnded(t: T) {
   timers.set(row.root_id, timer);
 }
 
+// --- telling the launcher a workspace needs something from someone else ------------------------------
+// Extra notices only: the owner's card stays where it is and nothing is resolved here. ask_owner is not covered
+// (askGroupLead already sends the launcher that question). Reviews (the owner's feedback to the lead) and
+// integration cards (the owner's own setup chats) have no workspace agent waiting, so they raise no notice.
+
+type Need = { kind: "setup" | "plan" | "approval"; card: string; by: Agent; what: string; link: string; can: string; owner: string };
+
+/** Tell the launcher once per card (and workspace) that one of its workspace's instances is waiting on someone. */
+function needNotice(n: Need) {
+  const row = workspaceOf(n.by);
+  if (!row) return;
+  const key = `${n.kind}:${n.card}:${row.root_id}`;
+  const to = launcherOf(row);
+  const thread = to ? dmThreadOf(to.id) : null;
+  if (!to || !thread || get(`SELECT 1 FROM workspace_notices WHERE key = ?`, key)) return;
+  const title = `Workspace: ${row.title} — needs ${n.kind === "setup" ? "setup" : n.kind === "plan" ? "plan approval" : "an approval"}`;
+  run(`INSERT INTO workspace_notices (key, kind, launcher_id, title, created_at) VALUES (?, ?, ?, ?, ?)`, key, n.kind, to.id, n.what.slice(0, 200), now());
+  const text = `${n.by.name} (${n.by.title}) in workspace "${row.title}" is waiting: ${n.what}\nWhere: ${n.link} (the workspace room: #/work/${row.root_id}).\n\nYou can: ${n.can}\nOnly the owner can: ${n.owner}\nThe owner's card stays as it is; this is an extra heads-up.`;
+  enqueueTask({
+    agentId: to.id, threadId: thread, source: "result", title,
+    prompt: `[agentbox] ${text}\n\nUnblock what you can (message_workspace to change course or answer). If it's the owner's call, tell the group with post_to_group so they see it. Don't wait on it.`,
+    fromAgentId: null, parentTaskId: null, depth: 0,
+    input: { author: n.by.id, content: `**${title}**\n\n${text}` },
+  });
+}
+
+/** A card the launcher was told about is decided: a short follow-up (nothing if it was never told, or already told). */
+function needResolved(kind: Need["kind"], card: string, outcome: string) {
+  for (const n of all<{ key: string; launcher_id: string; title: string }>(`SELECT * FROM workspace_notices WHERE kind = ? AND key LIKE ? AND resolved_at IS NULL`, kind, `${kind}:${card}:%`)) {
+    run(`UPDATE workspace_notices SET resolved_at = ? WHERE key = ?`, now(), n.key);
+    const to = getAgent(n.launcher_id);
+    const thread = to && !to.retired_at ? dmThreadOf(to.id) : null;
+    if (!to || !thread) continue;
+    const text = `What you were told about is settled: ${n.title.split("\n")[0]} — ${outcome}.`;
+    enqueueTask({ agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${kind} ${outcome}`, prompt: `[agentbox] ${text}\nNothing for you to do unless you were holding the workspace for it.`, fromAgentId: null, parentTaskId: null, depth: 0, input: { author: "system", content: text } });
+  }
+}
+
+const SETUP_OPEN = ["pending", "in_progress"];
+function onSetupRequest(r: any) {
+  if (!r?.id) return;
+  if (r.status === "pending") {
+    const who = [r.requester_id, ...(r.waiters ?? []).map((w: any) => w.instance_id)].filter(Boolean) as string[];
+    for (const id of new Set(who)) {
+      const by = getAgent(id);
+      if (!by) continue;
+      needNotice({
+        kind: "setup", card: r.id, by, what: `a setup request, "${String(r.title).slice(0, 120)}"${r.why ? `: ${String(r.why).slice(0, 300)}` : ""}`,
+        link: `setup request card in ${by.name}'s conversation`,
+        can: "carry on with other parts of the workspace, or change the approach so it doesn't need this.",
+        owner: "start the setup (accounts, logins, tools, access): the setup agent only runs once they approve the card.",
+      });
+    }
+  } else if (!SETUP_OPEN.includes(r.status)) needResolved("setup", r.id, r.status === "done" ? "done" : r.status);
+}
+
+function onPlan(p: any) {
+  if (!p?.id) return;
+  if (p.status === "pending" && !p.reviewer_id) {
+    const by = getAgent(p.instance_id);
+    if (by) needNotice({
+      kind: "plan", card: p.id, by, what: `its plan "${String(p.title).slice(0, 120)}" (v${p.version}) is waiting for the owner's decision before any work starts`,
+      link: `plan card in ${by.name}'s conversation`,
+      can: "nothing needs deciding for it; you can tell the group it is waiting.",
+      owner: "approve, ask for changes, or reject the plan: no agent can.",
+    });
+  } else if (p.status !== "pending" && p.status !== "shared") needResolved("plan", p.id, p.status === "changes" ? "sent back for changes" : p.status);
+}
+
+/** An approval card comes from the setup agent: it reaches the workspaces whose setup requests that session is working. */
+function onApproval(a: any) {
+  if (!a?.id) return;
+  if (a.status !== "pending") { needResolved("approval", a.id, a.status); return; }
+  const reqs = all<{ id: string; requester_id: string | null }>(`SELECT id, requester_id FROM setup_requests WHERE setup_instance_id = ? AND status = 'in_progress'`, a.proposed_by);
+  for (const r of reqs) {
+    const ids = new Set([r.requester_id, ...all<{ instance_id: string }>(`SELECT instance_id FROM setup_request_waiters WHERE request_id = ?`, r.id).map((w) => w.instance_id)].filter(Boolean) as string[]);
+    for (const id of ids) {
+      const by = getAgent(id);
+      if (by) needNotice({
+        kind: "approval", card: a.id, by, what: `an approval card from the setup agent, "${String(a.title).slice(0, 120)}", for the setup ${by.name} asked for`,
+        link: "approval card in the setup agent's conversation",
+        can: "keep the workspace moving on other work.",
+        owner: "approve or reject the card: nothing is applied until they do.",
+      });
+    }
+  }
+}
+
 subscribe((e) => {
+  try {
+    if (e.type === "setup_request.updated") onSetupRequest((e as any).request);
+    else if (e.type === "plan.updated") onPlan(e.plan);
+    else if (e.type === "approval.updated") onApproval(e.approval);
+  } catch (err) { console.error("groupWork: notice", err); }
   if (e.type === "task.updated" && TERMINAL.includes(e.task?.status)) workspaceEnded(e.task);
   // A workspace finished (marked done by the owner, or by the group lead): its step is done.
   if (e.type === "agent.retired") {
