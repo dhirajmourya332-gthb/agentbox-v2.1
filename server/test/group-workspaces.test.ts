@@ -673,3 +673,66 @@ test("settled follow-ups: skipped when the owner approved or completed the card,
   publish({ type: "plan.updated", plan: { id: pid, status: "changes", reviewer_id: null, instance_id: root.id, title: "Back plan", version: 1 } });
   assert.equal(n(), base3 + 1);
 });
+
+const H = 3600_000;
+const checkins = (launcherId: string, title: string) => reports(launcherId, title).filter((t) => t.title.endsWith("check-in due"));
+
+test("check-in: a silent workspace past the interval gets one check-in with the stall details; within the interval, none", async () => {
+  const { gl, root, helper } = await launched("silent-ws");
+  GW.checkinWorkspaces(Date.now() + 1 * H);
+  assert.equal(checkins(gl.id, "silent-ws").length, 0, "within the interval");
+  // A turn running for ages, a queued task that never starts, and an incomplete roadmap.
+  const long = openTask(root.id);
+  run(`UPDATE tasks SET started_at = ?, title = 'building' WHERE id = ?`, new Date(Date.now() - 3 * H).toISOString(), long);
+  const q = openTask(helper.id, "queued");
+  run(`UPDATE tasks SET created_at = ?, title = 'review it' WHERE id = ?`, new Date(Date.now() - 1 * H).toISOString(), q);
+  GW.checkinWorkspaces(Date.now() + 3 * H);
+  const c = checkins(gl.id, "silent-ws");
+  assert.equal(c.length, 1);
+  assert.equal(c[0].from_agent_id, null);
+  assert.equal(c[0].thread_id, A.dmThreadOf(gl.id));
+  assert.match(c[0].prompt, /check-in due/);
+  assert.match(c[0].prompt, /LIKELY STALL/);
+  assert.match(c[0].prompt, /"building" has been running for/);
+  assert.match(c[0].prompt, /"review it" has been queued for/);
+  assert.match(c[0].prompt, /first reply/);
+  // Second tick in the same interval, and a restart (module state is only the DB): nothing more.
+  GW.checkinWorkspaces(Date.now() + 3 * H + 60_000);
+  GW.checkinWorkspaces(Date.now() + 4 * H);
+  assert.equal(checkins(gl.id, "silent-ws").length, 1);
+  assert.ok(get<any>(`SELECT last_checkin_at FROM group_workspaces WHERE root_id = ?`, root.id).last_checkin_at, "persisted");
+  // Silent for another full interval: the next one.
+  GW.checkinWorkspaces(Date.now() + 6 * H);
+  assert.equal(checkins(gl.id, "silent-ws").length, 2);
+});
+
+test("check-in: a recent report or launcher exchange resets the clock; a healthy one says no stall; finished get none", async () => {
+  const { gl, root } = await launched("reported-ws");
+  // A report to the launcher 2 h from now (as if it had just come in).
+  run(`INSERT INTO tasks (id, agent_id, thread_id, source, title, prompt, status, created_at) VALUES (?, ?, ?, 'result', 'Workspace: reported-ws — idle', 'p', 'done', ?)`,
+    newId(), gl.id, A.dmThreadOf(gl.id), new Date(Date.now() + 2 * H).toISOString());
+  GW.checkinWorkspaces(Date.now() + 3 * H);
+  assert.equal(checkins(gl.id, "reported-ws").length, 0, "report reset the clock");
+  // The launcher steers it later: also resets.
+  await call(gl, "message_workspace", { workspace: "reported-ws", text: "carry on" }, gl ? A.dmThreadOf(gl.id)! : "");
+  run(`UPDATE tasks SET created_at = ? WHERE agent_id = ? AND from_agent_id = ? AND title LIKE 'From #%'`, new Date(Date.now() + 3 * H).toISOString(), root.id, gl.id);
+  GW.checkinWorkspaces(Date.now() + 4 * H);
+  assert.equal(checkins(gl.id, "reported-ws").length, 0, "launcher exchange reset the clock");
+  GW.checkinWorkspaces(Date.now() + 6 * H);
+  const c = checkins(gl.id, "reported-ws");
+  assert.equal(c.length, 1);
+  assert.match(c[0].prompt, /No stall signs|LIKELY STALL/);
+  // Finished: never.
+  const f = await launched("finished-ws");
+  run(`UPDATE agents SET retired_at = ? WHERE id = ?`, now(), f.root.id);
+  GW.checkinWorkspaces(Date.now() + 10 * H);
+  assert.equal(checkins(f.gl.id, "finished-ws").length, 0);
+});
+
+test("check-in: instructions tell launchers that following up is their job", async () => {
+  const gl = G.groupInstance(rg, techLead.id);
+  assert.match(GW.groupLeadNote(gl), /Following up is your job/);
+  const r = await call(gl, "launch_workspace", { title: "note-ws", brief: "b" }, rg.id);
+  assert.match(r.text, /Following up is your job/);
+  assert.match((await call(gl, "message_workspace", { workspace: "note-ws", text: "go" }, rg.id)).text, /following up is your job/);
+});
