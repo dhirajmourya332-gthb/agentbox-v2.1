@@ -385,6 +385,21 @@ export type HostedService = {
   room_id: string; created_at: string; stopped_at: string | null; stop_reason: string | null;
 };
 
+/** A card waiting on the owner (server todos.ts). id is the card id (a question's is its attention id). */
+export type TodoKind = "setup" | "approval" | "plan" | "question";
+export type Todo = {
+  kind: TodoKind; id: string; title: string;
+  requested_by: { id: string; name: string } | null;
+  workspace: { root_id: string; title: string } | null;
+  created_at: string;
+  /** The chat message showing the card (null: none was posted). */
+  message_id: string | null; thread_id: string | null;
+  status: "pending" | "open";
+};
+export type TodoScope = { room?: string; group?: string; agent?: string };
+export type TodoCounts = { total: number; rooms: Record<string, number>; groups: Record<string, number>; agents: Record<string, number> };
+const todoQuery = (s: TodoScope) => { const k = (["room", "group", "agent"] as const).find((x) => s[x]); return k ? `?${k}=${encodeURIComponent(s[k]!)}` : ""; };
+
 export const api = {
   state: () => call<{ agents: Agent[]; crews?: Crew[]; usage: Usage | null; groups: Group[]; paused: boolean; display: DisplayHolder; retired: RetiredAgent[]; roots?: { agents: string; work: string } }>("GET", "/api/state"),
   fileInfo: (path: string) => call<Pick<DocumentInfo, "path" | "name" | "folder" | "size" | "modified">>("GET", `/api/file/info?path=${encodeURIComponent(path)}`),
@@ -506,6 +521,8 @@ export const api = {
   upload: (name: string, type: string, data: string) => call<{ path: string; name: string; size: number }>("POST", "/api/uploads", { name, type, data }),
   stop: (taskId: string) => call("POST", `/api/tasks/${taskId}/stop`),
   progress: () => call<Progress[]>("GET", "/api/progress"),
+  todos: (scope: TodoScope = {}) => call<{ todos: Todo[] }>("GET", `/api/todos${todoQuery(scope)}`),
+  todoCounts: () => call<TodoCounts>("GET", "/api/todos/counts"),
   attention: () => call<{ items: Attention[] }>("GET", "/api/attention"),
   attentionSeen: (id: string) => call<Attention>("POST", `/api/attention/${id}/seen`),
   attentionSeenAll: () => call<{ seen: number }>("POST", "/api/attention/seen-all"),

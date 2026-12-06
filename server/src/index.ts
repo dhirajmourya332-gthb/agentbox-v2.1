@@ -55,6 +55,7 @@ import { registerScreenRoutes } from "./screenCapture.ts";
 import { listCrews, registerCrewRoutes, setRoleCrew } from "./crews.ts";
 import { addLink, registerLinkRoutes } from "./linkedWork.ts";
 import { registerGroupWorkRoutes } from "./groupWork.ts";
+import { registerTodoRoutes, startTodos } from "./todos.ts";
 import { registerDepartmentRoutes } from "./departments.ts";
 import { routeHelperPlans, setGate } from "./plans.ts";
 import { bindRepo, getRepo, roleAllowed, startRepos } from "./repos.ts";
@@ -566,6 +567,7 @@ registerNoteRoutes(app);
 registerCrewRoutes(app);
 registerLinkRoutes(app);
 registerGroupWorkRoutes(app);
+registerTodoRoutes(app);
 registerDepartmentRoutes(app);
 // Sharing one piece of work with a guest (shares.ts): the owner's side. Guests use shareServer.ts.
 registerShareRoutes(app);
@@ -625,6 +627,7 @@ startMemory({ log: (m) => app.log.info(m) }); // repo memory: stale marks when m
 if (PUSH) startPush({ info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) });
 startProgress();
 startAttention();
+startTodos();
 if (PUSH) wirePush(onAttention); // new "needs you" items notify paired phones
 // Hosted services' gateway (its own port and origin: hosting.ts). A failure here mustn't take the portal down.
 try {
