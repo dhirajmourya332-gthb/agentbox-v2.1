@@ -325,7 +325,7 @@ export function teamTools(agent: Agent, taskId: string) {
         async (args) => {
           try {
             const inst = launchWorkspace(agent, taskId, args);
-            return text(`Launched "${args.title}" as ${inst.name} (workspace ${inst.id}); it's on the group's roadmap. Its first report comes back to you. Following up is your job: if nothing has come back in a reasonable time, check it (list_workspaces / read_linked_work), nudge it (message_workspace) or escalate (post_to_group), and use schedule_wakeup to come back rather than waiting.`);
+            return text(`Launched "${args.title}" as ${inst.name} (workspace ${inst.id}); it's on the group's roadmap. Its first report comes back to you. You own this workspace until it's finished: you're accountable for it reaching done, and handing it off doesn't end your job. If nothing has come back in a reasonable time, check it (list_workspaces / read_linked_work), nudge it (message_workspace) or escalate (post_to_group), and use schedule_wakeup to come back rather than waiting.`);
           } catch (e: any) { return refuse(e.message); }
         },
       ),
@@ -338,7 +338,7 @@ export function teamTools(agent: Agent, taskId: string) {
         "Group lead or crew lead only: instructions, a correction or an answer to the lead of a workspace you launched (the group lead can steer any). Their reply comes back to you.",
         { workspace: z.string().describe("Its title, step id or lead's name"), text: z.string() },
         async ({ workspace, text: body }) => {
-          try { const to = messageWorkspace(agent, taskId, workspace, body); return text(`Sent to ${to.name}; their reply comes back to you. If it goes quiet, following up is your job: check it (list_workspaces / read_linked_work), nudge it again or escalate with post_to_group, and set schedule_wakeup to come back.`); }
+          try { const to = messageWorkspace(agent, taskId, workspace, body); return text(`Sent to ${to.name}; their reply comes back to you. You still own this workspace until it's finished; if it goes quiet, keep it moving: check it (list_workspaces / read_linked_work), nudge it again or escalate with post_to_group, and set schedule_wakeup to come back.`); }
           catch (e: any) { return refuse(e.message); }
         },
       ),

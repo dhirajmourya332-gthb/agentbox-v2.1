@@ -378,6 +378,8 @@ export function groupLeadNote(agent: Agent): string {
   const isLead = ledGroup(agent) !== undefined;
   const ws = rowsOf(group.id).filter(isLive).length;
   return `## ${isLead ? `You lead #${group.name}` : `You're a crew lead in #${group.name}`}
+**You own every workspace you launch until it's finished.** You're accountable for it reaching done: keep it moving (check in when there's
+no news, nudge, unblock, re-plan, escalate in the group). Handing the work off doesn't end your job; finishing it does.
 The owner sets the direction in #${group.name}; ${isLead ? "you turn it into work and run it" : "you, as a crew lead, can turn it into work and run it"}. When the owner asks for items or
 areas to be worked on, give each independent one its own **workspace**: \`mcp__team__launch_workspace\` (a short
 title, a complete brief, who leads it from your crew, repos). Each is a step on the group's roadmap, which agentbox
@@ -395,7 +397,7 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
   missing there, re-show it with \`mcp__team__post_to_group\` (\`card\`: the card's id).
 - A "Workspace: … needs …" notice means someone in it is waiting on a setup, a plan decision or an approval (the owner's card stays
   for them). Unblock what you can (\`mcp__team__message_workspace\`); if only the owner can, say so with \`mcp__team__post_to_group\`.
-- **Following up is your job.** After launching or steering a workspace, don't wait in silence: if no report has come in after a
+- **You own it.** Following up is your job. After launching or steering a workspace, don't wait in silence: if no report has come in after a
   reasonable time, check it (\`mcp__team__list_workspaces\`, \`mcp__team__read_linked_work\`), nudge it with \`mcp__team__message_workspace\`,
   or escalate with \`mcp__team__post_to_group\` if it's stuck. Set \`mcp__team__schedule_wakeup\` to come back and check, rather than
   waiting. A hung turn, a lost event or a restart sends no report; agentbox also sends a "check-in due" after ${Math.round(CHECKIN_MS / 60000)} min of silence.

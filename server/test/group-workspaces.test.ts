@@ -731,8 +731,9 @@ test("check-in: a recent report or launcher exchange resets the clock; a healthy
 
 test("check-in: instructions tell launchers that following up is their job", async () => {
   const gl = G.groupInstance(rg, techLead.id);
+  assert.match(GW.groupLeadNote(gl), /You own every workspace you launch until it's finished/);
   assert.match(GW.groupLeadNote(gl), /Following up is your job/);
   const r = await call(gl, "launch_workspace", { title: "note-ws", brief: "b" }, rg.id);
-  assert.match(r.text, /Following up is your job/);
-  assert.match((await call(gl, "message_workspace", { workspace: "note-ws", text: "go" }, rg.id)).text, /following up is your job/);
+  assert.match(r.text, /You own this workspace until it's finished/);
+  assert.match((await call(gl, "message_workspace", { workspace: "note-ws", text: "go" }, rg.id)).text, /You still own this workspace until it's finished/);
 });
