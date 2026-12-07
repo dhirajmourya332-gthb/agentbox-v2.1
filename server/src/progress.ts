@@ -384,6 +384,10 @@ function markDirty(taskId: string) {
   }, 250);
 }
 
+const tickListeners: ((at: number) => void)[] = [];
+/** Called after every tick (interrupt.ts checks for hung calls with it). */
+export function onTick(cb: (at: number) => void) { tickListeners.push(cb); }
+
 /** Every 30 s: stalls, summaries, and tasks that started or ended without an event. */
 export function tick(at = Date.now()) {
   const running = new Set(all<{ id: string }>(`SELECT id FROM tasks WHERE status = 'running'`).map((r) => r.id));
@@ -391,6 +395,7 @@ export function tick(at = Date.now()) {
   for (const id of running) {
     try { refresh(id, at); } catch (e) { console.error("progress refresh failed", id, e); }
   }
+  for (const cb of tickListeners) { try { cb(at); } catch (e) { console.error("progress tick listener failed", e); } }
 }
 
 /** Every running task's progress (GET /api/progress), oldest first. */

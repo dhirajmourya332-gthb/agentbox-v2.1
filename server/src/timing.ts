@@ -89,7 +89,7 @@ export function uncappedWait(command: string): string | null {
 const hook = (event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure", text: string) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 
 /** Tuning log: one events row per injected timeout that fired and per wait-guard refusal. */
-export function logTiming(type: "timing.timeout" | "timing.refused", ctx: { agentId?: string; taskId?: string }, payload: Record<string, unknown>) {
+export function logTiming(type: "timing.timeout" | "timing.refused" | "timing.interrupt" | "timing.overdue", ctx: { agentId?: string; taskId?: string }, payload: Record<string, unknown>) {
   try {
     run(`INSERT INTO events (ts, type, agent_id, task_id, payload) VALUES (?, ?, ?, ?, ?)`, dbNow(), type, ctx.agentId ?? null, ctx.taskId ?? null, JSON.stringify({ type, ...payload }));
   } catch { /* logging must never break a tool call */ }

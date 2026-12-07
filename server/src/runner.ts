@@ -172,14 +172,29 @@ export function stopTask(taskId: string) {
   }
 }
 
-function finishTask(taskId: string, f: { status: string; result?: string; error?: string; cost?: number }) {
+/** Turns agentbox is stopping because one call hung (interrupt.ts): task id → what to tell the agent in the follow-up turn. */
+const interruptions = new Map<string, { followUp: string; queued?: (taskId: string) => void }>();
+
+/**
+ * Stop this running turn and queue a follow-up in the same conversation (same thread, so the session and its context carry on).
+ * A delegated task's follow-up still reports to the delegator, and the stop itself sends no "was stopped" report.
+ */
+export function interruptTask(taskId: string, followUp: string, queued?: (taskId: string) => void): boolean {
+  const a = aborts.get(taskId);
+  if (!a || a.signal.aborted || interruptions.has(taskId)) return false;
+  interruptions.set(taskId, { followUp, queued });
+  a.abort();
+  return true;
+}
+
+function finishTask(taskId: string, f: { status: string; result?: string; error?: string; cost?: number; quiet?: boolean }) {
   run(
     `UPDATE tasks SET status = ?, result = ?, error = ?, cost_usd = ?, finished_at = ? WHERE id = ?`,
     f.status, f.result ?? null, f.error ?? null, f.cost ?? null, now(), taskId,
   );
   const task = taskRow(taskId);
   publish({ type: "task.updated", task });
-  returnResult(task);
+  if (!f.quiet) returnResult(task);
 }
 
 // Onboarding runs (repos.ts) start tasks through the same path as the owner.
@@ -727,7 +742,21 @@ async function runTask(taskId: string) {
     const stopped = abort.signal.aborted;
     const partial = liveText.length > texts.join("\n\n").length ? liveText : texts.join("\n\n");
     if (partial.trim()) postAgentMessage(agent, task, partial);
-    finishTask(taskId, { status: stopped ? "stopped" : "failed", error: stopped ? undefined : String(err?.message ?? err) });
+    const interrupt = interruptions.get(taskId);
+    interruptions.delete(taskId);
+    finishTask(taskId, { status: stopped ? "stopped" : "failed", error: stopped ? undefined : String(err?.message ?? err), quiet: !!interrupt });
+    if (interrupt) {
+      try {
+        const delegated = task.source === "agent" && task.from_agent_id;
+        const next = enqueueTask({
+          agentId: agent.id, threadId: task.thread_id, source: delegated ? "agent" : "message", title: `Interrupted: ${task.title}`.slice(0, 200),
+          prompt: interrupt.followUp, fromAgentId: delegated ? task.from_agent_id : undefined,
+          parentTaskId: delegated ? task.parent_task_id : undefined, depth: delegated ? task.depth ?? 0 : undefined,
+          input: { author: "system", content: interrupt.followUp.replace(/^\[agentbox\] /, "") },
+        });
+        interrupt.queued?.(next.id);
+      } catch (e) { console.error("interrupt: follow-up failed", taskId, e); }
+    }
     const limited = /rate.?limit|usage limit/i.test(String(err?.message));
     setStatus(agent.id, stopped ? "idle" : limited ? "limited" : "error");
   } finally {
