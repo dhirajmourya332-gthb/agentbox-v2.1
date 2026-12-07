@@ -99,15 +99,16 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
   // Older messages: a page above the ones shown (scrolling up), or back to a given message (a jump to it).
   // One load at a time; the cursor read when it starts is the oldest message held.
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState(false);
   const olderBusy = useRef(false);
   const loadOlder = async (to?: string) => {
     const cur = viewRef.current;
     if (!cur || olderBusy.current || (!cur.has_more && !to)) return;
-    olderBusy.current = true; setLoadingOlder(true);
+    olderBusy.current = true; setLoadingOlder(true); setOlderError(false);
     try {
       const page = await api.roomMessages(id, { before: cur.cursor, to });
       setView((v) => (v && v.root.id === id ? prependOlder(v, page) : v));
-    } catch (e: any) { console.warn("Couldn't load earlier messages:", e?.message); }
+    } catch (e: any) { console.warn("Couldn't load earlier messages:", e?.message); setOlderError(true); }
     olderBusy.current = false; setLoadingOlder(false);
   };
   // Show a message that isn't loaded yet (Show in chat, a reply's quote, a roadmap link, #/work/<id>/m/<msg>):
@@ -121,6 +122,9 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
   showRef.current = showMessage;
   useEffect(() => onFocusRequest((mid) => showRef.current(mid)), []);
   useEffect(() => { if (view && msg) showRef.current(msg); }, [!!view, msg]);
+  // A member filter can hide a whole page: keep loading until a few of that member's entries show.
+  const filterShown = filter ? (view?.messages ?? []).filter((m) => byThread.get(m.thread_id) === filter || m.author === filter).length : 0;
+  useEffect(() => { if (filter && view?.has_more && !loadingOlder && !olderError && filterShown < 15) loadOlder(); }, [filter, filterShown, view?.has_more, loadingOlder, olderError]);
   // Live events patch the loaded room.
   useEffect(() => onEvent((e) => setView((v) => (v ? applyRoomEvent(v, e) : v))), [onEvent, id]);
 
@@ -196,7 +200,8 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
 
         <ReplyProvider arm={setReply} has={(mid) => merged.msgs.some((m) => m.id === mid) || !!view.has_more}
           jump={(mid) => { setFilter(null); jumpTo(mid); }}>
-          <RoomTimeline focus={msg} older={{ has: view.has_more, loading: loadingOlder, load: () => loadOlder(), first: view.messages[0]?.id }}>
+          <RoomTimeline focus={msg} older={{ has: view.has_more, loading: loadingOlder, load: () => loadOlder(), first: view.messages[0]?.id, count: view.messages.length, error: olderError, start: view.messages[0]?.created_at, noun: "room" }}
+            last={view.messages.at(-1)?.id}>
             <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
               taskById={taskById} visible={visible} />
           </RoomTimeline>
@@ -296,18 +301,18 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
   );
 }
 
-export function RoomTimeline({ children, focus, older }: { children: React.ReactNode; focus?: string; older?: Older }) {
+export function RoomTimeline({ children, focus, older, last }: { children: React.ReactNode; focus?: string; older?: Older; last?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const onScroll = useOlderPages(ref, stick, older);
   useFocusMessage(stick, focus);
   return (
-    <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions" onScroll={onScroll}>
+    <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions" aria-busy={older?.loading || undefined} onScroll={onScroll}>
       <div className="timeline-inner">
         <OlderButton older={older} />
         {children}
       </div>
-      <ScrollToBottom scroller={ref} onJump={() => { stick.current = true; }} />
+      <ScrollToBottom scroller={ref} last={last} onJump={() => { stick.current = true; }} />
     </div>
   );
 }

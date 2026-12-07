@@ -38,6 +38,8 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
   const [tab, setTab] = useState<"chat" | "docs">("chat");
   const [error, setError] = useState<string | null>(null);
   const chat = useRef<ChatListHandle>(null);
+  const [older, setOlder] = useState<"idle" | "loading" | "error">("idle");
+  const more = (id: string) => { if (older === "loading") return; setOlder("loading"); loadOlder(id).then(() => setOlder("idle"), () => setOlder("error")); };
 
   const shown = useMemo(
     () => (list.data ?? []).filter((t) => t.kind !== "group").sort((a, b) => (a.kind === "dm" ? -1 : b.kind === "dm" ? 1 : (b.last_at ?? "").localeCompare(a.last_at ?? ""))),
@@ -117,10 +119,12 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
               isMessage={isMessage}
               isMine={isMine}
               resetKey={threadId}
-              onEndReached={() => { if (threadId) loadOlder(threadId).catch(() => {}); }}
+              onEndReached={() => { if (threadId && older !== "error") more(threadId); }}
               footer={agent ? (
                 <View>
-                  {data.has_more && threadId && <Button small variant="ghost" label="Load earlier messages" onPress={() => { loadOlder(threadId).catch(() => {}); }} />}
+                  {data.has_more && threadId && <Button small variant="ghost" busy={older === "loading"}
+                    label={older === "error" ? "Couldn't load earlier messages · Try again" : older === "loading" ? "Loading earlier messages…" : "Load earlier messages"} onPress={() => more(threadId)} />}
+                  {!data.has_more && data.messages[0] && <T muted size={13} style={{ textAlign: "center", paddingVertical: 8 }}>Start of this conversation · {new Date(data.messages[0].created_at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</T>}
                   <View style={[st.intro, { borderColor: p.border }]}>
                     <T weight="600">{agent.name}</T>
                     <T muted size={13}>{agent.title}{thread && thread.kind !== "dm" ? ` · ${KIND[thread.kind]} thread` : ""}</T>
