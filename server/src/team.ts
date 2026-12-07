@@ -19,6 +19,7 @@ import { linksOf, readLinked } from "./linkedWork.ts";
 import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from "./departments.ts";
 import { askGroupLead, groupHandoffRefusal, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup, showCardInGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
+import { armDeadline } from "./deadlines.ts";
 import { cachedIntegrations, isConnected, mappedIntegrations } from "./integrations.ts";
 import { LIMITS as PLAN_LIMITS, decidePlan, getPlan, plansFor, submitPlan, type Decision } from "./plans.ts";
 import { mayControl as mayControlHosted, roomServices as roomHosted, serviceByName as hostedByName, startService, stopService as stopHosted, tailLog as tailHosted } from "./hosting.ts";
@@ -462,14 +463,20 @@ export function teamTools(agent: Agent, taskId: string) {
           title: z.string().describe("Short imperative title, e.g. 'Fix token refresh on tab blur (#88)'"),
           instructions: z.string().describe("Everything they need: context, links, acceptance criteria, constraints, what to report back"),
           repos: z.array(z.string()).optional().describe("Registered repos (names) this task works on: the helper gets its own worktree of each"),
+          expect_within: z.number().int().min(1).max(10080).optional().describe("Minutes you expect the report within. If it hasn't arrived by then you're woken once with what the helper is doing. Default: how long this role's tasks usually take (30 min to 8 h)."),
         },
         async (args) => {
           try {
             const h: Handoff = { kind: "task", from: agent, fromTask: me(), to: args.to, title: args.title, body: args.instructions, repos: args.repos };
             const t = handOff(h);
             const to = h.routedTo!;
+            let due = "";
+            try {
+              const d = armDeadline({ id: t.id, title: args.title }, agent, to, args.expect_within);
+              if (d) due = ` You'll be woken if there's no report within ${d.expected_min >= 90 ? `${+(d.expected_min / 60).toFixed(1)} h` : `${d.expected_min} min`}.`;
+            } catch (e) { console.error("deadlines: arming failed", e); }
             const back = to.name !== findAgent(args.to)?.name && !findAgent(args.to)?.base_agent_id;
-            return text(`Delegated to ${to.name} as task ${t.id}${back ? ` (${to.name} already worked on this, so it continues with its context instead of a new ${args.to} starting from scratch)` : ""}. Their report will arrive as a new message.`);
+            return text(`Delegated to ${to.name} as task ${t.id}${back ? ` (${to.name} already worked on this, so it continues with its context instead of a new ${args.to} starting from scratch)` : ""}. Their report will arrive as a new message.${due}`);
           } catch (e: any) {
             return refuse(e.message);
           }

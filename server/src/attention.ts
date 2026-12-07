@@ -187,6 +187,12 @@ Unblock it yourself; don't hand this to the owner. Look at what it's doing (get_
   }).catch((e) => console.error("attention: telling the lead failed", e));
 }
 
+/** The lead of an interrupted task hears about it through the same "may be stuck" notice (nobody else: an owner chat shows the follow-up itself). */
+export function tellLeadInterrupted(task: any, what: string) {
+  const lead = leadFor(task);
+  if (lead) tellLead(lead, task, what);
+}
+
 /** A task became stalled, resumed, or its turn ended (progress.ts). */
 export function onTaskState({ task_id, agent_id, state, progress }: Parameters<Parameters<typeof onProgressState>[0]>[0]) {
   if (state === "stalled" && progress) {
