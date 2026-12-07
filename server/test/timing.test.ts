@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clockLine, fmtDuration, timeNotes, timeoutGuard, uncappedWait, DEFAULT_BASH_TIMEOUT_MS } from "../src/timing.ts";
+import { defaultTimeoutMs, MAX_BASH_TIMEOUT_MS, clockLine, fmtDuration, timeNotes, timeoutGuard, uncappedWait, DEFAULT_BASH_TIMEOUT_MS } from "../src/timing.ts";
 
 const pre = (command: string, extra: Record<string, unknown> = {}, tool = "Bash") =>
   ({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command, ...extra } });
@@ -29,8 +29,11 @@ test("uncappedWait refuses open-ended waits, allows capped ones", () => {
 test("timeoutGuard: default timeout, agent's own kept, background untouched, watch denied", async () => {
   const g = timeoutGuard();
   const r: any = await g(pre("npm test"));
-  assert.equal(r.hookSpecificOutput.updatedInput.timeout, DEFAULT_BASH_TIMEOUT_MS);
+  assert.equal(r.hookSpecificOutput.updatedInput.timeout, MAX_BASH_TIMEOUT_MS);
   assert.equal(r.hookSpecificOutput.updatedInput.command, "npm test");
+  const q: any = await g(pre("curl -s https://example.com"));
+  assert.equal(q.hookSpecificOutput.updatedInput.timeout, DEFAULT_BASH_TIMEOUT_MS);
+  assert.equal(q.hookSpecificOutput.permissionDecision, undefined, "no allow: other guards decide");
   assert.deepEqual(await g(pre("npm test", { timeout: 480000 })), {});
   assert.deepEqual(await g(pre("npm run dev", { run_in_background: true })), {});
   const d: any = await g(pre("gh pr checks 3 --watch"));
@@ -59,4 +62,14 @@ test("AGENTBOX_TIMING=off disables everything", async () => {
     assert.deepEqual(await timeoutGuard()(pre("gh pr checks 3 --watch")), {});
     assert.equal(clockLine(new Date(), null), "");
   } finally { delete process.env.AGENTBOX_TIMING; }
+});
+
+test("defaultTimeoutMs: 2 min (the SDK default) for quick or unknown, 10 min for slow categories", () => {
+  assert.equal(DEFAULT_BASH_TIMEOUT_MS, 120_000);
+  for (const c of ["curl -s https://x.io", "git fetch origin", "git push", "ls -la", "gh pr checks 3", "some-unknown-tool --flag", "cd /w/app && git status"]) {
+    assert.equal(defaultTimeoutMs(c), 120_000, c);
+  }
+  for (const c of ["npm test", "cd /w/app && npx vitest run", "pytest -q", "npm ci", "pip install -r r.txt", "npm run build", "docker build .", "docker compose up -d", "terraform apply -auto-approve", "kubectl apply -f x.yaml", "npm run deploy"]) {
+    assert.equal(defaultTimeoutMs(c), MAX_BASH_TIMEOUT_MS, c);
+  }
 });

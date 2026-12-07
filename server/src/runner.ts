@@ -317,7 +317,7 @@ your final report; whoever started this task will close it.` : ""}${scaleNote(ag
 
 ## Time, waiting and blockers
 - Each turn starts with a ⏱ line (the time, how long this work has run). agentbox adds a ⏱ note after a slow call
-  or a long turn. Shell commands get a timeout (5 min unless you set one, 10 min at most); open-ended waits
+  or a long turn. Shell commands get a timeout (2 min for quick commands, 10 min for tests, builds, installs and deploys, unless you set one; 10 min at most); open-ended waits
   (\`--watch\`, \`tail -f\`, \`sleep\` loops) are refused. For a long job, run it in the background and check back, or
   end your turn and call \`mcp__team__schedule_wakeup\`. Never sit idle on a blind wait.
 - When something blocks you:

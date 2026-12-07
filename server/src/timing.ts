@@ -12,9 +12,17 @@ import { shellActivity } from "./progress.ts";
 
 const off = () => process.env.AGENTBOX_TIMING === "off";
 
-/** Bash timeout (ms) applied when the agent set none; the SDK's own maximum is 10 minutes. */
-export const DEFAULT_BASH_TIMEOUT_MS = 5 * 60_000;
+/** Bash timeout (ms) applied when the agent set none: the SDK's own default (2 min) for quick or unknown commands... */
+export const DEFAULT_BASH_TIMEOUT_MS = 2 * 60_000;
+/** ...and its maximum (10 min) for work that is slow by nature: tests, builds, installs, containers, deploys. */
 export const MAX_BASH_TIMEOUT_MS = 10 * 60_000;
+
+const SLOW_WORK = /^(Running tests|Installing dependencies|Building|Starting containers)/;
+const DEPLOYING = /\b(terraform|pulumi|cdk|serverless|helm|ansible-playbook)\s+(apply|deploy|up|upgrade|install)\b|\bkubectl\s+(apply|rollout)\b|\bgh\s+workflow\s+run\b|\b(npm|pnpm|yarn)\s+(run\s+)?deploy\b|\bdocker\s+push\b/;
+/** The timeout for a command the agent gave none, by what it does (shellActivity's categories, plus deploys). */
+export function defaultTimeoutMs(command: string): number {
+  return SLOW_WORK.test(shellActivity(command)) || DEPLOYING.test(command) ? MAX_BASH_TIMEOUT_MS : DEFAULT_BASH_TIMEOUT_MS;
+}
 /** A tool call longer than this is worth a note; so is every further SLOW_STEP of turn time. */
 export const SLOW_CALL_MS = 2 * 60_000;
 export const LONG_TURN_MS = 20 * 60_000;
@@ -77,7 +85,7 @@ export function timeoutGuard() {
       }
     }
     if (ti.run_in_background === true || typeof ti.timeout === "number") return {};
-    return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, updatedInput: { ...ti, timeout: DEFAULT_BASH_TIMEOUT_MS } } };
+    return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, updatedInput: { ...ti, timeout: defaultTimeoutMs(command) } } };
   };
 }
 
