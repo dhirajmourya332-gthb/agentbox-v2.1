@@ -36,7 +36,7 @@ export function shellCategory(command: string): string {
   if (/^Calling /.test(what)) return "Calling a web service";
   if (/^Reading issue/.test(what)) return "Reading an issue";
   if (/^(Merging PR|Reviewing PR|Commenting on PR)/.test(what)) return what.replace(/ #?\d+.*$/, "");
-  if (/^Running /.test(what)) return "Other command";
+  if (/^Running (?!tests)/.test(what)) return "Other command";
   return what.replace(/ (in|for) .*$/, "");
 }
 
