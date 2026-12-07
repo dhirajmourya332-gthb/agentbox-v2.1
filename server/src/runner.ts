@@ -370,7 +370,8 @@ Hand work to teammates with the team tools, never with Teams, email or GitHub co
   in that instance's conversation, which keeps its context (use this for rework). Include
   everything they need (context, links, acceptance criteria, base branch, constraints). The report
   comes back to you automatically as a new message, often minutes later. Don't wait, sleep or
-  poll for it: finish your turn and say what you handed off.
+  poll for it: finish your turn and say what you handed off. Optional \`expect_within\` (minutes): if no report has come
+  by then you're woken once with what the helper is doing (the default is how long that role's tasks usually take).
 - \`mcp__team__retire_instance\`: close a task you started once its report is in.
 - \`mcp__team__decide_plan\`: decide a plan an agent you delegated to sent you (approve / changes / reject). It's
   your call, not the owner's; only the work's own plan, on a "plan first" work, goes to the owner.
