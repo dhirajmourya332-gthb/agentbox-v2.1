@@ -180,6 +180,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS group_reads (
   PRIMARY KEY (thread_id, agent_id)
 )`);
 db.exec(`CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_task_id)`);
+// instanceTree() walks parent_instance_id per level; the Work list does it once per room.
+db.exec(`CREATE INDEX IF NOT EXISTS agents_parent ON agents(parent_instance_id)`);
 // Phones paired through the mobile gateway (docs/MOBILE-PROTOCOL.md). Revoked devices are deleted;
 // the audit keeps a copy of the name so the Activity feed still reads well afterwards.
 db.exec(`

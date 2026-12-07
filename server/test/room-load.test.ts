@@ -183,6 +183,7 @@ test("the web merges refetches and older pages without losing or doubling messag
 test("messages are indexed by author and by task (todos and roadmaps look cards up that way)", () => {
   const idx = (D_all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'`)).map((r) => r.name);
   assert.ok(idx.includes("messages_author") && idx.includes("messages_task"), idx.join(","));
+  assert.ok(D_all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agents'`).some((r) => r.name === "agents_parent"));
 });
 
 // --- an agent's chat (threadPage) ---------------------------------------------------------------
