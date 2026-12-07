@@ -324,7 +324,7 @@ your final report; whoever started this task will close it.` : ""}${scaleNote(ag
   1. **Retry once**, only if it looks temporary (network, rate limit, lock), after a short wait.
   2. **Change approach** if it fails the same way again: another command, an API instead of the UI, a smaller step.
   3. **Escalate** when still blocked, or after about 15 minutes on one blocker: hand it on with what you tried: your
-     lead (in your report), \`mcp__team__request_setup\` (access), \`mcp__team__ask_owner\` (a decision), or the group.
+     lead (in your report), ${isSetupAgent(agent) ? "" : "\`mcp__team__request_setup\` (access), "}\`mcp__team__ask_owner\` (a decision), or the group.
      Then carry on with other work or end the turn.
 
 ## Your computer
