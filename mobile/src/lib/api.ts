@@ -4,7 +4,7 @@ import { base64url, strictEncode } from "../crypto/encoding";
 import { isSafeId } from "../crypto/sign";
 import type {
   ActivityItem, Agent, Attention, Crew, Roadmap, DisplayHolder, DocumentInfo, Group, Health, HostedService, IntegrationSummary, Note, Progress, Repo, RetiredAgent, Routine,
-  RoutineRun, RoutineRunView, RoomView, Skill, SkillDraft, Task, Thread, ThreadData, CleanedText, Usage, WorkRoom, Settings,
+  RoutineRun, RoutineRunView, RoomView, MessagePage, Skill, SkillDraft, Task, Thread, ThreadData, CleanedText, Usage, WorkRoom, Settings,
 } from "./types";
 
 /**
