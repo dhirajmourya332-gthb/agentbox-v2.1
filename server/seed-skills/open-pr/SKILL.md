@@ -70,8 +70,10 @@ PR merges into the epic.)
 
 ## 6. After opening
 
-`gh pr checks <n> --watch` until CI finishes; fix failures on the same branch. Report the PR link,
-its base branch, CI status, and anything the reviewer should look at.
+Check CI with `gh pr checks <n>` (never `--watch`: it blocks with no limit). While checks are pending, do
+other work or end your turn and `mcp__team__schedule_wakeup` to look again; fix failures on the same branch. After
+about 30 minutes of CI not finishing, stop waiting and report. Report the PR link,
+its base branch, CI status (say if still pending), and anything the reviewer should look at.
 
 ## 7. After it merges
 

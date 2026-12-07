@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+process.env.AGENTBOX_TIMING = "off"; // the ⏱ clock line is covered in timing.test.ts
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentbox-replies-")));
 const dirs = Object.fromEntries(["data", "agents", "work", "skills", "team", "secrets", "integrations"].map((d) => {
   fs.mkdirSync(path.join(tmp, d), { recursive: true });

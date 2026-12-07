@@ -58,5 +58,7 @@ assignee, no board, no sprint) and say so in your report. Never guess an org, bo
 - A standalone PR body starts with `Closes #<issue>`; an epic sub-issue PR with
   `Part of #<parent>` and `Resolves #<sub-issue>`.
 - Sections: What changed, Why, How I tested, Risks / follow-ups.
-- Wait for CI (`gh pr checks <n> --watch`) and fix failures on the same branch.
+- Check CI with `gh pr checks <n>` (never `--watch`: it blocks with no limit). If checks are still pending, do other
+  work or end your turn and use `mcp__team__schedule_wakeup` to check again; fix failures on the same branch. If CI is
+  still not green after about 30 minutes, report the PR as it stands instead of waiting.
 - Never merge to `{{base_branch}}` without the approval the rules above require.

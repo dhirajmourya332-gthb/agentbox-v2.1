@@ -28,10 +28,14 @@ import { repoGuard } from "./repoGuard.ts";
 import { memoryLayer } from "./memory.ts";
 import { planGuard, planNote } from "./plans.ts";
 import { roadmapNote } from "./roadmaps.ts";
+import { clockLine, timeNotes, timeoutGuard } from "./timing.ts";
 import { helperGuard, integrationGuard, orchestratorGuard } from "./roleGuards.ts";
 
 const require = createRequire(import.meta.url);
 const PLAYWRIGHT_MCP = path.join(path.dirname(require.resolve("@playwright/mcp/package.json")), "cli.js");
+// A stuck page fails fast with an error the agent can act on (Playwright's own defaults are 5 s / 60 s).
+const BROWSER_ACTION_MS = process.env.AGENTBOX_BROWSER_ACTION_MS ?? "10000";
+const BROWSER_NAV_MS = process.env.AGENTBOX_BROWSER_NAV_MS ?? "30000";
 const CDP_ENDPOINT = process.env.AGENTBOX_CDP ?? "http://127.0.0.1:9222";
 
 // ---------------------------------------------------------------------------
@@ -310,6 +314,18 @@ your final report; whoever started this task will close it.` : ""}${scaleNote(ag
   OK on a plan only when this work says "Plan first" or the owner asks for a plan. For a high-impact design change
   (a new service, a changed data flow or schema), you may share a plan with \`mcp__team__submit_plan\` (a small
   before/after diagram) and carry on in the same turn; the owner redirects you only if needed.`}
+
+## Time, waiting and blockers
+- Each turn starts with a ⏱ line (the time, how long this work has run). agentbox adds a ⏱ note after a slow call
+  or a long turn. Shell commands get a timeout (5 min unless you set one, 10 min at most); open-ended waits
+  (\`--watch\`, \`tail -f\`, \`sleep\` loops) are refused. For a long job, run it in the background and check back, or
+  end your turn and call \`mcp__team__schedule_wakeup\`. Never sit idle on a blind wait.
+- When something blocks you:
+  1. **Retry once**, only if it looks temporary (network, rate limit, lock), after a short wait.
+  2. **Change approach** if it fails the same way again: another command, an API instead of the UI, a smaller step.
+  3. **Escalate** when still blocked, or after about 15 minutes on one blocker: hand it on with what you tried: your
+     lead (in your report), \`mcp__team__request_setup\` (access), \`mcp__team__ask_owner\` (a decision), or the group.
+     Then carry on with other work or end the turn.
 
 ## Your computer
 - Home: ${homeOf(agent)} (yours alone). Shared work area: ${WORK_ROOT}. Registered repos have read-only
@@ -601,9 +617,20 @@ async function runTask(taskId: string) {
   let sudo: SudoGrant | undefined;
   if (setup) sudo = grantSetupSudo(taskId);
 
+  // A sense of time: when the work began (this thread's first task) and when it last did something.
+  const turnStart = Date.now();
+  const clockFor = () => {
+    if (task.source === "compact") return "";
+    const span: any = task.thread_id
+      ? get(`SELECT MIN(created_at) AS first, MAX(CASE WHEN id <> ? THEN finished_at END) AS last FROM tasks WHERE thread_id = ?`, taskId, task.thread_id)
+      : undefined;
+    const line = clockLine(new Date(), span?.first ?? task.created_at, span?.last);
+    return line ? `${line}\n\n` : "";
+  };
+
   const runOnce = async (resume: string | undefined, promptOverride?: string) => {
     const q = queryImpl({
-      prompt: promptOverride ?? (task.source === "group" ? groupPrompt(task, agent) : task.prompt),
+      prompt: clockFor() + (promptOverride ?? (task.source === "group" ? groupPrompt(task, agent) : task.prompt)),
       // (A compaction task's prompt is the /compact command itself.)
       options: {
         cwd: homeOf(agent),
@@ -621,14 +648,14 @@ async function runTask(taskId: string) {
         skills,
         mcpServers: {
           // The shared browser exists only with the display module.
-          ...(enabled("display") ? { browser: { type: "stdio" as const, command: process.execPath, args: [PLAYWRIGHT_MCP, "--cdp-endpoint", CDP_ENDPOINT] } } : {}),
+          ...(enabled("display") ? { browser: { type: "stdio" as const, command: process.execPath, args: [PLAYWRIGHT_MCP, "--cdp-endpoint", CDP_ENDPOINT, "--timeout-action", BROWSER_ACTION_MS, "--timeout-navigation", BROWSER_NAV_MS] } } : {}),
           team: teamServer(agent, taskId),
           // The setup agent's tools exist only for the setup role (§10.4).
           ...(setup ? { setup: setupServer(agent, taskId) } : {}),
         },
         systemPrompt: { type: "preset", preset: "claude_code", append: systemAppend(agent, sudo, repoPrep.problems) },
         env: { ...process.env, DISPLAY: ":99", BROWSER: "/usr/local/bin/agentbox-open" },
-        hooks: { PreToolUse: [{ hooks: [rulesGuard(agent), helperGuard(agent), integrationGuard(agent), orchestratorGuard(agent), repoGuard(agent), planGuard(agent), sudoGuard(agent), ...(enabled("display") ? [screenGuard(agent, taskId)] : [])] }] },
+        hooks: { PostToolUse: [{ hooks: [timeNotes(turnStart)] }], PreToolUse: [{ hooks: [timeoutGuard(), rulesGuard(agent), helperGuard(agent), integrationGuard(agent), orchestratorGuard(agent), repoGuard(agent), planGuard(agent), sudoGuard(agent), ...(enabled("display") ? [screenGuard(agent, taskId)] : [])] }] },
       },
     });
     let result: any;
