@@ -184,3 +184,41 @@ test("messages are indexed by author and by task (todos and roadmaps look cards 
   const idx = (D_all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'`)).map((r) => r.name);
   assert.ok(idx.includes("messages_author") && idx.includes("messages_task"), idx.join(","));
 });
+
+// --- an agent's chat (threadPage) ---------------------------------------------------------------
+test("threadPage: newest page, tasks only for loaded messages (as previews), older pages without gaps", () => {
+  // threads2[0] holds the even-numbered messages (229 of them): give some a task.
+  const tid = threads2[0];
+  const owner = A.dmThreadOf(lead2.id)!;
+  assert.equal(tid, owner);
+  const oldTask = newId(), newTask = newId();
+  for (const [id, at] of [[oldTask, "2026-01-01T00:00:00.000Z"], [newTask, "2026-01-02T00:00:00.000Z"]] as const) {
+    run(`INSERT INTO tasks (id, agent_id, thread_id, source, prompt, status, result, created_at) VALUES (?,?,?,?,?,?,?,?)`, id, lead2.id, tid, "user", long(2000, "p"), "done", long(2000, "r"), at);
+  }
+  run(`UPDATE messages SET task_id = ? WHERE id = 'm0000'`, oldTask);
+  run(`UPDATE messages SET task_id = ? WHERE id = 'm0456'`, newTask);
+  const p = W.threadPage(tid, { limit: 100 });
+  assert.equal(p.messages.length, 100);
+  assert.equal(p.has_more, true);
+  assert.ok(p.messages.every((m: any, i: number, a: any[]) => i === 0 || a[i - 1].created_at <= m.created_at));
+  // Only the newest tasks (the cap is far above 2 here, so both show): previews + lengths.
+  const t = (p.tasks as any[]).find((x) => x.id === newTask);
+  assert.equal(t.prompt.length, W.TASK_PREVIEW);
+  assert.equal(t.prompt_len, 2000);
+  // Walk back to the start: every message exactly once, and the old message's task arrives with its page.
+  let got = p.messages.map((m: any) => m.id), cursor = p.cursor!, more = p.has_more, tasks = new Set((p.tasks as any[]).map((x) => x.id));
+  while (more) {
+    const o = W.threadPage(tid, { before: cursor, limit: 60 });
+    assert.deepEqual(o.steps, []);
+    got = [...o.messages.map((m: any) => m.id), ...got];
+    for (const x of o.tasks as any[]) tasks.add(x.id);
+    cursor = o.cursor!; more = o.has_more;
+  }
+  const evens = ids.filter((_, i) => i % 2 === 0);
+  assert.deepEqual(got, evens);
+  assert.ok(tasks.has(oldTask));
+  // Back to a given message in one stretch.
+  const back = W.threadPage(tid, { before: p.cursor!, until: "m0010", limit: 20 });
+  assert.equal(back.messages[0].id, "m0010");
+  assert.throws(() => W.threadPage(tid, { until: "m0001" }), /No such message/);
+});

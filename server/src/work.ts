@@ -138,6 +138,36 @@ export function roomMessages(rootId: string, opts: { before?: MessageCursor; lim
   return messagePage(roomThreads(instanceTree(rootId).map((a) => a.id)).map((t) => t.id), opts);
 }
 
+/** Tasks the given messages came from, as list previews. */
+function tasksOfMessages(messages: any[]) {
+  const ids = [...new Set(messages.map((m) => m.task_id).filter(Boolean))] as string[];
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 400) {
+    const part = ids.slice(i, i + 400);
+    out.push(...all<any>(`SELECT * FROM tasks WHERE id IN (${part.map(() => "?").join(",")})`, ...part));
+  }
+  return out;
+}
+
+/**
+ * One conversation (an agent's chat), paged like a room: the newest page of messages (`limit`, default ROOM_PAGE) or
+ * the page before `before` (back to `until` if given), with `has_more` and `cursor`. Tasks are only those the
+ * messages came from, plus what's running or queued and the newest few, as previews (GET /api/tasks/:id has the
+ * full text); step logs only for running tasks and the newest few. An older page carries its messages' tasks and no steps.
+ */
+export function threadPage(threadId: string, opts: { before?: MessageCursor; limit?: number; until?: string } = {}) {
+  const page = messagePage([threadId], opts);
+  const byId = new Map<string, any>(tasksOfMessages(page.messages).map((t) => [t.id, t]));
+  if (opts.before) return { ...page, tasks: [...byId.values()].map(slimTask), steps: [] as any[] };
+  const newest = all<any>(`SELECT * FROM tasks WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`, threadId, RECENT_TASKS);
+  const open = all<any>(`SELECT * FROM tasks WHERE thread_id = ? AND status IN ('running', 'queued')`, threadId);
+  for (const t of [...newest, ...open]) byId.set(t.id, t);
+  const tasks = [...byId.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const stepIds = [...new Set([...newest, ...open].map((t) => t.id))];
+  const steps = stepIds.length ? all(`SELECT * FROM steps WHERE task_id IN (${stepIds.map(() => "?").join(",")}) ORDER BY seq`, ...stepIds).map(capStep) : [];
+  return { ...page, tasks: tasks.map(slimTask), steps };
+}
+
 /**
  * Everything that happened in a task room: all its instances' conversations, merged by time. The messages
  * are the newest ROOM_PAGE (`has_more` + `cursor` for older ones); `all` returns every message (agents reading a room).

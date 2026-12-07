@@ -219,7 +219,8 @@ export type ActivityItem = {
 };
 export type GraphEdge = { from: string; to: string; kind: string; n: number; last: string };
 export type RoutineInput = { agent_id: string; name: string; cron: string; timezone: string; prompt: string; enabled: boolean; context_mode?: "continue" | "fresh"; rules?: RoutineRules };
-export type ThreadData = { messages: Message[]; tasks: Task[]; steps: Step[] };
+/** A conversation. Paged (`limit`): the newest page, and `has_more` + `cursor` for older ones (api.threadMessages). */
+export type ThreadData = { messages: Message[]; tasks: Task[]; steps: Step[]; has_more?: boolean; cursor?: string | null };
 /** Live progress of a running task (server progress.ts, CONTRACTS-v2 § A). */
 export type Progress = {
   agent_id: string; task_id: string; root_id: string | null; group_id: string | null;
@@ -516,7 +517,13 @@ export const api = {
   freshRoutine: (id: string) => call("POST", `/api/routines/${id}/fresh`),
   runRoutine: (id: string) => call<{ started: boolean; routine: Routine }>("POST", `/api/routines/${id}/run`),
   previewCron: (cron: string, timezone: string) => call<{ next_runs: string[]; describe: string }>("POST", "/api/routines/preview", { cron, timezone }),
-  thread: (id: string) => call<ThreadData>("GET", `/api/threads/${id}`),
+  thread: (id: string, limit?: number) => call<ThreadData>("GET", `/api/threads/${id}${limit ? `?limit=${limit}` : ""}`),
+  threadMessages: (id: string, q: { before: string | null; to?: string }) => {
+    const p = new URLSearchParams();
+    if (q.before) p.set("before", q.before);
+    if (q.to) p.set("to", q.to);
+    return call<ThreadData>("GET", `/api/threads/${id}/messages?${p}`);
+  },
   send: (threadId: string, text: string, images?: string[], replyTo?: string) => call("POST", `/api/threads/${threadId}/messages`, { text, images, reply_to: replyTo }),
   /** Voice input (CONTRACTS-v2 C). Errors carry the HTTP status (`status`) so the UI can explain them. */
   transcribe: async (body: { audio: string; mime: string; purpose: "task" | "message"; agent_id?: string }, signal?: AbortSignal) => {

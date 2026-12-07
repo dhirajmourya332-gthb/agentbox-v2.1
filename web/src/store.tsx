@@ -40,7 +40,8 @@ type State = {
 type Action =
   | { type: "loaded"; agents: Agent[]; crews: Crew[]; usage: Usage | null; skills: Skill[]; drafts: SkillDraft[]; groups: Group[]; paused: boolean; display: DisplayHolder; retired: RetiredAgent[] }
   | { type: "connected"; value: boolean }
-  | { type: "thread"; id: string; data: ThreadData }
+  | { type: "thread"; id: string; data: ThreadData; paged?: boolean }
+  | { type: "older"; id: string; page: ThreadData }
   | { type: "board"; tasks: Task[] }
   | { type: "routines"; routines: Routine[] }
   | { type: "work"; work: { live: WorkRoom[]; done: WorkRoom[] } }
@@ -65,8 +66,30 @@ function reducer(s: State, a: Action): State {
       return { ...s, loaded: true, agents: a.agents, crews: a.crews, usage: a.usage, skills: a.skills, drafts: a.drafts, groups: a.groups, paused: a.paused, display: a.display, retired: a.retired };
     case "connected":
       return { ...s, connected: a.value };
-    case "thread":
-      return { ...s, threads: { ...s.threads, [a.id]: a.data } };
+    case "thread": {
+      // A paged thread fetched again keeps the older pages already loaded (when the new page overlaps them).
+      const prev = s.threads[a.id];
+      const first = a.data.messages[0];
+      const older = a.paged && prev && first ? prev.messages.filter((m) => m.created_at < first.created_at || (m.created_at === first.created_at && m.id < first.id)) : [];
+      if (!older.length || older.length === prev!.messages.length) return { ...s, threads: { ...s.threads, [a.id]: a.data } };
+      const taskIds = new Set(a.data.tasks.map((t) => t.id));
+      const tasks = [...prev!.tasks.filter((t) => !taskIds.has(t.id)), ...a.data.tasks].sort((x, y) => x.created_at.localeCompare(y.created_at));
+      return { ...s, threads: { ...s.threads, [a.id]: { ...a.data, messages: [...older, ...a.data.messages], tasks, has_more: prev!.has_more, cursor: prev!.cursor ?? a.data.cursor } } };
+    }
+    case "older": {
+      const t = s.threads[a.id];
+      if (!t) return s;
+      const held = new Set(t.messages.map((m) => m.id)), heldTasks = new Set(t.tasks.map((x) => x.id));
+      return {
+        ...s, threads: {
+          ...s.threads, [a.id]: {
+            ...t, messages: [...a.page.messages.filter((m) => !held.has(m.id)), ...t.messages],
+            tasks: [...a.page.tasks.filter((x) => !heldTasks.has(x.id)), ...t.tasks].sort((x, y) => x.created_at.localeCompare(y.created_at)),
+            has_more: a.page.has_more, cursor: a.page.cursor ?? t.cursor,
+          },
+        },
+      };
+    }
     case "routines":
       return { ...s, routines: a.routines };
     case "live":
@@ -225,10 +248,15 @@ type Store = State & {
   everyone: Agent[];
   /** Every live event, for views that keep their own data (e.g. a routine run's page). Returns an unsubscribe. */
   onEvent: (fn: (e: any) => void) => () => void;
-  loadThread: (id: string) => Promise<void>;
+  /** `paged`: the newest page only (a long chat); older ones come with loadOlder. */
+  loadThread: (id: string, paged?: boolean) => Promise<void>;
+  /** The page before the oldest message held, or back to message `to`. */
+  loadOlder: (id: string, to?: string) => Promise<void>;
   refresh: () => Promise<void>;
 };
 
+/** Messages in a long chat's first load (and per older page). */
+const THREAD_PAGE = 200;
 const Ctx = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -240,7 +268,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     listeners.current.add(fn);
     return () => { listeners.current.delete(fn); };
   }, []);
-  const openThreads = useRef(new Set<string>());
+  const openThreads = useRef(new Map<string, boolean>());
   // The Work list is derived on the server; refetch it (debounced) when tasks or agents change.
   const workTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refreshWork = useCallback(() => {
@@ -262,9 +290,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     refreshWork();
   }, []);
 
-  const loadThread = useCallback(async (id: string) => {
-    openThreads.current.add(id);
-    dispatch({ type: "thread", id, data: await api.thread(id) });
+  const loadThread = useCallback(async (id: string, paged = false) => {
+    openThreads.current.set(id, paged);
+    dispatch({ type: "thread", id, paged, data: await api.thread(id, paged ? THREAD_PAGE : undefined) });
+  }, []);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const loadOlder = useCallback(async (id: string, to?: string) => {
+    const t = stateRef.current.threads[id];
+    if (!t || (!t.has_more && !to)) return;
+    dispatch({ type: "older", id, page: await api.threadMessages(id, { before: t.cursor ?? null, to }) });
   }, []);
 
   useEffect(() => {
@@ -282,7 +317,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "connected", value: true });
         // Catch up on anything missed while disconnected.
         refresh().catch(() => {});
-        openThreads.current.forEach((id) => loadThread(id).catch(() => {}));
+        openThreads.current.forEach((paged, id) => loadThread(id, paged).catch(() => {}));
       };
       ws.onmessage = (m) => {
         const e = JSON.parse(m.data);
@@ -323,7 +358,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // Active and retired agents, for naming things in history.
   const everyone = [...state.agents, ...(state.retired as unknown as Agent[])];
-  return <Ctx.Provider value={{ ...state, everyone, loadThread, refresh, onEvent }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ ...state, everyone, loadThread, loadOlder, refresh, onEvent }}>{children}</Ctx.Provider>;
 }
 
 export function useStore() {
