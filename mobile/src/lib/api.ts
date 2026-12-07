@@ -197,6 +197,12 @@ export const api = {
   work: () => json<{ live: WorkRoom[]; done: WorkRoom[] }>("GET", "/m/v1/work"),
   settings: () => json<Settings>("GET", "/m/v1/settings"),
   saveSettings: (change: Partial<Pick<Settings, "show_group_workspaces">>) => json<Settings>("PUT", "/m/v1/settings", change),
+  roomMessages: (rootId: string, q: { before?: string | null; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (q.before) p.set("before", q.before);
+    if (q.limit) p.set("limit", String(q.limit));
+    return json<MessagePage>("GET", `/m/v1/work/${seg(rootId)}/messages?${p}`);
+  },
   room: (rootId: string) => json<RoomView>("GET", `/m/v1/work/${seg(rootId)}`),
   thread: (id: string) => json<ThreadData>("GET", `/m/v1/threads/${seg(id)}`),
   routines: () => json<Routine[]>("GET", "/m/v1/routines"),

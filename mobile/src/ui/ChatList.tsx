@@ -44,7 +44,7 @@ function FlashRow({ on, children }: { on: boolean; children: ReactNode }) {
 }
 
 export function ChatList<R extends { id: string }>({
-  ref, data, renderItem, footer, isMessage, isMine, resetKey,
+  ref, data, renderItem, footer, isMessage, isMine, resetKey, onEndReached,
 }: {
   ref?: Ref<ChatListHandle>;
   /** Newest first. */
@@ -58,6 +58,8 @@ export function ChatList<R extends { id: string }>({
   isMine: (r: R) => boolean;
   /** Changing it (e.g. a member filter) resets the unread tracking without counting anything. */
   resetKey?: unknown;
+  /** Scrolled back to the oldest row (the list is inverted): load older ones. */
+  onEndReached?: () => void;
 }) {
   const p = usePalette();
   const list = useRef<FlatList<R>>(null);
@@ -132,6 +134,8 @@ export function ChatList<R extends { id: string }>({
         }}
         contentContainerStyle={st.content}
         ListFooterComponent={footer}
+        onEndReached={onEndReached}
+        onEndReachedThreshold={1.5}
         onScroll={onScroll}
         scrollEventThrottle={32}
         keyboardShouldPersistTaps="handled"

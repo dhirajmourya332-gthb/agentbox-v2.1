@@ -101,3 +101,81 @@ test("the portal patches a loaded room from live events (web/src/roomLive.ts)", 
   assert.equal(applyRoomEvent(v, { type: "step.updated", step: { id: "s2", task_id: "nope", seq: 0 } }), v);
   assert.equal(applyRoomEvent(v, { type: "agent.status" }), v);
 });
+
+// --- pagination -------------------------------------------------------------------------------
+const lead2 = A.spawnInstance(role.id, { label: "Paged room", createdBy: "owner", asLead: true });
+const kid2 = A.spawnInstance(role.id, { label: "kid", createdBy: `lead:${lead2.id}`, parentInstanceId: lead2.id, asLead: true });
+const threads2 = [A.dmThreadOf(lead2.id)!, A.dmThreadOf(kid2.id)!];
+const TOTAL = 457;
+const ids: string[] = [];
+for (let i = 0; i < TOTAL; i++) {
+  // Pairs share a timestamp (ties), alternating threads: the cursor must break ties by id.
+  const id = `m${String(i).padStart(4, "0")}`;
+  ids.push(id);
+  run(`INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?,?,?,?,?,?)`,
+    id, threads2[i % 2], "user", null, `msg ${i}`, new Date(Date.UTC(2026, 1, 1, 0, 0, Math.floor(i / 2))).toISOString());
+}
+
+test("roomView returns the newest page with has_more and a cursor", () => {
+  const v = W.roomView(lead2.id);
+  assert.equal(v.messages.length, W.ROOM_PAGE);
+  assert.equal(v.has_more, true);
+  assert.deepEqual(v.messages.map((m: any) => m.id), ids.slice(-W.ROOM_PAGE));
+  const first = v.messages[0] as any;
+  assert.equal(v.cursor, `${first.created_at}|${first.id}`);
+  // A small room is complete.
+  const small = W.roomView(lead.id);
+  assert.equal(small.has_more, false);
+});
+
+test("paging back through a room has no gaps or duplicates, ties included", () => {
+  const v = W.roomView(lead2.id);
+  let got = (v.messages as any[]).map((m) => m.id);
+  let cursor = v.cursor!, more = v.has_more, pages = 0;
+  while (more) {
+    const p = W.roomMessages(lead2.id, { before: cursor, limit: 100 });
+    assert.ok(p.messages.length <= 100);
+    got = [...p.messages.map((m: any) => m.id), ...got];
+    cursor = p.cursor!; more = p.has_more; pages++;
+  }
+  assert.deepEqual(got, ids);
+  assert.equal(pages, 3);
+  assert.equal(new Set(got).size, TOTAL);
+  // A cursor in the middle of a tie: the page ends right before it.
+  const mid = W.roomMessages(lead2.id, { before: `${new Date(Date.UTC(2026, 1, 1, 0, 0, 10)).toISOString()}|m0021`, limit: 3 });
+  assert.deepEqual(mid.messages.map((m: any) => m.id), ["m0018", "m0019", "m0020"]);
+});
+
+test("loading back to a message returns one gap-free stretch that includes it", () => {
+  const v = W.roomView(lead2.id);
+  const p = W.roomMessages(lead2.id, { before: v.cursor!, until: "m0010", limit: 50 });
+  assert.equal(p.messages[0].id, "m0010");
+  assert.equal(p.messages.at(-1).id, "m0256");
+  assert.equal(p.has_more, true);
+  assert.equal(p.messages.length, 257 - 10);
+  assert.throws(() => W.roomMessages(lead2.id, { until: "nope" }), /No such message/);
+  assert.throws(() => W.roomMessages(lead2.id, { before: "garbage" }), /Bad cursor/);
+  assert.throws(() => W.roomMessages(newId(), {}), /No such task/);
+});
+
+test("all: true returns every message (agents reading a room)", () => {
+  const v = W.roomView(lead2.id, { all: true });
+  assert.equal(v.messages.length, TOTAL);
+  assert.equal(v.has_more, false);
+});
+
+test("the web merges refetches and older pages without losing or doubling messages (web/src/roomLive.ts)", async () => {
+  const { prependOlder, refetched } = await import("../../web/src/roomLive.ts");
+  const msg = (i: number) => ({ id: `m${i}`, created_at: String(i) });
+  const view = (a: number, b: number, more: boolean): any => ({ root: { id: "r" }, messages: Array.from({ length: b - a + 1 }, (_, k) => msg(a + k)), has_more: more, cursor: `${a}|m${a}` });
+  const held = view(50, 59, true);
+  const older = prependOlder(held, { messages: [msg(40), msg(41), msg(59)], has_more: false, cursor: "40|m40" });
+  assert.deepEqual(older.messages.map((m: any) => m.id.slice(1)), ["40", "41", ...Array.from({ length: 10 }, (_, k) => String(50 + k))]);
+  assert.equal(older.has_more, false);
+  // Fresh newest page (55–62) over a view holding 40–59: keeps 40–54, takes 55–62.
+  const merged = refetched(older, view(55, 62, true));
+  assert.deepEqual(merged.messages.map((m: any) => Number(m.id.slice(1))), [40, 41, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62]);
+  assert.equal(merged.has_more, false);
+  // No overlap (events missed): the fresh page stands alone.
+  assert.equal(refetched(held, view(80, 90, true)).messages.length, 11);
+});

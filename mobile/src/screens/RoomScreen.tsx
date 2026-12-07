@@ -41,7 +41,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const { id } = route.params;
   const p = usePalette();
   const headerHeight = useHeaderHeight();
-  const { threads, live, loadThread, work, progress, attention, markSeen, agents, nameOf } = useStore();
+  const { live, work, progress, attention, markSeen, agents, nameOf, subscribe } = useStore();
   const [view, setView] = useState<RoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"chat" | "docs" | "notes" | "roadmap" | "todos">("chat");
@@ -53,14 +53,33 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const chat = useRef<ChatListHandle>(null);
   const [reply, setReply] = useReplyTarget(id);
 
-  // Membership comes from the server; refetch when the work list changes for this room.
-  const signature = JSON.stringify([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m.status]) ?? []);
+  // The room is fetched (its newest page of messages) and kept current from live events; it's fetched
+  // again only when its membership changes (debounced) or after a finish/close.
+  const memberKey = [...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => m.id).join(",") ?? "";
   const load = useCallback(() => {
     api.room(id)
-      .then((v) => { setView(v); setError(null); v.threads.forEach((t) => { loadThread(t.id).catch(() => {}); }); })
+      .then((v) => { setView((prev) => refetched(prev, v)); setError(null); })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Couldn't load the room"));
-  }, [id, loadThread]);
-  useEffect(load, [load, signature]);
+  }, [id]);
+  const firstLoad = useRef(true);
+  useEffect(() => {
+    if (firstLoad.current) { firstLoad.current = false; load(); return; }
+    const t = setTimeout(load, 1500);
+    return () => clearTimeout(t);
+  }, [load, memberKey]);
+  useEffect(() => subscribe((e) => setView((v) => (v ? applyRoomEvent(v, e) : v))), [subscribe]);
+  const viewRef = useRef<RoomView | null>(null);
+  viewRef.current = view;
+  const loadingOlder = useRef(false);
+  const loadOlder = useCallback(() => {
+    const cur = viewRef.current;
+    if (!cur?.has_more || loadingOlder.current) return;
+    loadingOlder.current = true;
+    api.roomMessages(id, { before: cur.cursor })
+      .then((page) => setView((v) => (v ? prependOlder(v, page) : v)))
+      .catch(() => {})
+      .finally(() => { loadingOlder.current = false; });
+  }, [id]);
 
   // Opening a room marks its "needs you" items seen (like the portal).
   const unseenHere = (attention ?? []).filter((a) => !a.seen_at && a.room_id === id).map((a) => a.id);
@@ -74,16 +93,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const member = useCallback((iid: string | undefined) => members.find((m) => m.id === iid), [members]);
   const byThread = useMemo(() => new Map((view?.threads ?? []).map((t) => [t.id, t.agent_id])), [view]);
 
-  const merged = useMemo(() => {
-    const msgs: Message[] = []; const tasks: Task[] = []; const steps: Step[] = [];
-    for (const t of view?.threads ?? []) {
-      const d = threads[t.id];
-      if (!d) continue;
-      msgs.push(...d.messages); tasks.push(...d.tasks); steps.push(...d.steps);
-    }
-    msgs.sort((a, b) => a.created_at.localeCompare(b.created_at));
-    return { msgs, tasks, steps };
-  }, [view, threads]);
+  const merged = useMemo(() => ({ msgs: view?.messages ?? [], tasks: view?.tasks ?? [], steps: view?.steps ?? [] }), [view]);
   const taskById = useMemo(() => new Map(merged.tasks.map((t) => [t.id, t])), [merged]);
   const running = merged.tasks.filter((t) => t.status === "running");
 
@@ -214,7 +224,8 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
             isMessage={isMessageRow}
             isMine={isMineRow}
             resetKey={filter}
-            footer={<RoomHeader root={root} members={members} />}
+            footer={<><RoomHeader root={root} members={members} />{view?.has_more && <Button small variant="ghost" label="Load earlier messages" onPress={loadOlder} />}</>}
+            onEndReached={loadOlder}
             renderItem={({ item }) => (
               <TimelineItem item={item} member={member} threadAgent={threadAgent} task={taskOf} steps={merged.steps} live={live} reply={replyApi} />
             )}

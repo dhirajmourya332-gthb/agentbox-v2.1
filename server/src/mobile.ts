@@ -78,7 +78,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
   // Groups (contract E): the list and a group's documents. A group's thread and posting to it are
   // threads/:id and threads/:id/messages. Creating, editing, deleting and continuing groups stay off.
   // Live progress and "needs you" (contract A, B). Routine runs, active and archive (contract G).
-  ...["state", "work", `work/${ID}`, `work/${ID}/documents`, `threads/${ID}`, "tasks", "routines", `routines/${ID}`, "documents", "file", "control",
+  ...["state", "work", `work/${ID}`, `work/${ID}/documents`, `work/${ID}/messages`, `threads/${ID}`, "tasks", "routines", `routines/${ID}`, "documents", "file", "control",
     "groups", `groups/${ID}/documents`, "progress", "attention", "todos", "todos/counts", "routine-runs", `routine-runs/${ID}`,
     // Setup requests from agents: the card's status. ("Set up now" answers web_only: the terminal is on the web.)
     "setup-requests", `setup-requests/${ID}`,

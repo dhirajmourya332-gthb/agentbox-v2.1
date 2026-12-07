@@ -139,8 +139,10 @@ export type WorkLink = { id: string; created_at: string; work: LinkedWorkInfo & 
 export type WorkRoom = { root: InstanceSummary; members: InstanceSummary[]; last_activity: string | null; hides_at?: string | null };
 export type RoomView = {
   root: InstanceSummary; members: InstanceSummary[]; workspace: string | null; threads: { id: string; agent_id: string; kind: string }[];
-  messages: Message[]; tasks: Task[]; steps: Step[];
+  /** The newest page of the room's messages; `has_more` + `cursor` load older ones (api.roomMessages). */
+  messages: Message[]; has_more: boolean; cursor: string | null; tasks: Task[]; steps: Step[];
 };
+export type MessagePage = { messages: Message[]; has_more: boolean; cursor: string | null };
 export type RetiredAgent = { id: string; name: string; color: string; base_agent_id: string | null };
 
 export type Skill = { name: string; description: string; body: string; files: string[]; agents: string[]; updated_at: string };
@@ -422,6 +424,14 @@ export const api = {
   removeLink: (id: string) => call<{ ok: true }>("DELETE", `/api/links/${id}`),
   groupLinks: (groupId: string) => call<{ group_id: string; links: WorkLink[] }>("GET", `/api/groups/${groupId}/links`),
   addGroupLink: (groupId: string, workId: string) => call<{ group_id: string; links: WorkLink[] }>("POST", `/api/groups/${groupId}/links`, { work_id: workId }),
+  /** Older messages: before a cursor (`limit` of them), or back to and including message `to`. */
+  roomMessages: (rootId: string, q: { before?: string | null; limit?: number; to?: string }) => {
+    const p = new URLSearchParams();
+    if (q.before) p.set("before", q.before);
+    if (q.limit) p.set("limit", String(q.limit));
+    if (q.to) p.set("to", q.to);
+    return call<MessagePage>("GET", `/api/work/${rootId}/messages?${p}`);
+  },
   room: (rootId: string, signal?: AbortSignal) => call<RoomView>("GET", `/api/work/${rootId}`, undefined, signal),
   hosted: (rootId: string) => call<{ services: HostedService[] }>("GET", `/api/hosting?room=${encodeURIComponent(rootId)}`),
   hostedAll: () => call<{ services: HostedService[] }>("GET", "/api/hosting"),

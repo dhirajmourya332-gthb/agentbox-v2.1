@@ -35,8 +35,10 @@ export type WorkRoom = { root: InstanceSummary; members: InstanceSummary[]; last
 export type Settings = { show_group_workspaces: boolean; max_live_tasks: number; live_tasks: number };
 export type RoomView = {
   root: InstanceSummary; members: InstanceSummary[]; workspace: string | null; threads: { id: string; agent_id: string; kind: string }[];
-  messages: Message[]; tasks: Task[]; steps: Step[];
+  /** The newest page of the room's messages; `has_more` + `cursor` load older ones (api.roomMessages). */
+  messages: Message[]; has_more: boolean; cursor: string | null; tasks: Task[]; steps: Step[];
 };
+export type MessagePage = { messages: Message[]; has_more: boolean; cursor: string | null };
 export type RetiredAgent = { id: string; name: string; color: string; base_agent_id: string | null };
 
 export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null; reply_preview?: { author: string; excerpt: string } | null };

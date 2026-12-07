@@ -1,6 +1,9 @@
 import type { Message, RoomView, Step, Task } from "./api.ts";
 
-/** Insert or merge an item by id; `sort` keeps a list ordered (messages arrive in order, so this is usually an append). */
+/** Messages are ordered by (created_at, id), as the server pages them. */
+const msgBefore = (a: Message, b: Message) => a.created_at < b.created_at || (a.created_at === b.created_at && a.id < b.id);
+
+/** Insert or merge an item by id; `before` keeps a list ordered (messages arrive in order, so this is usually an append). */
 function put<T extends { id: string }>(list: T[], item: T, before?: (a: T, b: T) => boolean): T[] {
   const i = list.findIndex((x) => x.id === item.id);
   if (i !== -1) return list.map((x, j) => (j === i ? { ...x, ...item } : x));
@@ -16,7 +19,7 @@ function put<T extends { id: string }>(list: T[], item: T, before?: (a: T, b: T)
 export function applyRoomEvent(v: RoomView, e: any): RoomView {
   const inRoom = (threadId: string | undefined) => !!threadId && v.threads.some((t) => t.id === threadId);
   if (e.type === "message.created" && inRoom(e.message?.thread_id)) {
-    return { ...v, messages: put<Message>(v.messages, e.message, (a, b) => a.created_at < b.created_at) };
+    return { ...v, messages: put<Message>(v.messages, e.message, msgBefore) };
   }
   if (e.type === "task.updated" && inRoom(e.task?.thread_id)) {
     return { ...v, tasks: put<Task>(v.tasks, e.task, (a, b) => a.created_at < b.created_at) };
@@ -25,4 +28,24 @@ export function applyRoomEvent(v: RoomView, e: any): RoomView {
     return { ...v, steps: put<Step>(v.steps, e.step, (a, b) => a.task_id === b.task_id && a.seq < b.seq) };
   }
   return v;
+}
+
+/** An older page loaded above the messages on screen (a repeat of a message already held is dropped). */
+export function prependOlder(v: RoomView, page: { messages: Message[]; has_more: boolean; cursor: string | null }): RoomView {
+  const held = new Set(v.messages.map((m) => m.id));
+  const older = page.messages.filter((m) => !held.has(m.id));
+  return { ...v, messages: [...older, ...v.messages], has_more: page.has_more, cursor: page.cursor ?? v.cursor };
+}
+
+/**
+ * A room fetched again (membership changed, page came back) while older messages are loaded: the fresh newest
+ * page replaces the newest part, the older ones loaded above it stay, so scrolling back isn't undone.
+ */
+export function refetched(prev: RoomView | null, next: RoomView): RoomView {
+  const first = next.messages[0];
+  if (!prev || !first || prev.root.id !== next.root.id) return next;
+  const older = prev.messages.filter((m) => msgBefore(m, first));
+  // No overlap with what we held means messages in between were missed: start over from the newest page.
+  if (!older.length || older.length === prev.messages.length) return next;
+  return { ...next, messages: [...older, ...next.messages], has_more: prev.has_more, cursor: prev.cursor ?? next.cursor };
 }
