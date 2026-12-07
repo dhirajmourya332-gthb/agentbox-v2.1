@@ -41,7 +41,7 @@ h1, h2, h3, p { margin: 0; }
 
 /* ---- Shell ---------------------------------------------------------------- */
 .shell {
-  position: relative; overflow: hidden;
+  position: relative; overflow: clip; /* clip, not hidden: a jump to a message must not scroll the shell itself */
   height: 100%; display: grid;
   grid-template-rows: 48px auto 1fr; grid-template-columns: 240px minmax(0, 1fr);
   grid-template-areas: "top top" "bar bar" "rail main";
@@ -227,6 +227,12 @@ a.card:hover { border-color: var(--line-strong); }
 .chat-head .actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 
 .timeline { flex: 1; overflow-y: auto; }
+/* Top of a paged timeline: load-earlier button, error, start-of-history line. */
+.older-top { text-align: center; padding: 4px 0 8px; }
+.older-top .hint { margin: 0; }
+.older-top .btn .spinner, .older-top .btn .glyph { margin-right: 6px; }
+.older-top .btn[aria-disabled="true"] { cursor: default; }
+
 /* "Jump to latest" (components/ScrollToBottom.tsx): a zero-height sticky dock at the end of the scroller. */
 .to-bottom-dock { position: sticky; bottom: 16px; height: 0; display: flex; justify-content: center; pointer-events: none; z-index: 5; }
 .to-bottom {

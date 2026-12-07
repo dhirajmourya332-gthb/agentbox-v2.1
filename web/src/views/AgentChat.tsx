@@ -72,11 +72,12 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
   }, [threadId, loadThread]);
   // Older messages: a page above the ones shown (scrolling up), or back to a given message (a link, a quote, Show in chat).
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState(false);
   const busy = useRef(false);
   const older = async (to?: string) => {
     if (!threadId || busy.current) return;
-    busy.current = true; setLoadingOlder(true);
-    try { await loadOlder(threadId, to); } catch (e: any) { console.warn("Couldn't load earlier messages:", e?.message); }
+    busy.current = true; setLoadingOlder(true); setOlderError(false);
+    try { await loadOlder(threadId, to); } catch (e: any) { console.warn("Couldn't load earlier messages:", e?.message); setOlderError(true); }
     busy.current = false; setLoadingOlder(false);
   };
   const threadRef = useRef(thread);
@@ -146,7 +147,8 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
         {thread ? (
           <ReplyProvider arm={setReply} has={(id) => thread.messages.some((m) => m.id === id) || !!thread.has_more} jump={jumpTo}>
             <Timeline agent={agent} thread={thread} live={live} focus={msgParam}
-              older={{ has: !!thread.has_more, loading: loadingOlder, load: () => older(), first: thread.messages[0]?.id }} />
+              older={{ has: !!thread.has_more, loading: loadingOlder, load: () => older(), first: thread.messages[0]?.id, count: thread.messages.length, error: olderError, start: thread.messages[0]?.created_at, noun: "conversation" }}
+              last={thread.messages.at(-1)?.id} />
           </ReplyProvider>
         ) : <div className="timeline" />}
         {/* The work log is already in the timeline here: the bar only says what's happening, and flags a stall. */}
@@ -285,7 +287,9 @@ function ThreadTabs({ agent, threads, current }: { agent: Agent; threads: Thread
   );
 }
 
-export function Timeline({ agent, thread, live, focus, older }: {
+export function Timeline({ agent, thread, live, focus, older, last }: {
+  /** Id of the newest message (for the "New messages" pill). */
+  last?: string;
   agent: Agent;
   /** Older history above (paged chats): see olderPages.tsx. */
   older?: Older;
@@ -317,7 +321,7 @@ export function Timeline({ agent, thread, live, focus, older }: {
   const active = thread.tasks.some((t) => t.status === "running" || t.status === "queued");
 
   return (
-    <div className="timeline" ref={ref} onScroll={onScroll} aria-live="polite" aria-relevant="additions">
+    <div className="timeline" ref={ref} onScroll={onScroll} aria-live="polite" aria-relevant="additions" aria-busy={older?.loading || undefined}>
       <div className="timeline-inner">
         <OlderButton older={older} />
         {inputs.length === 0 && (
@@ -341,7 +345,7 @@ export function Timeline({ agent, thread, live, focus, older }: {
           );
         })}
       </div>
-      <ScrollToBottom scroller={ref} onJump={() => { stick.current = true; }} />
+      <ScrollToBottom scroller={ref} last={last} onJump={() => { stick.current = true; }} />
     </div>
   );
 }
