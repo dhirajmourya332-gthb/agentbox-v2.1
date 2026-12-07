@@ -15,7 +15,8 @@ import { ChangesButton } from "./Changes.tsx";
 import { RoadmapStrip } from "../components/Roadmap.tsx";
 import { CARD_AUTHORS, CardMessage } from "../components/CardMessage.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
-import { onFocusRequest, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
+import { onFocusRequest, requestFocus, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
+import { OlderButton, useOlderPages, type Older } from "../components/olderPages.tsx";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { SaveSelection } from "../components/Notes.tsx";
 import { LinkWorkButton } from "../components/LinkedWork.tsx";
@@ -48,7 +49,7 @@ function SetupRedirect({ id }: { id: string }) {
 }
 
 function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?: string; msgParam?: string }) {
-  const { everyone, threads, live, loadThread, threadsVersion, progress } = useStore();
+  const { everyone, threads, live, loadThread, loadOlder, threadsVersion, progress } = useStore();
   // A task you started is its own room for "needs you": opening it marks those items seen.
   useSeenRoom(!agent.parent_instance_id && agent.created_by === "owner" ? agent.id : null);
   const [threadList, setThreadList] = useState<Thread[]>([]);
@@ -67,8 +68,28 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
     try { localStorage.setItem("agentbox.panel", panel ? "open" : "closed"); } catch { /* storage unavailable */ }
   }, [panel]);
   useEffect(() => {
-    if (threadId) loadThread(threadId).catch(() => {});
+    if (threadId) loadThread(threadId, true).catch(() => {});
   }, [threadId, loadThread]);
+  // Older messages: a page above the ones shown (scrolling up), or back to a given message (a link, a quote, Show in chat).
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const busy = useRef(false);
+  const older = async (to?: string) => {
+    if (!threadId || busy.current) return;
+    busy.current = true; setLoadingOlder(true);
+    try { await loadOlder(threadId, to); } catch (e: any) { console.warn("Couldn't load earlier messages:", e?.message); }
+    busy.current = false; setLoadingOlder(false);
+  };
+  const threadRef = useRef(thread);
+  threadRef.current = thread;
+  const showMessage = (mid: string) => {
+    const t = threadRef.current;
+    if (!mid || !t || !t.has_more || t.messages.some((m) => m.id === mid)) return;
+    older(mid).then(() => requestFocus(mid));
+  };
+  const showRef = useRef(showMessage);
+  showRef.current = showMessage;
+  useEffect(() => onFocusRequest((mid) => showRef.current(mid)), []);
+  useEffect(() => { if (thread && msgParam) showRef.current(msgParam); }, [!!thread, msgParam]);
 
   const running = thread?.tasks.find((t) => t.status === "running");
   useEscToStop(!!running, () => { if (running) api.stop(running.id); });
@@ -123,8 +144,9 @@ function TaskChat({ agent, threadParam, msgParam }: { agent: Agent; threadParam?
         {!isSetup && <RoadmapStrip instanceId={agent.id} onOpenRoadmaps={() => { setTerm(false); setPanelTab({ tab: "roadmaps", n: Date.now() }); setPanel(true); }} />}
         {threadList.length > 1 && <ThreadTabs agent={agent} threads={threadList} current={threadId} />}
         {thread ? (
-          <ReplyProvider arm={setReply} has={(id) => thread.messages.some((m) => m.id === id)} jump={jumpTo}>
-            <Timeline agent={agent} thread={thread} live={live} focus={msgParam} />
+          <ReplyProvider arm={setReply} has={(id) => thread.messages.some((m) => m.id === id) || !!thread.has_more} jump={jumpTo}>
+            <Timeline agent={agent} thread={thread} live={live} focus={msgParam}
+              older={{ has: !!thread.has_more, loading: loadingOlder, load: () => older(), first: thread.messages[0]?.id }} />
           </ReplyProvider>
         ) : <div className="timeline" />}
         {/* The work log is already in the timeline here: the bar only says what's happening, and flags a stall. */}
@@ -263,8 +285,10 @@ function ThreadTabs({ agent, threads, current }: { agent: Agent; threads: Thread
   );
 }
 
-export function Timeline({ agent, thread, live, focus }: {
+export function Timeline({ agent, thread, live, focus, older }: {
   agent: Agent;
+  /** Older history above (paged chats): see olderPages.tsx. */
+  older?: Older;
   thread: { messages: Message[]; tasks: Task[]; steps: Step[] };
   live: Record<string, string>;
   /** A message to show (a link to it, e.g. from a roadmap step): scrolled to and highlighted once. */
@@ -284,16 +308,9 @@ export function Timeline({ agent, thread, live, focus }: {
     return m;
   }, [thread.steps]);
 
-  // Follow new output while the reader is at the bottom; leave them alone if they scrolled up.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  });
+  // Follow new output while the reader is at the bottom; leave them alone if they scrolled up; hold still when a page lands above.
+  const onScroll = useOlderPages(ref, stick, older);
   useFocusMessage(stick, focus);
-  const onScroll = () => {
-    const el = ref.current!;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  };
 
   // An input is what a turn responds to: your message, a teammate's handoff, or a report coming back.
   const inputs = thread.messages.filter((m) => !(m.task_id && tasks.get(m.task_id)?.agent_id === m.author));
@@ -302,6 +319,7 @@ export function Timeline({ agent, thread, live, focus }: {
   return (
     <div className="timeline" ref={ref} onScroll={onScroll} aria-live="polite" aria-relevant="additions">
       <div className="timeline-inner">
+        <OlderButton older={older} />
         {inputs.length === 0 && (
           <div className="msg">
             <Avatar name={agent.name} color={agent.color} size={28} />

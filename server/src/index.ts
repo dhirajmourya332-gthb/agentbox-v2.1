@@ -14,7 +14,7 @@ import { activity, graph } from "./activity.ts";
 import { checkAttachments, displayWithAttachments, saveUpload } from "./uploads.ts";
 import { allDocuments, allowed, contentType, documentsForWork, listDocuments } from "./documents.ts";
 import { registerTagRoutes } from "./tags.ts";
-import { closeTree, finishTree, roomDocuments, roomMessages, roomView, startOwnerWork, workList } from "./work.ts";
+import { closeTree, finishTree, roomDocuments, roomMessages, roomView, threadPage, startOwnerWork, workList } from "./work.ts";
 import { migrateToInstances } from "./migrate.ts";
 import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, sendToInstanceOrRoom, stopTask, threadView } from "./runner.ts";
 import { TEMPLATES, coreQuestions, draft, followUps } from "./interview.ts";
@@ -380,7 +380,19 @@ app.post("/api/skill-drafts/:id/reject", async (req) => {
 });
 
 // --- conversations ----------------------------------------------------------
-app.get("/api/threads/:id", async (req) => threadView((req.params as any).id));
+// ?limit=<n> pages it (newest page + has_more + cursor; work.ts threadPage); without it the whole conversation.
+app.get("/api/threads/:id", async (req) => {
+  const id = (req.params as any).id, q = req.query as any;
+  if (!q.limit) return threadView(id);
+  try { return threadPage(id, { limit: Number(q.limit) }); } catch (e: any) { throw new HttpError(400, e.message); }
+});
+// Older messages of a conversation: ?before=<cursor>&limit=<n>, or ?to=<message id> to load back to it.
+app.get("/api/threads/:id/messages", async (req) => {
+  const q = req.query as any;
+  try {
+    return threadPage((req.params as any).id, { before: q.before ? String(q.before) : undefined, limit: q.limit ? Number(q.limit) : undefined, until: q.to ? String(q.to) : undefined });
+  } catch (e: any) { throw new HttpError(/^No such/.test(e.message) ? 404 : 400, e.message); }
+});
 // 20 MB files as base64, plus the JSON around them.
 app.post("/api/uploads", { bodyLimit: 30 * 1024 * 1024 }, async (req) => {
   try { return saveUpload(req.body as any); } catch (e: any) { throw new HttpError(400, e.message); }

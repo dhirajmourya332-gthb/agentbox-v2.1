@@ -31,7 +31,7 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
   const { id } = route.params;
   const p = usePalette();
   const headerHeight = useHeaderHeight();
-  const { agents, threads, live, loadThread, nameOf, colorOf } = useStore();
+  const { agents, threads, live, loadThread, loadOlder, nameOf, colorOf } = useStore();
   const agent = agents.find((a) => a.id === id);
   const list = useFetch(() => api.agentThreads(id));
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -48,7 +48,7 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
   }, [shown, threadId]);
   useEffect(() => {
     if (!threadId) return;
-    loadThread(threadId).then(() => setError(null), (e: unknown) => setError(e instanceof Error ? e.message : "Couldn't load the conversation"));
+    loadThread(threadId, true).then(() => setError(null), (e: unknown) => setError(e instanceof Error ? e.message : "Couldn't load the conversation"));
   }, [threadId, loadThread]);
 
   const data = threadId ? threads[threadId] : undefined;
@@ -117,10 +117,14 @@ export function AgentScreen({ route, navigation }: Props<"Agent">) {
               isMessage={isMessage}
               isMine={isMine}
               resetKey={threadId}
+              onEndReached={() => { if (threadId) loadOlder(threadId).catch(() => {}); }}
               footer={agent ? (
-                <View style={[st.intro, { borderColor: p.border }]}>
-                  <T weight="600">{agent.name}</T>
-                  <T muted size={13}>{agent.title}{thread && thread.kind !== "dm" ? ` · ${KIND[thread.kind]} thread` : ""}</T>
+                <View>
+                  {data.has_more && threadId && <Button small variant="ghost" label="Load earlier messages" onPress={() => { loadOlder(threadId).catch(() => {}); }} />}
+                  <View style={[st.intro, { borderColor: p.border }]}>
+                    <T weight="600">{agent.name}</T>
+                    <T muted size={13}>{agent.title}{thread && thread.kind !== "dm" ? ` · ${KIND[thread.kind]} thread` : ""}</T>
+                  </View>
                 </View>
               ) : null}
               renderItem={({ item }) => {

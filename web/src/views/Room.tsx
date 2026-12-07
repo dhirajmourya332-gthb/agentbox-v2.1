@@ -19,6 +19,7 @@ import type { Todo } from "../api.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { onFocusRequest, requestFocus, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
+import { OlderButton, useOlderPages, type Older } from "../components/olderPages.tsx";
 import { applyRoomEvent, prependOlder, refetched } from "../roomLive.ts";
 
 /**
@@ -295,34 +296,15 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
   );
 }
 
-/** `older`: more history exists above (`has`); scrolling to the top (or the button) calls `load`, and `first` (the oldest message shown) changing means a page landed above. */
-export function RoomTimeline({ children, focus, older }: { children: React.ReactNode; focus?: string; older?: { has: boolean; loading: boolean; load: () => void; first?: string } }) {
+export function RoomTimeline({ children, focus, older }: { children: React.ReactNode; focus?: string; older?: Older }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  // Scroll height and position as last seen, to hold the view still when a page lands above it.
-  const seen = useRef({ h: 0, top: 0, first: older?.first });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (seen.current.first && older?.first && seen.current.first !== older.first && !stick.current) el.scrollTop = seen.current.top + (el.scrollHeight - seen.current.h);
-    else if (stick.current) el.scrollTop = el.scrollHeight;
-    seen.current = { h: el.scrollHeight, top: el.scrollTop, first: older?.first };
-  });
+  const onScroll = useOlderPages(ref, stick, older);
   useFocusMessage(stick, focus);
   return (
-    <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions"
-      onScroll={() => {
-        const el = ref.current!;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        seen.current = { ...seen.current, h: el.scrollHeight, top: el.scrollTop };
-        if (older?.has && !older.loading && el.scrollTop < 300) older.load();
-      }}>
+    <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions" onScroll={onScroll}>
       <div className="timeline-inner">
-        {older?.has && (
-          <div style={{ textAlign: "center" }}>
-            <button className="btn ghost sm" disabled={older.loading} onClick={older.load}>{older.loading ? "Loading earlier messages…" : "Load earlier messages"}</button>
-          </div>
-        )}
+        <OlderButton older={older} />
         {children}
       </div>
       <ScrollToBottom scroller={ref} onJump={() => { stick.current = true; }} />

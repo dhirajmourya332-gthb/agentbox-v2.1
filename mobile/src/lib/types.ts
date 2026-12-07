@@ -65,7 +65,8 @@ export type Routine = {
   next_runs: string[]; describe: string; last_run: RoutineLastRun | null;
 };
 export type DisplayHolder = { holder: string; reason: string; since: string; task_id?: string | null } | null;
-export type ThreadData = { messages: Message[]; tasks: Task[]; steps: Step[] };
+/** Paged (`limit`): the newest page, `has_more` + `cursor` for older ones. */
+export type ThreadData = { messages: Message[]; tasks: Task[]; steps: Step[]; has_more?: boolean; cursor?: string | null };
 export type Usage = {
   status: "allowed" | "allowed_warning" | "rejected"; resetsAt?: number; utilization?: number;
   unifiedWindows?: Record<string, { utilization: number; resetsAt: number }>;
