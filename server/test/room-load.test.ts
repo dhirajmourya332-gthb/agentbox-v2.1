@@ -26,7 +26,7 @@ Object.assign(process.env, {
 
 const { setPaused } = await import("../src/control.ts");
 setPaused(true);
-const { run, get, newId, now } = await import("../src/db.ts");
+const { run, get, newId, now, all: D_all } = await import("../src/db.ts");
 const A = await import("../src/agents.ts");
 const W = await import("../src/work.ts");
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -178,4 +178,9 @@ test("the web merges refetches and older pages without losing or doubling messag
   assert.equal(merged.has_more, false);
   // No overlap (events missed): the fresh page stands alone.
   assert.equal(refetched(held, view(80, 90, true)).messages.length, 11);
+});
+
+test("messages are indexed by author and by task (todos and roadmaps look cards up that way)", () => {
+  const idx = (D_all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'`)).map((r) => r.name);
+  assert.ok(idx.includes("messages_author") && idx.includes("messages_task"), idx.join(","));
 });

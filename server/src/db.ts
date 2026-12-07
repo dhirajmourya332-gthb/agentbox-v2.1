@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS events (
   payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, created_at);
+-- Cards (todos, roadmaps) look messages up by author and by task; without these each lookup scans the table.
+CREATE INDEX IF NOT EXISTS messages_author ON messages(author);
+CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
 CREATE INDEX IF NOT EXISTS steps_task ON steps(task_id, seq);
 CREATE INDEX IF NOT EXISTS tasks_agent ON tasks(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS tasks_thread ON tasks(thread_id, created_at);
