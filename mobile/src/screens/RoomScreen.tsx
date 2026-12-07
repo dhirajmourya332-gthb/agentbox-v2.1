@@ -72,13 +72,15 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const viewRef = useRef<RoomView | null>(null);
   viewRef.current = view;
   const loadingOlder = useRef(false);
-  const loadOlder = useCallback(() => {
+  const [olderState, setOlderState] = useState<"idle" | "loading" | "error">("idle");
+  /** The page before the oldest message held, or back to message `to` (a jump). */
+  const loadOlder = useCallback((to?: string) => {
     const cur = viewRef.current;
-    if (!cur?.has_more || loadingOlder.current) return;
-    loadingOlder.current = true;
-    api.roomMessages(id, { before: cur.cursor })
-      .then((page) => setView((v) => (v ? prependOlder(v, page) : v)))
-      .catch(() => {})
+    if (!cur || (!cur.has_more && !to) || loadingOlder.current) return Promise.resolve();
+    loadingOlder.current = true; setOlderState("loading");
+    return api.roomMessages(id, { before: cur.cursor, to })
+      .then((page) => { setView((v) => (v ? prependOlder(v, page) : v)); setOlderState("idle"); })
+      .catch(() => setOlderState("error"))
       .finally(() => { loadingOlder.current = false; });
   }, [id]);
 
@@ -112,9 +114,15 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   );
 
   const replyApi: ReplyApi = {
-    arm: setReply, has: (mid) => merged.msgs.some((m) => m.id === mid),
-    // A member filter hides the original: clear it, then scroll once the rows are back.
-    jump: (mid, author) => { if (!chat.current?.scrollToId(mid, author)) { setFilter(null); setTimeout(() => { chat.current?.scrollToId(mid, author); }, 300); } },
+    arm: setReply, has: (mid) => merged.msgs.some((m) => m.id === mid) || !!view?.has_more,
+    // A member filter hides the original: clear it, then scroll once the rows are back. One not loaded yet (older
+    // than the newest page): load back to it first.
+    jump: (mid, author) => {
+      if (chat.current?.scrollToId(mid, author)) return;
+      setFilter(null);
+      const loaded = viewRef.current?.messages.some((m) => m.id === mid);
+      (loaded ? Promise.resolve() : loadOlder(mid)).then(() => { setTimeout(() => { chat.current?.scrollToId(mid, author); }, 300); });
+    },
   };
 
   const memberRows: MemberRow[] = useMemo(() => members.map((m) => {
@@ -225,8 +233,13 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
             isMessage={isMessageRow}
             isMine={isMineRow}
             resetKey={filter}
-            footer={<><RoomHeader root={root} members={members} />{view?.has_more && <Button small variant="ghost" label="Load earlier messages" onPress={loadOlder} />}</>}
-            onEndReached={loadOlder}
+            footer={<>
+              <RoomHeader root={root} members={members} />
+              {view?.has_more && olderState !== "error" && <Button small variant="ghost" label={olderState === "loading" ? "Loading earlier messages…" : "Load earlier messages"} busy={olderState === "loading"} onPress={() => { loadOlder(); }} />}
+              {view?.has_more && olderState === "error" && <Button small variant="ghost" label="Couldn't load earlier messages · Try again" onPress={() => { loadOlder(); }} />}
+              {view && !view.has_more && view.messages[0] && <T muted size={13} style={{ textAlign: "center", paddingVertical: 8 }}>Start of this room · {new Date(view.messages[0].created_at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</T>}
+            </>}
+            onEndReached={() => { if (olderState !== "error") loadOlder(); }}
             renderItem={({ item }) => (
               <TimelineItem item={item} member={member} threadAgent={threadAgent} task={taskOf} steps={merged.steps} live={live} reply={replyApi} />
             )}
