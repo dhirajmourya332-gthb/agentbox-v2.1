@@ -28,7 +28,8 @@ import { repoGuard } from "./repoGuard.ts";
 import { memoryLayer } from "./memory.ts";
 import { planGuard, planNote } from "./plans.ts";
 import { roadmapNote } from "./roadmaps.ts";
-import { clockLine, timeNotes, timeoutGuard } from "./timing.ts";
+import { clockLine, createTiming } from "./timing.ts";
+import { typicalTimes } from "./durations.ts";
 import { helperGuard, integrationGuard, orchestratorGuard } from "./roleGuards.ts";
 
 const require = createRequire(import.meta.url);
@@ -281,6 +282,9 @@ function privileges(agent: Agent, sudo?: SudoGrant) {
     : "- No sudo. If you need a package or system change, say so: the owner has the setup agent install it.";
 }
 
+/** Learned typical durations, as part of the time section (nothing until enough history). */
+const typicalTimesNote = () => { const t = typicalTimes(); return t ? `\n${t.split("\n").map((l) => `  ${l}`).join("\n")}` : ""; };
+
 function platformLayer(agent: Agent, sudo?: SudoGrant) {
   return `
 # agentbox
@@ -317,9 +321,9 @@ your final report; whoever started this task will close it.` : ""}${scaleNote(ag
 
 ## Time, waiting and blockers
 - Each turn starts with a ⏱ line (the time, how long this work has run). agentbox adds a ⏱ note after a slow call
-  or a long turn. Shell commands get a timeout (2 min for quick commands, 10 min for tests, builds, installs and deploys, unless you set one; 10 min at most); open-ended waits
+  or a long turn. Shell commands get a timeout (2–10 min, from how long such commands usually take here, unless you set one); open-ended waits
   (\`--watch\`, \`tail -f\`, \`sleep\` loops) are refused. For a long job, run it in the background and check back, or
-  end your turn and call \`mcp__team__schedule_wakeup\`. Never sit idle on a blind wait.
+  end your turn and call \`mcp__team__schedule_wakeup\`. Never sit idle on a blind wait.${typicalTimesNote()}
 - When something blocks you:
   1. **Retry once**, only if it looks temporary (network, rate limit, lock), after a short wait.
   2. **Change approach** if it fails the same way again: another command, an API instead of the UI, a smaller step.
@@ -618,7 +622,7 @@ async function runTask(taskId: string) {
   if (setup) sudo = grantSetupSudo(taskId);
 
   // A sense of time: when the work began (this thread's first task) and when it last did something.
-  const turnStart = Date.now();
+  const timing = createTiming({ agentId: agent.id, taskId });
   const clockFor = () => {
     if (task.source === "compact") return "";
     const span: any = task.thread_id
@@ -655,7 +659,7 @@ async function runTask(taskId: string) {
         },
         systemPrompt: { type: "preset", preset: "claude_code", append: systemAppend(agent, sudo, repoPrep.problems) },
         env: { ...process.env, DISPLAY: ":99", BROWSER: "/usr/local/bin/agentbox-open" },
-        hooks: { PostToolUse: [{ hooks: [timeNotes(turnStart)] }], PreToolUse: [{ hooks: [timeoutGuard(), rulesGuard(agent), helperGuard(agent), integrationGuard(agent), orchestratorGuard(agent), repoGuard(agent), planGuard(agent), sudoGuard(agent), ...(enabled("display") ? [screenGuard(agent, taskId)] : [])] }] },
+        hooks: { PostToolUse: [{ hooks: [timing.notes] }], PostToolUseFailure: [{ hooks: [timing.failures] }], PreToolUse: [{ hooks: [timing.guard, rulesGuard(agent), helperGuard(agent), integrationGuard(agent), orchestratorGuard(agent), repoGuard(agent), planGuard(agent), sudoGuard(agent), ...(enabled("display") ? [screenGuard(agent, taskId)] : [])] }] },
       },
     });
     let result: any;

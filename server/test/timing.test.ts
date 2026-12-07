@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { defaultTimeoutMs, MAX_BASH_TIMEOUT_MS, clockLine, fmtDuration, timeNotes, timeoutGuard, uncappedWait, DEFAULT_BASH_TIMEOUT_MS } from "../src/timing.ts";
+import { defaultTimeoutMs, MAX_BASH_TIMEOUT_MS, clockLine, fmtDuration, createTiming, uncappedWait, DEFAULT_BASH_TIMEOUT_MS } from "../src/timing.ts";
 
 const pre = (command: string, extra: Record<string, unknown> = {}, tool = "Bash") =>
   ({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command, ...extra } });
@@ -27,7 +27,7 @@ test("uncappedWait refuses open-ended waits, allows capped ones", () => {
 });
 
 test("timeoutGuard: default timeout, agent's own kept, background untouched, watch denied", async () => {
-  const g = timeoutGuard();
+  const g = createTiming().guard;
   const r: any = await g(pre("npm test"));
   assert.equal(r.hookSpecificOutput.updatedInput.timeout, MAX_BASH_TIMEOUT_MS);
   assert.equal(r.hookSpecificOutput.updatedInput.command, "npm test");
@@ -44,7 +44,7 @@ test("timeoutGuard: default timeout, agent's own kept, background untouched, wat
 
 test("timeNotes: silent for quick calls, notes slow calls and long turns once per interval", async () => {
   let t = 1_000_000;
-  const n = timeNotes(t, () => t);
+  const n = createTiming({ startedAt: t, clock: () => t }).notes;
   const post = (ms: number) => ({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "npm test" }, duration_ms: ms });
   assert.deepEqual(await n(post(5000)), {});
   const slow: any = await n(post(6 * 60_000));
@@ -59,7 +59,7 @@ test("timeNotes: silent for quick calls, notes slow calls and long turns once pe
 test("AGENTBOX_TIMING=off disables everything", async () => {
   process.env.AGENTBOX_TIMING = "off";
   try {
-    assert.deepEqual(await timeoutGuard()(pre("gh pr checks 3 --watch")), {});
+    assert.deepEqual(await createTiming().guard(pre("gh pr checks 3 --watch")), {});
     assert.equal(clockLine(new Date(), null), "");
   } finally { delete process.env.AGENTBOX_TIMING; }
 });

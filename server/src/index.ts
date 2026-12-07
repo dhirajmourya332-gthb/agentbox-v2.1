@@ -36,6 +36,7 @@ import { guardApi, registerDeviceAdmin, startMobileGateway } from "./mobile.ts";
 import { createAccess, registerAccessRoutes } from "./access.ts";
 import { startPush, wirePush } from "./push.ts";
 import { listProgress, startProgress } from "./progress.ts";
+import { startDurations } from "./durations.ts";
 import { listRuns, runDetail, startRoutineRuns } from "./routineRuns.ts";
 import { registerBench } from "./bench.ts";
 import { listAttention, markAllSeen, markAnswered, markRoomSeen, markSeen, onAttention, startAttention } from "./attention.ts";
@@ -631,6 +632,7 @@ startMemory({ log: (m) => app.log.info(m) }); // repo memory: stale marks when m
 // Push notifications to paired phones (push.ts); wired to "needs you" items below.
 if (PUSH) startPush({ info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) });
 startProgress();
+startDurations(); // learned step durations for the ⏱ notes and Bash timeouts (durations.ts)
 startAttention();
 startTodos();
 if (PUSH) wirePush(onAttention); // new "needs you" items notify paired phones
