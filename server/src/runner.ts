@@ -750,7 +750,7 @@ async function runTask(taskId: string) {
       try {
         const delegated = task.source === "agent" && task.from_agent_id;
         const next = enqueueTask({
-          agentId: agent.id, threadId: task.thread_id, source: delegated ? "agent" : "message", title: `Interrupted: ${task.title}`.slice(0, 200),
+          agentId: agent.id, threadId: task.thread_id, source: delegated ? "agent" : "message", title: (delegated ? task.title : `Interrupted: ${String(task.title).replace(/^Interrupted: /, "")}`).slice(0, 200), // a delegated task keeps its title: its report names it
           prompt: interrupt.followUp, fromAgentId: delegated ? task.from_agent_id : undefined,
           parentTaskId: delegated ? task.parent_task_id : undefined, depth: delegated ? task.depth ?? 0 : undefined,
           input: { author: "system", content: interrupt.followUp.replace(/^\[agentbox\] /, "") },
