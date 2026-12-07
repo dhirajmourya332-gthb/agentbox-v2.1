@@ -14,7 +14,7 @@ import { activity, graph } from "./activity.ts";
 import { checkAttachments, displayWithAttachments, saveUpload } from "./uploads.ts";
 import { allDocuments, allowed, contentType, documentsForWork, listDocuments } from "./documents.ts";
 import { registerTagRoutes } from "./tags.ts";
-import { closeTree, finishTree, roomDocuments, roomView, startOwnerWork, workList } from "./work.ts";
+import { closeTree, finishTree, roomDocuments, roomMessages, roomView, startOwnerWork, workList } from "./work.ts";
 import { migrateToInstances } from "./migrate.ts";
 import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, sendToInstanceOrRoom, stopTask, threadView } from "./runner.ts";
 import { TEMPLATES, coreQuestions, draft, followUps } from "./interview.ts";
@@ -243,6 +243,13 @@ app.post("/api/work", async (req) => {
 });
 app.get("/api/work/:id", async (req) => {
   try { return roomView((req.params as any).id); } catch (e: any) { throw new HttpError(404, e.message); }
+});
+// Older messages: ?before=<cursor from the last page>&limit=<n>, or ?to=<message id> to load back to that message.
+app.get("/api/work/:id/messages", async (req) => {
+  const q = req.query as any;
+  try {
+    return roomMessages((req.params as any).id, { before: q.before ? String(q.before) : undefined, limit: q.limit ? Number(q.limit) : undefined, until: q.to ? String(q.to) : undefined });
+  } catch (e: any) { throw new HttpError(/^No such/.test(e.message) ? 404 : 400, e.message); }
 });
 app.get("/api/work/:id/documents", async (req) => roomDocuments((req.params as any).id));
 app.post("/api/agents/:id/done", async (req) => {

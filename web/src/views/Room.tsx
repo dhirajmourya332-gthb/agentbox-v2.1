@@ -17,9 +17,9 @@ import { DocumentReader } from "./Documents.tsx";
 import { TodosButton, TodosCount, TodosTab, todosTabName, useTodos, TAB_LABEL } from "../components/Todos.tsx";
 import type { Todo } from "../api.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
-import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
+import { onFocusRequest, requestFocus, scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
-import { applyRoomEvent } from "../roomLive.ts";
+import { applyRoomEvent, prependOlder, refetched } from "../roomLive.ts";
 
 /**
  * A task room: a task and every task it started, as one timeline. Each entry says which task it
@@ -82,7 +82,7 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
       const deadline = setTimeout(() => ctl.abort("deadline"), 45000);
       api.room(id, ctl.signal).then((v) => {
         clearTimeout(deadline);
-        setView(v); setError(null);
+        setView((prev) => refetched(prev, v)); setError(null);
       }).catch((e) => {
         clearTimeout(deadline);
         if (ctl.signal.aborted && ctl.signal.reason !== "deadline") return; // replaced or left
@@ -95,6 +95,31 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
     load(0);
     return () => { ctl.abort("replaced"); clearTimeout(timer); };
   }, [id, reload]);
+  // Older messages: a page above the ones shown (scrolling up), or back to a given message (a jump to it).
+  // One load at a time; the cursor read when it starts is the oldest message held.
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const olderBusy = useRef(false);
+  const loadOlder = async (to?: string) => {
+    const cur = viewRef.current;
+    if (!cur || olderBusy.current || (!cur.has_more && !to)) return;
+    olderBusy.current = true; setLoadingOlder(true);
+    try {
+      const page = await api.roomMessages(id, { before: cur.cursor, to });
+      setView((v) => (v && v.root.id === id ? prependOlder(v, page) : v));
+    } catch (e: any) { console.warn("Couldn't load earlier messages:", e?.message); }
+    olderBusy.current = false; setLoadingOlder(false);
+  };
+  // Show a message that isn't loaded yet (Show in chat, a reply's quote, a roadmap link, #/work/<id>/m/<msg>):
+  // load back to it, then ask the timeline to scroll there.
+  const showMessage = (mid: string) => {
+    const cur = viewRef.current;
+    if (!mid || !cur || cur.messages.some((m) => m.id === mid) || !cur.has_more) return;
+    loadOlder(mid).then(() => requestFocus(mid));
+  };
+  const showRef = useRef(showMessage);
+  showRef.current = showMessage;
+  useEffect(() => onFocusRequest((mid) => showRef.current(mid)), []);
+  useEffect(() => { if (view && msg) showRef.current(msg); }, [!!view, msg]);
   // Live events patch the loaded room.
   useEffect(() => onEvent((e) => setView((v) => (v ? applyRoomEvent(v, e) : v))), [onEvent, id]);
 
@@ -168,9 +193,9 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
           ))}
         </nav>
 
-        <ReplyProvider arm={setReply} has={(mid) => merged.msgs.some((m) => m.id === mid)}
+        <ReplyProvider arm={setReply} has={(mid) => merged.msgs.some((m) => m.id === mid) || !!view.has_more}
           jump={(mid) => { setFilter(null); jumpTo(mid); }}>
-          <RoomTimeline focus={msg}>
+          <RoomTimeline focus={msg} older={{ has: view.has_more, loading: loadingOlder, load: () => loadOlder(), first: view.messages[0]?.id }}>
             <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
               taskById={taskById} visible={visible} />
           </RoomTimeline>
@@ -270,18 +295,36 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
   );
 }
 
-export function RoomTimeline({ children, focus }: { children: React.ReactNode; focus?: string }) {
+/** `older`: more history exists above (`has`); scrolling to the top (or the button) calls `load`, and `first` (the oldest message shown) changing means a page landed above. */
+export function RoomTimeline({ children, focus, older }: { children: React.ReactNode; focus?: string; older?: { has: boolean; loading: boolean; load: () => void; first?: string } }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // Scroll height and position as last seen, to hold the view still when a page lands above it.
+  const seen = useRef({ h: 0, top: 0, first: older?.first });
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (seen.current.first && older?.first && seen.current.first !== older.first && !stick.current) el.scrollTop = seen.current.top + (el.scrollHeight - seen.current.h);
+    else if (stick.current) el.scrollTop = el.scrollHeight;
+    seen.current = { h: el.scrollHeight, top: el.scrollTop, first: older?.first };
   });
   useFocusMessage(stick, focus);
   return (
     <div className="timeline" ref={ref} aria-live="polite" aria-relevant="additions"
-      onScroll={() => { const el = ref.current!; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-      <div className="timeline-inner">{children}</div>
+      onScroll={() => {
+        const el = ref.current!;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        seen.current = { ...seen.current, h: el.scrollHeight, top: el.scrollTop };
+        if (older?.has && !older.loading && el.scrollTop < 300) older.load();
+      }}>
+      <div className="timeline-inner">
+        {older?.has && (
+          <div style={{ textAlign: "center" }}>
+            <button className="btn ghost sm" disabled={older.loading} onClick={older.load}>{older.loading ? "Loading earlier messages…" : "Load earlier messages"}</button>
+          </div>
+        )}
+        {children}
+      </div>
       <ScrollToBottom scroller={ref} onJump={() => { stick.current = true; }} />
     </div>
   );

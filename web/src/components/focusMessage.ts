@@ -24,6 +24,9 @@ function onBottomRequest(cb: () => void) {
   return () => window.removeEventListener(BOTTOM, cb);
 }
 
+/** Ask the open conversation to show a message (again), e.g. once it has loaded it. */
+export const requestFocus = (messageId: string) => window.dispatchEvent(new CustomEvent(EVENT, { detail: messageId }));
+
 /** A conversation listens: `cb(messageId)` for every request, including repeats. */
 export function onFocusRequest(cb: (messageId: string) => void) {
   const h = (e: Event) => cb(String((e as CustomEvent).detail));

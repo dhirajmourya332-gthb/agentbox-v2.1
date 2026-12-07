@@ -85,15 +85,74 @@ function roomThreads(ids: string[]) {
   );
 }
 
-/** Everything that happened in a task room: all its instances' conversations, merged by time. */
-export function roomView(rootId: string) {
+/** How many of the newest messages a room opens with (and how many each "older" page holds). */
+export const ROOM_PAGE = 200;
+const PAGE_MAX = 500;
+/** Where a page of older messages starts from: the oldest message already shown, as `<created_at>|<id>`. */
+export type MessageCursor = string;
+const cursorOf = (m: { created_at: string; id: string }): MessageCursor => `${m.created_at}|${m.id}`;
+function parseCursor(c: string) {
+  const i = c.lastIndexOf("|");
+  if (i < 1 || i === c.length - 1) throw new Error("Bad cursor");
+  return { at: c.slice(0, i), id: c.slice(i + 1) };
+}
+
+/**
+ * Messages of some threads, merged by time, newest page first: the `limit` messages just before `before`
+ * (everything, newest, when there's no cursor), oldest first. `until` (a message id) extends the page back to
+ * and including that message, so a jump to an old message loads one gap-free stretch. `has_more` says
+ * whether older ones exist; `cursor` is where the next page starts (the oldest message returned).
+ * Order is (created_at, id) in both directions, so pages neither overlap nor skip.
+ */
+export function messagePage(threadIds: string[], opts: { before?: MessageCursor; limit?: number; until?: string } = {}) {
+  const none = { messages: [] as any[], has_more: false, cursor: null as MessageCursor | null };
+  if (!threadIds.length) return none;
+  const marks = threadIds.map(() => "?").join(",");
+  const limit = Math.min(Math.max(Math.floor(opts.limit ?? ROOM_PAGE), 1), PAGE_MAX);
+  let args: unknown[] = [...threadIds];
+  let where = `thread_id IN (${marks})`;
+  if (opts.before) {
+    const c = parseCursor(opts.before);
+    where += ` AND (created_at < ? OR (created_at = ? AND id < ?))`;
+    args.push(c.at, c.at, c.id);
+  }
+  let take = limit;
+  if (opts.until) {
+    const target = all<{ created_at: string; id: string }>(`SELECT created_at, id FROM messages WHERE id = ? AND thread_id IN (${marks})`, opts.until, ...threadIds)[0];
+    if (!target) throw new Error("No such message in this room");
+    // How many messages lie between the cursor and the target (inclusive): the page covers them, up to a cap.
+    const n = all<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE ${where} AND (created_at > ? OR (created_at = ? AND id >= ?))`, ...args, target.created_at, target.created_at, target.id)[0]?.n ?? 0;
+    take = Math.min(Math.max(limit, n), UNTIL_MAX);
+  }
+  const rows = all<any>(`SELECT * FROM messages WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`, ...args, take + 1);
+  const has_more = rows.length > take;
+  const messages = rows.slice(0, take).reverse().map(withPreview);
+  return { messages, has_more, cursor: messages[0] ? cursorOf(messages[0]) : null };
+}
+const UNTIL_MAX = 2000;
+
+/** Older messages of a task room (GET /api/work/:id/messages). */
+export function roomMessages(rootId: string, opts: { before?: MessageCursor; limit?: number; until?: string }) {
+  const root = getAgent(rootId);
+  if (!root || !root.base_agent_id) throw new Error("No such task");
+  return messagePage(roomThreads(instanceTree(rootId).map((a) => a.id)).map((t) => t.id), opts);
+}
+
+/**
+ * Everything that happened in a task room: all its instances' conversations, merged by time. The messages
+ * are the newest ROOM_PAGE (`has_more` + `cursor` for older ones); `all` returns every message (agents reading a room).
+ */
+export function roomView(rootId: string, opts: { all?: boolean } = {}) {
   const root = getAgent(rootId);
   if (!root || !root.base_agent_id) throw new Error("No such task");
   const tree = instanceTree(rootId);
   const threads = roomThreads(tree.map((a) => a.id));
   const tIds = threads.map((t) => t.id);
   const tMarks = tIds.map(() => "?").join(",") || "''";
-  const messages = tIds.length ? all<any>(`SELECT * FROM messages WHERE thread_id IN (${tMarks}) ORDER BY created_at, rowid`, ...tIds).map(withPreview) : [];
+  const page = opts.all
+    ? { messages: tIds.length ? all<any>(`SELECT * FROM messages WHERE thread_id IN (${tMarks}) ORDER BY created_at, id`, ...tIds).map(withPreview) : [], has_more: false, cursor: null as MessageCursor | null }
+    : messagePage(tIds);
+  const messages = page.messages;
   const tasks = tIds.length ? all<any>(`SELECT * FROM tasks WHERE thread_id IN (${tMarks}) ORDER BY created_at`, ...tIds).map(slimTask) : [];
   // Step logs only for running tasks and the most recent ones, each field capped: a long-lived
   // room has thousands of steps (MBs of tool output) and building that froze the whole server.
@@ -108,7 +167,7 @@ export function roomView(rootId: string) {
     members: tree.map(instanceSummary),
     workspace: root.workspace ?? null,
     threads,
-    messages, tasks, steps,
+    messages, has_more: page.has_more, cursor: page.cursor, tasks, steps,
   };
 }
 

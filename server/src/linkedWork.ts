@@ -182,7 +182,7 @@ export function readLinked(agent: Agent, ref: string, part: string, opts: { limi
       "\nMore: part=conversation, documents or services."].filter((x) => x !== "").join("\n");
   }
   if (part === "conversation") {
-    const v = roomView(w.id);
+    const v = roomView(w.id, { all: true });
     const msgs = (v.messages as any[]).filter((m) => !CARD_AUTHORS.has(m.author));
     const limit = Math.min(Math.max(opts.limit ?? 20, 1), LIMITS.messages);
     const end = Math.max(msgs.length - (opts.before ?? 0), 0);
