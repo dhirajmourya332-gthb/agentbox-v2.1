@@ -70,20 +70,31 @@ export function capStep(s: any) {
   return { ...s, input: cut(s.input, false), output: cut(s.output, true) };
 }
 
+/** Room lists show a task's prompt and result cut to this; GET /api/tasks/:id has the full text. */
+export const TASK_PREVIEW = 300;
+/** A task for a list: long prompt and result cut to a preview, with their full lengths. */
+export function slimTask(t: any) {
+  const cut = (v: unknown) => (typeof v === "string" && v.length > TASK_PREVIEW ? v.slice(0, TASK_PREVIEW) : v);
+  return { ...t, prompt: cut(t.prompt), result: cut(t.result), prompt_len: String(t.prompt ?? "").length, result_len: String(t.result ?? "").length };
+}
+
+/** The threads of a task room's instances (their conversations). */
+function roomThreads(ids: string[]) {
+  return all<{ id: string; agent_id: string; kind: string }>(
+    `SELECT id, agent_id, kind FROM threads WHERE agent_id IN (${ids.map(() => "?").join(",")}) AND kind IN ('dm', 'handoff', 'routine')`, ...ids,
+  );
+}
+
 /** Everything that happened in a task room: all its instances' conversations, merged by time. */
 export function roomView(rootId: string) {
   const root = getAgent(rootId);
   if (!root || !root.base_agent_id) throw new Error("No such task");
   const tree = instanceTree(rootId);
-  const ids = tree.map((a) => a.id);
-  const marks = ids.map(() => "?").join(",");
-  const threads = all<{ id: string; agent_id: string; kind: string }>(
-    `SELECT id, agent_id, kind FROM threads WHERE agent_id IN (${marks}) AND kind IN ('dm', 'handoff', 'routine')`, ...ids,
-  );
+  const threads = roomThreads(tree.map((a) => a.id));
   const tIds = threads.map((t) => t.id);
   const tMarks = tIds.map(() => "?").join(",") || "''";
   const messages = tIds.length ? all<any>(`SELECT * FROM messages WHERE thread_id IN (${tMarks}) ORDER BY created_at, rowid`, ...tIds).map(withPreview) : [];
-  const tasks = tIds.length ? all(`SELECT * FROM tasks WHERE thread_id IN (${tMarks}) ORDER BY created_at`, ...tIds) : [];
+  const tasks = tIds.length ? all<any>(`SELECT * FROM tasks WHERE thread_id IN (${tMarks}) ORDER BY created_at`, ...tIds).map(slimTask) : [];
   // Step logs only for running tasks and the most recent ones, each field capped: a long-lived
   // room has thousands of steps (MBs of tool output) and building that froze the whole server.
   const recent = new Set((tasks as any[]).slice(-RECENT_TASKS).map((t) => t.id));
@@ -102,11 +113,15 @@ export function roomView(rootId: string) {
 }
 
 export function roomDocuments(rootId: string) {
-  const v = roomView(rootId);
-  const docs = documentsForWork((v.tasks as any[]).map((t) => t.id), v.threads.map((t) => t.id));
+  const root = getAgent(rootId);
+  if (!root || !root.base_agent_id) throw new Error("No such task");
+  const threads = roomThreads(instanceTree(rootId).map((a) => a.id));
+  const tIds = threads.map((t) => t.id);
+  const taskIds = tIds.length ? all<{ id: string }>(`SELECT id FROM tasks WHERE thread_id IN (${tIds.map(() => "?").join(",")})`, ...tIds).map((t) => t.id) : [];
+  const docs = documentsForWork(taskIds, tIds);
   // Plus everything in the room's shared folder (state, scripts, notes).
   const seen = new Set(docs.map((d) => d.path));
-  const shared = v.workspace ? documentsInFolder(v.workspace).filter((d) => !seen.has(d.path)) : [];
+  const shared = root.workspace ? documentsInFolder(root.workspace).filter((d) => !seen.has(d.path)) : [];
   return [...docs, ...shared].sort((a, b) => b.modified.localeCompare(a.modified));
 }
 

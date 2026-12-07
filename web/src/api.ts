@@ -154,6 +154,8 @@ export type Task = {
   id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron"; prompt?: string;
   title: string | null; from_agent_id: string | null; parent_task_id: string | null; depth: number; children?: number;
   status: "queued" | "running" | "done" | "failed" | "stopped";
+  /** In a room's list, prompt and result are cut to a preview: the full lengths are here, the full text at GET /api/tasks/:id. */
+  prompt_len?: number; result_len?: number;
   result?: string | null; error: string | null; cost_usd?: number | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 };
@@ -356,9 +358,9 @@ export class ApiError extends Error {
   constructor(message: string, public status: number, public data: any) { super(message); }
 }
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
-    method,
+    method, signal,
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -420,7 +422,7 @@ export const api = {
   removeLink: (id: string) => call<{ ok: true }>("DELETE", `/api/links/${id}`),
   groupLinks: (groupId: string) => call<{ group_id: string; links: WorkLink[] }>("GET", `/api/groups/${groupId}/links`),
   addGroupLink: (groupId: string, workId: string) => call<{ group_id: string; links: WorkLink[] }>("POST", `/api/groups/${groupId}/links`, { work_id: workId }),
-  room: (rootId: string) => call<RoomView>("GET", `/api/work/${rootId}`),
+  room: (rootId: string, signal?: AbortSignal) => call<RoomView>("GET", `/api/work/${rootId}`, undefined, signal),
   hosted: (rootId: string) => call<{ services: HostedService[] }>("GET", `/api/hosting?room=${encodeURIComponent(rootId)}`),
   hostedAll: () => call<{ services: HostedService[] }>("GET", "/api/hosting"),
   stopHosted: (id: string) => call<HostedService>("POST", `/api/hosting/${id}/stop`),
