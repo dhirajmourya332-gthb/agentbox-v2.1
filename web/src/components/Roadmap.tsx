@@ -155,12 +155,23 @@ const byAttention = (a: Roadmap, b: Roadmap) => Number(b.counts.blocked > 0) - N
  * Every roadmap of a task's work (any task in it), archived ones too, kept current from the event stream.
  * Surfaces filter at render: the strip with inStrip, the Roadmaps section by group.
  */
+/** The strip, the button, the tab count and the section all ask at once: they share one request per place (kept 3 s, so late mounts share it too). */
+const inflight = new Map<string, { at: number; p: ReturnType<typeof api.taskRoadmaps> }>();
+function fetchRoadmaps(instanceId: string, fresh: boolean) {
+  const hit = inflight.get(instanceId);
+  if (!fresh && hit && Date.now() - hit.at < 3000) return hit.p;
+  const p = api.taskRoadmaps(instanceId, true);
+  inflight.set(instanceId, { at: Date.now(), p });
+  p.catch(() => { if (inflight.get(instanceId)?.p === p) inflight.delete(instanceId); });
+  return p;
+}
+
 export function useRoadmaps(instanceId: string) {
   const { onEvent } = useStore();
   const [state, setState] = useState<{ root: string | null; list: Roadmap[]; loaded: boolean; error: boolean }>({ root: null, list: [], loaded: false, error: false });
-  const load = useCallback(() => {
+  const load = useCallback((fresh = false) => {
     let alive = true;
-    api.taskRoadmaps(instanceId, true)
+    fetchRoadmaps(instanceId, fresh)
       .then((r) => alive && setState({ root: r.root_id, list: r.roadmaps, loaded: true, error: false }))
       .catch(() => alive && setState((s) => ({ ...s, loaded: true, error: !s.root })));
     return () => { alive = false; };
@@ -180,7 +191,7 @@ export function useRoadmaps(instanceId: string) {
     flip(hidden);
     try { await api.hideRoadmap(id, hidden); } catch (e) { flip(!hidden); throw e; }
   }, []);
-  return { list: state.list, loaded: state.loaded, error: state.error, reload: load, setHidden };
+  return { list: state.list, loaded: state.loaded, error: state.error, reload: () => { load(true); }, setHidden };
 }
 
 /** Header button (groups, rooms): opens the Roadmaps section. Count = active roadmaps; a red dot when one is blocked, hidden or not. */
