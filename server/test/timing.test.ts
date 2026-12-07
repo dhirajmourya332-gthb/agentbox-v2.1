@@ -166,10 +166,16 @@ test("Bash default timeout: learned p90 × 2 with a 2 min floor and a 10 min cap
   assert.equal(defaultTimeoutMs("npm test"), 10 * MIN);
   seed(10, "git push", 90_000); D.rebuild(T0 + 3600_000);
   assert.equal(defaultTimeoutMs("git push"), 3 * MIN, "p90 90 s × 2");
+  seed(10, "curl -s https://x.io", 10_000); D.rebuild(T0 + 3600_000);
+  assert.equal(defaultTimeoutMs("curl -s https://x.io"), 2 * MIN, "quick: floor 2 min");
   seed(10, "npm ci", 10_000); D.rebuild(T0 + 3600_000);
-  assert.equal(defaultTimeoutMs("npm ci"), 2 * MIN, "floor");
-  seed(10, "npm run build", 8 * MIN); D.rebuild(T0 + 3600_000);
-  assert.equal(defaultTimeoutMs("npm run build"), 10 * MIN, "cap");
+  assert.equal(defaultTimeoutMs("npm ci"), 5 * MIN, "slow-by-nature: floor 5 min");
+  seed(10, "npm test", 100_000); D.rebuild(T0 + 3600_000);
+  assert.equal(defaultTimeoutMs("npm test"), 5 * MIN, "p90 100 s × 3 = 5 min");
+  seed(10, "npm run build", 150_000); D.rebuild(T0 + 3600_000);
+  assert.equal(defaultTimeoutMs("npm run build"), 7.5 * MIN, "p90 150 s × 3");
+  seed(10, "docker build .", 8 * MIN); D.rebuild(T0 + 3600_000);
+  assert.equal(defaultTimeoutMs("docker build ."), 10 * MIN, "cap");
   assert.equal(defaultTimeoutMs("cd x && git push -u origin HEAD"), 3 * MIN);
 });
 
