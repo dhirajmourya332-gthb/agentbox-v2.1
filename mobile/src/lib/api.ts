@@ -204,7 +204,8 @@ export const api = {
     return json<MessagePage>("GET", `/m/v1/work/${seg(rootId)}/messages?${p}`);
   },
   room: (rootId: string) => json<RoomView>("GET", `/m/v1/work/${seg(rootId)}`),
-  thread: (id: string) => json<ThreadData>("GET", `/m/v1/threads/${seg(id)}`),
+  thread: (id: string, limit?: number) => json<ThreadData>("GET", `/m/v1/threads/${seg(id)}${limit ? `?limit=${limit}` : ""}`),
+  threadMessages: (id: string, before: string | null) => json<ThreadData>("GET", `/m/v1/threads/${seg(id)}/messages${before ? `?before=${encodeURIComponent(before)}` : ""}`),
   routines: () => json<Routine[]>("GET", "/m/v1/routines"),
   control: () => json<{ paused: boolean; display: DisplayHolder; running: number }>("GET", "/m/v1/control"),
   newTask: (roleId: string, text: string, title?: string, images?: string[], tags?: string[]) =>

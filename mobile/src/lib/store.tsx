@@ -54,7 +54,8 @@ type Action =
   | { type: "runsUnsupported" }
   | { type: "seen"; ids: string[] | "all" }
   | { type: "connected"; value: boolean }
-  | { type: "thread"; id: string; data: ThreadData }
+  | { type: "thread"; id: string; data: ThreadData; paged?: boolean }
+  | { type: "older"; id: string; page: ThreadData }
   | { type: "error"; error: string | null }
   | { type: "event"; e: Ev };
 
@@ -119,8 +120,30 @@ function reducer(s: State, a: Action): State {
     }
     case "connected":
       return { ...s, connected: a.value };
-    case "thread":
-      return { ...s, threads: { ...s.threads, [a.id]: a.data } };
+    case "thread": {
+      // A paged thread fetched again keeps the older pages already loaded (when the new page overlaps them).
+      const prev = s.threads[a.id];
+      const first = a.data.messages[0];
+      const older = a.paged && prev && first ? prev.messages.filter((m) => m.created_at < first.created_at || (m.created_at === first.created_at && m.id < first.id)) : [];
+      if (!older.length || older.length === prev!.messages.length) return { ...s, threads: { ...s.threads, [a.id]: a.data } };
+      const have = new Set(a.data.tasks.map((t) => t.id));
+      const tasks = [...prev!.tasks.filter((t) => !have.has(t.id)), ...a.data.tasks].sort((x, y) => x.created_at.localeCompare(y.created_at));
+      return { ...s, threads: { ...s.threads, [a.id]: { ...a.data, messages: [...older, ...a.data.messages], tasks, has_more: prev!.has_more, cursor: prev!.cursor ?? a.data.cursor } } };
+    }
+    case "older": {
+      const t = s.threads[a.id];
+      if (!t) return s;
+      const held = new Set(t.messages.map((m) => m.id)), heldTasks = new Set(t.tasks.map((x) => x.id));
+      return {
+        ...s, threads: {
+          ...s.threads, [a.id]: {
+            ...t, messages: [...a.page.messages.filter((m) => !held.has(m.id)), ...t.messages],
+            tasks: [...a.page.tasks.filter((x) => !heldTasks.has(x.id)), ...t.tasks].sort((x, y) => x.created_at.localeCompare(y.created_at)),
+            has_more: a.page.has_more, cursor: a.page.cursor ?? t.cursor,
+          },
+        },
+      };
+    }
     case "error":
       return { ...s, error: a.error };
     case "event": {
@@ -209,7 +232,9 @@ type Store = State & {
   refreshWork: () => void;
   /** Put a saved settings value straight into the store (the settings.updated event confirms it). */
   applyShowGroupWorkspaces: (value: boolean) => void;
-  loadThread: (id: string) => Promise<void>;
+  /** `paged`: the newest page only (a long chat); older ones come with loadOlder. */
+  loadThread: (id: string, paged?: boolean) => Promise<void>;
+  loadOlder: (id: string) => Promise<void>;
   /** Display name for an agent id, including retired ones. */
   nameOf: (id: string) => string | undefined;
   colorOf: (id: string) => string | undefined;
@@ -229,7 +254,7 @@ const INITIAL: State = {
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, INITIAL);
-  const openThreads = useRef(new Set<string>());
+  const openThreads = useRef(new Map<string, boolean>());
   const workTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const listeners = useRef(new Set<(e: Ev) => void>());
   const subscribe = useCallback((f: (e: Ev) => void) => {
@@ -271,9 +296,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const applyShowGroupWorkspaces = useCallback((value: boolean) => dispatch({ type: "showGroupWorkspaces", value }), []);
 
-  const loadThread = useCallback(async (id: string) => {
-    openThreads.current.add(id);
-    dispatch({ type: "thread", id, data: await api.thread(id) });
+  const loadThread = useCallback(async (id: string, paged = false) => {
+    openThreads.current.set(id, paged);
+    dispatch({ type: "thread", id, paged, data: await api.thread(id, paged ? 200 : undefined) });
+  }, []);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const loadOlder = useCallback(async (id: string) => {
+    const t = stateRef.current.threads[id];
+    if (!t?.has_more) return;
+    dispatch({ type: "older", id, page: await api.threadMessages(id, t.cursor ?? null) });
   }, []);
 
   const markSeen = useCallback((ids: string[] | "all") => {
@@ -290,7 +322,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "connected", value: true });
         // Catch up on anything missed while disconnected.
         refresh();
-        openThreads.current.forEach((id) => { loadThread(id).catch(() => {}); });
+        openThreads.current.forEach((paged, id) => { loadThread(id, paged).catch(() => {}); });
       },
       onClose: () => dispatch({ type: "connected", value: false }),
       onEvent: (e) => {
@@ -314,7 +346,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [state.agents, state.retired],
   );
 
-  return <Ctx.Provider value={{ ...state, refresh, refreshWork, applyShowGroupWorkspaces, loadThread, nameOf, colorOf, markSeen, subscribe }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ ...state, refresh, refreshWork, applyShowGroupWorkspaces, loadThread, loadOlder, nameOf, colorOf, markSeen, subscribe }}>{children}</Ctx.Provider>;
 }
 
 export function useStore() {
