@@ -22,7 +22,8 @@
     "test:group-workspaces": "node --disable-warning=ExperimentalWarning --import tsx --test test/group-workspaces.test.ts",
     "test:replies": "node --disable-warning=ExperimentalWarning --import tsx --test test/replies.test.ts",
     "test:todos": "node --disable-warning=ExperimentalWarning --import tsx --test test/todos.test.ts",
-    "test:timing": "node --disable-warning=ExperimentalWarning --import tsx --test test/timing.test.ts"
+    "test:timing": "node --disable-warning=ExperimentalWarning --import tsx --test test/timing.test.ts",
+    "test:room-load": "node --disable-warning=ExperimentalWarning --import tsx --test test/room-load.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.293",

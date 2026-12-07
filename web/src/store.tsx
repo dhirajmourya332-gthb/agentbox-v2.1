@@ -201,18 +201,18 @@ function reducer(s: State, a: Action): State {
           const threadId: string | undefined =
             e.message?.thread_id ?? e.task?.thread_id ??
             Object.keys(s.threads).find((id) => s.threads[id].tasks.some((t) => t.id === e.step?.task_id));
-          if (!threadId || !s.threads[threadId]) return s;
+          let live = s.live;
+          // Once the agent's message lands, the streamed copy is no longer needed (also when no view holds this thread).
+          if (e.type === "message.created" && e.message.author !== "user" && e.message.task_id && live[e.message.task_id]) {
+            live = { ...live };
+            delete live[e.message.task_id];
+          }
+          if (!threadId || !s.threads[threadId]) return live === s.live ? s : { ...s, live };
           const t = s.threads[threadId];
           const next: ThreadData =
             e.type === "message.created" ? { ...t, messages: upsert<Message>(t.messages, item) }
             : e.type === "task.updated" ? { ...t, tasks: upsert<Task>(t.tasks, item) }
             : { ...t, steps: upsert<Step>(t.steps, item, (x, y) => x.seq - y.seq) };
-          let live = s.live;
-          // Once the agent's message lands, the streamed copy is no longer needed.
-          if (e.type === "message.created" && e.message.author !== "user" && e.message.task_id && live[e.message.task_id]) {
-            live = { ...live };
-            delete live[e.message.task_id];
-          }
           return { ...s, live, threads: { ...s.threads, [threadId]: next } };
         }
       }

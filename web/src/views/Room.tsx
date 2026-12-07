@@ -19,13 +19,14 @@ import type { Todo } from "../api.ts";
 import { QuoteChip, ReplyBar, ReplyButton, ReplyProvider, jumpTo, useReplyTarget, type ReplyTarget } from "../components/Reply.tsx";
 import { scrollToLatest, useFocusMessage } from "../components/focusMessage.ts";
 import { LiveBar, useSeenRoom } from "../components/Live.tsx";
+import { applyRoomEvent } from "../roomLive.ts";
 
 /**
  * A task room: a task and every task it started, as one timeline. Each entry says which task it
  * belongs to; chips filter by task. The composer talks to the room's lead task.
  */
 export function Room({ id, msg }: { id: string; msg?: string }) {
-  const { threads, live, loadThread, work, everyone, progress } = useStore();
+  const { work, onEvent, progress, connected } = useStore();
   useSeenRoom(id);
   const [view, setView] = useState<RoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,10 +42,9 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
   const [reply, setReply] = useReplyTarget(id);
   const todos = useTodos({ room: id });
 
-  // Membership comes from the server; refetch when the work list changes (tasks started/finished).
-  const signature = JSON.stringify([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m.status]) ?? []);
-  // The fetch can hang or die when the page is frozen (bfcache, sleeping laptop): give it a deadline,
-  // retry, and fetch again when the page comes back, so the room never sits blank.
+  // The room is fetched once and kept current from live events (roomLive.ts). It's fetched again only
+  // when its membership changes (a task added or retired), and then debounced, or when the page comes back.
+  const memberKey = [...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => m.id).join(",") ?? "";
   const [reload, setReload] = useState(0);
   const viewRef = useRef<RoomView | null>(null);
   viewRef.current = view;
@@ -55,47 +55,53 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
     document.addEventListener("visibilitychange", bump);
     return () => { window.removeEventListener("pageshow", onShow); document.removeEventListener("visibilitychange", bump); };
   }, []);
+  // Events missed while the socket was down: fetch again once it's back.
+  const wasConnected = useRef(connected);
   useEffect(() => {
-    let stale = false;
+    if (connected && !wasConnected.current) setReload((n) => n + 1);
+    wasConnected.current = connected;
+  }, [connected]);
+  const lastMembers = useRef(memberKey);
+  useEffect(() => {
+    if (lastMembers.current === memberKey) return;
+    lastMembers.current = memberKey;
+    const t = setTimeout(() => setReload((n) => n + 1), 1500);
+    return () => clearTimeout(t);
+  }, [memberKey]);
+  // One request at a time: a new load (or leaving the room) aborts the one in flight. A big room can
+  // take many seconds, so the deadline is long; a network error is retried, a deadline is not.
+  useEffect(() => {
+    const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // With a room already on screen a failed refresh is quiet: keep what we have.
+    const fail = (msg: string) => { if (viewRef.current) console.warn("Room refresh failed:", msg); else setError(msg); };
     const load = (attempt: number) => {
-      let settled = false;
-      const deadline = setTimeout(() => { if (!settled && !stale) { settled = true; retry(attempt); } }, 15000);
-      // With a room already on screen a failed refresh is quiet: keep what we have.
-      const fail = (msg: string) => { if (viewRef.current) console.warn("Room refresh failed:", msg); else setError(msg); };
-      const retry = (n: number) => { if (n < 3) timer = setTimeout(() => load(n + 1), 1000 * (n + 1)); else fail("Couldn't load this room (the server didn't answer). Reload to try again."); };
-      api.room(id).then((v) => {
+      const deadline = setTimeout(() => ctl.abort("deadline"), 45000);
+      api.room(id, ctl.signal).then((v) => {
         clearTimeout(deadline);
-        if (stale || settled) return;
-        settled = true;
-        setView(v); setError(null); v.threads.forEach((t) => loadThread(t.id).catch(() => {}));
+        setView(v); setError(null);
       }).catch((e) => {
         clearTimeout(deadline);
-        if (stale || settled) return;
-        settled = true;
+        if (ctl.signal.aborted && ctl.signal.reason !== "deadline") return; // replaced or left
+        if (ctl.signal.reason === "deadline") return fail("Couldn't load this room (the server took too long). Reload to try again.");
         // A 404 won't get better; a network error might.
-        if (e?.status === 404 || attempt >= 2) fail(e.message); else retry(attempt);
+        if (e?.status === 404 || attempt >= 2) fail(e.message);
+        else timer = setTimeout(() => load(attempt + 1), 1000 * (attempt + 1));
       });
     };
     load(0);
-    return () => { stale = true; clearTimeout(timer); };
-  }, [id, signature, reload]);
+    return () => { ctl.abort("replaced"); clearTimeout(timer); };
+  }, [id, reload]);
+  // Live events patch the loaded room.
+  useEffect(() => onEvent((e) => setView((v) => (v ? applyRoomEvent(v, e) : v))), [onEvent, id]);
 
-  const members = view?.members ?? [];
+  // Members come with their live status from the Work list (which the server keeps current).
+  const workMembers = useMemo(() => new Map([...work.live, ...work.done].find((w) => w.root.id === id)?.members.map((m) => [m.id, m]) ?? []), [work, id]);
+  const members = useMemo(() => (view?.members ?? []).map((m) => workMembers.get(m.id) ?? m), [view, workMembers]);
   const byThread = useMemo(() => new Map((view?.threads ?? []).map((t) => [t.id, t.agent_id])), [view]);
   const member = (instanceId: string | undefined) => members.find((m) => m.id === instanceId);
 
-  // Live data for every thread in the room, merged by time.
-  const merged = useMemo(() => {
-    const msgs: Message[] = []; const tasks: Task[] = []; const steps: Step[] = [];
-    for (const t of view?.threads ?? []) {
-      const d = threads[t.id];
-      if (!d) continue;
-      msgs.push(...d.messages); tasks.push(...d.tasks); steps.push(...d.steps);
-    }
-    msgs.sort((a, b) => a.created_at.localeCompare(b.created_at));
-    return { msgs, tasks, steps };
-  }, [view, threads]);
+  const merged = useMemo(() => ({ msgs: view?.messages ?? [], tasks: view?.tasks ?? [], steps: view?.steps ?? [] }), [view]);
   const taskById = useMemo(() => new Map(merged.tasks.map((t) => [t.id, t])), [merged]);
   const running = merged.tasks.filter((t) => t.status === "running");
   useEscToStop(running.length > 0, () => running.forEach((t) => api.stop(t.id)));
@@ -103,7 +109,7 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
 
   if (error) return <div className="page"><div className="page-inner"><div className="error-box">{error}</div></div></div>;
   if (!view) return <div className="page"><div className="page-inner"><Spinner /></div></div>;
-  const root = view.root;
+  const root = { ...view.root, ...workMembers.get(view.root.id) };
   const done = !!root.retired_at;
   const rootThread = view.threads.find((t) => t.agent_id === root.id && t.kind === "dm")?.id;
   const replied = new Set(merged.msgs.map((m) => m.task_id).filter(Boolean));
