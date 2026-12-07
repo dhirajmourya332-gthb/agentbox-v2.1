@@ -58,14 +58,17 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
   // Events missed while the socket was down: fetch again once it's back.
   const wasConnected = useRef(connected);
   useEffect(() => {
-    if (connected && !wasConnected.current) setReload((n) => n + 1);
+    // (Not while the first load is still running: that load is already current.)
+    if (connected && !wasConnected.current && viewRef.current) setReload((n) => n + 1);
     wasConnected.current = connected;
   }, [connected]);
   const lastMembers = useRef(memberKey);
   useEffect(() => {
     if (lastMembers.current === memberKey) return;
     lastMembers.current = memberKey;
-    const t = setTimeout(() => setReload((n) => n + 1), 1500);
+    // Only when the Work list's members really differ from the ones we hold (it also fills in after the room opens).
+    const differs = () => [...(viewRef.current?.members ?? []).map((m) => m.id)].sort().join(",") !== memberKey.split(",").filter(Boolean).sort().join(",");
+    const t = setTimeout(() => { if (memberKey && differs()) setReload((n) => n + 1); }, 1500);
     return () => clearTimeout(t);
   }, [memberKey]);
   // One request at a time: a new load (or leaving the room) aborts the one in flight. A big room can
