@@ -165,7 +165,7 @@ function TeamItem({ role, route }: { role: Agent; route: Route }) {
 }
 
 export function Shell({ route, children }: { route: Route; children: ReactNode }) {
-  const { agents, crews, usage, drafts, board, groups, work, attention, activeRuns, showGroupWorkspaces } = useStore();
+  const { agents, crews, usage, drafts, board, groups, work, attention, activeRuns, showGroupWorkspaces, usageTracking, usagePlanAlert } = useStore();
   const marks = useRoomMarks();
   const needsYou = attention.filter(needsOwner).length;
   const running = Object.values(board).filter((t) => t.status === "running" || t.status === "queued").length;
@@ -243,6 +243,12 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
             {needsYou > 0 && <span className="badge" title={`${needsYou} thing${needsYou > 1 ? "s" : ""} need${needsYou > 1 ? "" : "s"} you`}>{needsYou}</span>}
           </RailLink>
           <RailLink to={{ name: "activity" }} current={route} icon={<Icon name="activity" />}>Activity</RailLink>
+          {usageTracking && (
+            <RailLink to={{ name: "usage" }} current={route} icon={<Icon name="usage" />}>
+              <span className="grow">Usage</span>
+              {usagePlanAlert && <span className="use-dot" role="img" aria-label={`${usagePlanAlert.label} limit ${usagePlanAlert.used_pct} % used`} title={`${usagePlanAlert.label} limit ${usagePlanAlert.used_pct} % used`} />}
+            </RailLink>
+          )}
           <RailLink to={{ name: "tasks" }} current={route} icon={<Icon name="board" />}>
             <span className="grow">Tasks</span>
             {running > 0 && <span className="count" title={`${running} running or queued`}>{running}</span>}

@@ -18,6 +18,7 @@ import { GroupChat, GroupEditor } from "./views/Groups.tsx";
 import { RoutineEditor, RoutinesList } from "./views/Routines.tsx";
 import { RoutineRunPage } from "./views/RoutineRun.tsx";
 import { Activity } from "./views/Activity.tsx";
+import { Usage } from "./views/Usage.tsx";
 import { NewTask } from "./views/NewTask.tsx";
 import { Crews } from "./views/Crews.tsx";
 import { Room } from "./views/Room.tsx";
@@ -64,6 +65,7 @@ function App() {
       {route.name === "group-settings" && <GroupEditor key={route.id} id={route.id} />}
       {route.name === "new-group" && <GroupEditor />}
       {route.name === "activity" && <Activity />}
+      {route.name === "usage" && <Usage range={route.range} />}
       {route.name === "new-task" && <NewTask key={route.role ?? "any"} roleId={route.role} />}
       {route.name === "room" && <Room key={route.id} id={route.id} msg={route.msg} />}
       {route.name === "documents" && <DocumentsPage />}

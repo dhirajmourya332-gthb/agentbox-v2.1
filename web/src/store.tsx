@@ -18,6 +18,9 @@ type State = {
   work: { live: WorkRoom[]; done: WorkRoom[] };
   /** Owner setting: list the workspaces groups launched in Work (the Work rail filters at render time). */
   showGroupWorkspaces: boolean;
+  /** Owner setting: the Usage view is on (server/src/usage.ts), and the plan window at >= 90 % if any (the nav dot). */
+  usageTracking: boolean;
+  usagePlanAlert: { key: string; label: string; used_pct: number } | null;
   /** Bumped on any event that could change the activity feed. */
   activityVersion: number;
   threads: Record<string, ThreadData>;
@@ -46,6 +49,7 @@ type Action =
   | { type: "routines"; routines: Routine[] }
   | { type: "work"; work: { live: WorkRoom[]; done: WorkRoom[] } }
   | { type: "show-group-workspaces"; value: boolean }
+  | { type: "usage-settings"; on: boolean; alert: { key: string; label: string; used_pct: number } | null }
   | { type: "live"; progress: Progress[]; attention: Attention[] }
   | { type: "runs"; runs: RoutineRun[] }
   | { type: "event"; e: any };
@@ -96,6 +100,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, progress: Object.fromEntries(a.progress.map((p) => [p.task_id, p])), attention: sortAttention(a.attention) };
     case "show-group-workspaces":
       return s.showGroupWorkspaces === a.value ? s : { ...s, showGroupWorkspaces: a.value };
+    case "usage-settings":
+      return s.usageTracking === a.on && JSON.stringify(s.usagePlanAlert) === JSON.stringify(a.alert) ? s : { ...s, usageTracking: a.on, usagePlanAlert: a.on ? a.alert : null };
     case "work":
       return { ...s, work: a.work };
     case "runs":
@@ -210,6 +216,7 @@ function reducer(s: State, a: Action): State {
           };
         }
         case "settings.updated":
+          if (typeof e.settings?.usage_tracking === "boolean") s = reducer(s, { type: "usage-settings", on: e.settings.usage_tracking, alert: e.settings.usage_plan_alert ?? null });
           if (typeof e.settings?.show_group_workspaces !== "boolean") return s;
           return s.showGroupWorkspaces === e.settings.show_group_workspaces ? s : { ...s, showGroupWorkspaces: e.settings.show_group_workspaces };
         case "attention.updated":
@@ -261,7 +268,7 @@ const Ctx = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, {
-    connected: false, loaded: false, agents: [], crews: [], usage: null, skills: [], drafts: [], groups: [], routines: [], paused: false, display: null, retired: [], work: { live: [], done: [] }, showGroupWorkspaces: true, activityVersion: 0, threads: {}, live: {}, board: {}, threadsVersion: 0, devicesVersion: 0, progress: {}, attention: [], activeRuns: [],
+    connected: false, loaded: false, agents: [], crews: [], usage: null, skills: [], drafts: [], groups: [], routines: [], paused: false, display: null, retired: [], work: { live: [], done: [] }, showGroupWorkspaces: true, usageTracking: false, usagePlanAlert: null, activityVersion: 0, threads: {}, live: {}, board: {}, threadsVersion: 0, devicesVersion: 0, progress: {}, attention: [], activeRuns: [],
   });
   const listeners = useRef(new Set<(e: any) => void>());
   const onEvent = useCallback((fn: (e: any) => void) => {
@@ -286,7 +293,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .then(([p, a]) => dispatch({ type: "live", progress: p, attention: a.items }))
       .catch(() => {});
     api.routineRuns({ state: "active" }).then((r) => dispatch({ type: "runs", runs: r.runs })).catch(() => {});
-    api.settings().then((v) => dispatch({ type: "show-group-workspaces", value: v.show_group_workspaces })).catch(() => {});
+    api.settings().then((v) => { dispatch({ type: "show-group-workspaces", value: v.show_group_workspaces }); dispatch({ type: "usage-settings", on: v.usage_tracking, alert: v.usage_plan_alert }); }).catch(() => {});
     refreshWork();
   }, []);
 
