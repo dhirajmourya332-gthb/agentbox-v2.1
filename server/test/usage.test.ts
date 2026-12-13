@@ -463,5 +463,6 @@ test("speed: 100k tasks", () => {
   const ms = performance.now() - t0;
   console.log(`usageReport(30d) over ${get<any>(`SELECT COUNT(*) n FROM tasks`).n} tasks: ${ms.toFixed(0)} ms`);
   assert.ok(rep.headline.turns > 10_000);
+  // 4 s only because the box is heavily loaded when this runs; the target is about 1.5 s on an idle machine.
   assert.ok(ms < 4000, `${ms} ms`);
 });
