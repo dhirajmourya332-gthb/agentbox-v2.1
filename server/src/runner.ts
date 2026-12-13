@@ -130,11 +130,61 @@ export function enqueueTask(t: NewTask) {
   }
   publish({ type: "task.updated", task: taskRow(task.id) });
 
-  const next = (chains.get(t.agentId) ?? Promise.resolve()).then(() => withSlot(t.agentId, t.threadId, () => runTask(task.id))).catch((err) => {
-    console.error("task crashed", task.id, err);
-  });
-  chains.set(t.agentId, next);
+  chainTask(task.id, t.agentId, t.threadId);
   return task;
+}
+
+/** Put a queued task row at the end of its agent's chain. */
+function chainTask(taskId: string, agentId: string, threadId: string) {
+  const next = (chains.get(agentId) ?? Promise.resolve()).then(() => withSlot(agentId, threadId, () => runTask(taskId))).catch((err) => {
+    console.error("task crashed", taskId, err);
+  });
+  chains.set(agentId, next);
+}
+
+const RESTART_FOLLOW_UP = `[agentbox] agentbox restarted while you were working on this. Check what's already done (git status, PRs, files), then continue and finish it.`;
+const RECOVER_MAX_AGE_MS = 24 * 3600_000;
+
+/**
+ * Startup: turns the last server stop left queued or running carry on instead of failing. A queued turn goes back in its
+ * agent's chain as it is (same row, so its report routing is untouched). A running turn is closed as interrupted, without a
+ * report, and a follow-up continues it in the same thread; a delegated one keeps its delegator, title and parent so its report
+ * still arrives. Compact turns, turns over 24 h old, and a turn that is itself a restart follow-up (recovered_from set: a
+ * crash loop recovers each only once) are just closed. Everything goes through the normal queue, so pauses apply.
+ */
+export function recoverInterruptedTasks(at = Date.now()): number {
+  const rows = all<any>(`SELECT * FROM tasks WHERE status IN ('queued', 'running') ORDER BY (status = 'running') DESC, created_at, rowid`);
+  const resumed = new Map<string, number>(); // thread → turns resumed
+  const close = (t: any) => run(`UPDATE tasks SET status = 'failed', error = 'Interrupted by a server restart', finished_at = ? WHERE id = ?`, now(), t.id);
+  for (const t of rows) {
+    try {
+      const fresh = at - Date.parse(t.created_at) < RECOVER_MAX_AGE_MS;
+      if (t.source === "compact" || !fresh || !t.thread_id || !getAgent(t.agent_id)) { close(t); publish({ type: "task.updated", task: taskRow(t.id) }); continue; }
+      if (t.status === "queued") {
+        chainTask(t.id, t.agent_id, t.thread_id);
+      } else {
+        close(t);
+        publish({ type: "task.updated", task: taskRow(t.id) });
+        if (t.recovered_from) continue;
+        const delegated = t.source === "agent" && t.from_agent_id;
+        const next = enqueueTask({
+          agentId: t.agent_id, threadId: t.thread_id, source: delegated ? "agent" : "message",
+          title: (delegated ? t.title : `Interrupted: ${String(t.title).replace(/^Interrupted: /, "")}`).slice(0, 200),
+          prompt: RESTART_FOLLOW_UP, fromAgentId: delegated ? t.from_agent_id : undefined,
+          parentTaskId: delegated ? t.parent_task_id : undefined, depth: delegated ? t.depth ?? 0 : undefined,
+          input: { author: "system", content: RESTART_FOLLOW_UP.replace(/^\[agentbox\] /, "") },
+        });
+        run(`UPDATE tasks SET recovered_from = ? WHERE id = ?`, t.id, next.id);
+      }
+      resumed.set(t.thread_id, (resumed.get(t.thread_id) ?? 0) + 1);
+    } catch (e) { console.error("recover: failed", t.id, e); }
+  }
+  let n = 0;
+  for (const [threadId, count] of resumed) {
+    postSystemNote(threadId, `agentbox restarted: ${count} turn${count === 1 ? "" : "s"} resumed.`);
+    n += count;
+  }
+  return n;
 }
 
 /** The owner talking to an agent. */
