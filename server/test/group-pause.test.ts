@@ -140,17 +140,20 @@ test("keep running: the running turn is left alone, new ones are held", async ()
   await until(() => status(next.id) === "done");
 });
 
-test("a routine made by a group instance is skipped while paused, and not when outside", () => {
+test("a routine made by a group instance is skipped while paused and runs after resume; an outside agent's routine on a member role is held too (the role is a member)", () => {
   const input = { agent_id: coder.id, name: "daily", cron: "0 9 * * *", timezone: "UTC", prompt: "x", enabled: false };
   const mine = R.createRoutine(input, inGroup.id);
   const theirs = R.createRoutine({ ...input, name: "other" }, outside.id);
   const runsOf = (id: string) => all<any>(`SELECT outcome, reason FROM routine_runs WHERE routine_id = ?`, id);
   G.pauseGroup(group.id);
   R.runRoutine(mine.id, "manual");
-  assert.deepEqual(runsOf(mine.id).map((r) => [r.outcome, r.reason]), [["skipped", "Group paused"]]);
+  assert.deepEqual(runsOf(mine.id).map((r) => [r.outcome, r.reason]), [["skipped", "Group paused (#alpha)"]]);
   R.runRoutine(theirs.id, "manual");
-  assert.ok(runsOf(theirs.id).every((r) => r.reason !== "Group paused"));
+  assert.deepEqual(runsOf(theirs.id).map((r) => r.reason), ["Group paused (#alpha)"], "coder is a member of alpha, so its routine is held whoever made it");
   G.resumeGroup(group.id);
+  R.runRoutine(mine.id, "manual");
+  R.runRoutine(theirs.id, "manual");
+  for (const id of [mine.id, theirs.id]) assert.ok(runsOf(id).slice(1).every((r) => !/^Group paused/.test(r.reason ?? "")) && runsOf(id).length === 2, "runs (or is busy) once resumed, never skipped for the group");
 });
 
 test("paused_at is stored on the thread and survives reading the group again", () => {
@@ -163,4 +166,41 @@ test("paused_at is stored on the thread and survives reading the group again", (
   assert.equal(G.getGroup(group.id)!.pausedAt, at);
   G.resumeGroup(group.id);
   assert.equal(G.getGroup(group.id)!.pausedAt, null);
+});
+
+test("an owner-made routine on a member role is held by the group pause, skipped with the group's name, and runs after resume", () => {
+  const mine = R.createRoutine({ agent_id: coder.id, name: "owner-made", cron: "0 9 * * *", timezone: "UTC", prompt: "x", enabled: false }, "owner");
+  const runsOf = () => all<any>(`SELECT outcome, reason FROM routine_runs WHERE routine_id = ? ORDER BY at`, mine.id).map((r) => [r.outcome, r.reason]);
+  G.pauseGroup(group.id);
+  assert.deepEqual(R.listRoutines().find((r: any) => r.id === mine.id)!.paused_by, { id: group.id, name: "alpha" });
+  R.runRoutine(mine.id, "manual");
+  assert.deepEqual(runsOf(), [["skipped", "Group paused (#alpha)"]]);
+  assert.equal(R.listRoutines().find((r: any) => r.id === mine.id)!.enabled, false, "the routine's own switch is untouched");
+  G.resumeGroup(group.id);
+  assert.equal(R.listRoutines().find((r: any) => r.id === mine.id)!.paused_by, null);
+  R.runRoutine(mine.id, "manual");
+  assert.equal(runsOf().length, 2);
+  assert.notEqual(runsOf()[1][1], "Group paused (#alpha)");
+});
+
+test("a wake-up of a group agent, and of an owner-made routine's instance for a member role, is held and runs on resume", async () => {
+  const W = await import("../src/wakeups.ts");
+  const routine = R.createRoutine({ agent_id: coder.id, name: "wk", cron: "0 9 * * *", timezone: "UTC", prompt: "x", enabled: false }, "owner");
+  R.runRoutine(routine.id, "manual");
+  await until(() => !!get<any>(`SELECT instance_id FROM routines WHERE id = ?`, routine.id).instance_id);
+  const inst = A.getAgent(get<any>(`SELECT instance_id FROM routines WHERE id = ?`, routine.id).instance_id)!;
+  await settle();
+  G.pauseGroup(group.id);
+  const mk = (a: any) => W.scheduleWakeup(a, null, { in_minutes: 1, note: "check" });
+  const w1 = mk(ws);
+  const w2 = mk(inst);
+  assert.deepEqual(W.listWakeups().find((w) => w.id === w2.id)!.paused_by, { id: group.id, name: "alpha" });
+  W.fire(w1.id);
+  W.fire(w2.id);
+  const wakeTasks = () => all<any>(`SELECT status FROM tasks WHERE title LIKE 'Wake-up:%' AND agent_id IN (?, ?)`, ws.id, inst.id);
+  await settle();
+  assert.equal(wakeTasks().length, 2);
+  assert.ok(wakeTasks().every((t) => t.status === "queued"), "held while paused");
+  G.resumeGroup(group.id);
+  await until(() => wakeTasks().every((t) => t.status === "done"));
 });

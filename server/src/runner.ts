@@ -14,9 +14,9 @@ import { linkedList, linkedSection } from "./linkedWork.ts";
 import { groupLeadNote, groupLeadState, workspaceNote } from "./groupWork.ts";
 import { departmentNote, departmentState } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
-import { afterAgentReply, groupIdOf, groupPrompt, isNoReply } from "./groups.ts";
+import { afterAgentReply, groupPrompt, holdingGroupOf, isNoReply } from "./groups.ts";
 import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
-import { displayState, releaseDisplay, isGroupPaused, isPaused, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
+import { displayState, releaseDisplay, isPaused, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
 import fs from "node:fs";
@@ -73,10 +73,10 @@ const waitingForSlot: (() => void)[] = [];
  * ours: a pause that came while the turn waited for a slot holds it (the slot goes back to the next waiter).
  */
 async function withSlot(agentId: string, threadId: string, fn: () => Promise<void>) {
-  const held = () => isPaused() || isGroupPaused(groupIdOf(agentId, threadId));
+  const held = () => isPaused() || !!holdingGroupOf(agentId, threadId);
   for (;;) {
     await whenRunning();
-    await whenGroupRunning(groupIdOf(agentId, threadId));
+    await whenGroupRunning(holdingGroupOf(agentId, threadId));
     while (runningTurns >= MAX_RUNNING) await new Promise<void>((r) => waitingForSlot.push(r));
     if (!held()) break;
     waitingForSlot.shift()?.();

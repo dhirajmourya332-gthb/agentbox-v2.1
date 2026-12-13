@@ -3,6 +3,7 @@ import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { dmThreadOf, getAgent, reviveInstance, type Agent } from "./agents.ts";
 import { enqueueTask } from "./runner.ts";
+import { getGroup, holdingGroupOf } from "./groups.ts";
 
 /**
  * One-time wake-ups (schedule_wakeup): an agent asks to be woken later, e.g. to check CI in 20 minutes or
@@ -32,7 +33,11 @@ export type Wakeup = {
 };
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-const view = (w: Wakeup) => ({ ...w, agent_name: getAgent(w.agent_id)?.name ?? null });
+const view = (w: Wakeup) => {
+  const gid = w.status === "pending" ? holdingGroupOf(w.agent_id, (w.task_id ? get<{ thread_id: string }>(`SELECT thread_id FROM tasks WHERE id = ?`, w.task_id)?.thread_id : null) ?? dmThreadOf(w.agent_id)) : null;
+  const g = gid ? getGroup(gid) : null;
+  return { ...w, agent_name: getAgent(w.agent_id)?.name ?? null, paused_by: g ? { id: g.id, name: g.name } : null };
+};
 const announce = (id: string) => {
   const w = get<Wakeup>(`SELECT * FROM wakeups WHERE id = ?`, id);
   if (w) publish({ type: "wakeup.updated", wakeup: view(w) });

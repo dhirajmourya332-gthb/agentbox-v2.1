@@ -3,7 +3,7 @@ import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { getAgent, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
 import { abortRunning, enqueueTask } from "./runner.ts";
-import { releaseGroup } from "./control.ts";
+import { isGroupPaused, releaseGroup } from "./control.ts";
 import { quoteFor, replyMemberOf, withPreview } from "./replies.ts";
 
 /**
@@ -155,13 +155,41 @@ export function groupIdOf(agentId: string, threadId?: string | null, depth = 0):
   return null;
 }
 
-/** Every instance in the group's trees (chat, workspaces, their helpers, routines made there): what pausing stops. */
-const agentsOfGroup = (id: string) => new Set(listAgents().filter((a) => groupIdOf(a.id) === id).map((a) => a.id));
+/** Groups whose member role this routine instance runs as (whoever made the routine, the owner included). */
+function roleGroupsOf(agentId: string): string[] {
+  const a = getAgent(agentId);
+  const by = a ? rootOf(a).created_by ?? "" : "";
+  const role = by.startsWith("routine:") ? get<{ agent_id: string }>(`SELECT agent_id FROM routines WHERE id = ?`, by.slice(8))?.agent_id : null;
+  return role ? membershipsOf(role) : [];
+}
+const membershipsOf = (role: string) => all<{ thread_id: string }>(`SELECT thread_id FROM thread_members WHERE agent_id = ?`, role).map((m) => m.thread_id);
+
+/** The paused group holding a routine, before it has an instance: its maker's group, or one its role is a member of. */
+export function holdingGroupOfRoutine(r: { created_by: string; agent_id: string }): string | null {
+  const maker = r.created_by !== "owner" ? groupIdOf(r.created_by) : null;
+  return [...(maker ? [maker] : []), ...membershipsOf(r.agent_id)].find((g) => isGroupPaused(g)) ?? null;
+}
+
+/**
+ * The PAUSED group holding this turn: its group (groupIdOf), else, for a routine's instance, a group the routine's
+ * role is a member of (also when the owner made the routine). Null: no paused group holds it.
+ */
+export function holdingGroupOf(agentId: string, threadId?: string | null): string | null {
+  const gid = groupIdOf(agentId, threadId);
+  return [...(gid ? [gid] : []), ...roleGroupsOf(agentId)].find((g) => isGroupPaused(g)) ?? null;
+}
+
+/** In this group's trees, or a routine instance running as one of its members (what pausing it holds). */
+const belongsTo = (id: string, agentId: string, threadId?: string | null) =>
+  groupIdOf(agentId, threadId) === id || roleGroupsOf(agentId).includes(id);
+
+/** Every instance in the group's trees (chat, workspaces, their helpers, routines made there or as its members): what pausing stops. */
+const agentsOfGroup = (id: string) => new Set(listAgents().filter((a) => belongsTo(id, a.id)).map((a) => a.id));
 
 /** Turns in the group (its trees and its thread), one pass over the few open tasks: what Stop would stop, and how many of those run. */
 export function turnCounts(id: string): { runningTurns: number; openTurns: number } {
   const mine = all<{ agent_id: string; thread_id: string; status: string }>(`SELECT agent_id, thread_id, status FROM tasks WHERE status IN ('running', 'queued')`)
-    .filter((t) => groupIdOf(t.agent_id, t.thread_id) === id);
+    .filter((t) => belongsTo(id, t.agent_id, t.thread_id));
   return { runningTurns: mine.filter((t) => t.status === "running").length, openTurns: mine.length };
 }
 
