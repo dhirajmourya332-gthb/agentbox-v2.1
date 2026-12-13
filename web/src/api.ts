@@ -159,6 +159,7 @@ export type Task = {
   /** In a room's list, prompt and result are cut to a preview: the full lengths are here, the full text at GET /api/tasks/:id. */
   prompt_len?: number; result_len?: number;
   result?: string | null; error: string | null; cost_usd?: number | null;
+  input_tokens?: number | null; output_tokens?: number | null; cache_read_tokens?: number | null; cache_write_tokens?: number | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 };
 export type Step = {

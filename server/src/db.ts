@@ -136,6 +136,10 @@ for (const [col, type] of [
   ["from_agent_id", "TEXT REFERENCES agents(id) ON DELETE SET NULL"],
   ["parent_task_id", "TEXT REFERENCES tasks(id) ON DELETE SET NULL"],
   ["depth", "INTEGER NOT NULL DEFAULT 0"],
+  ["input_tokens", "INTEGER"],
+  ["output_tokens", "INTEGER"],
+  ["cache_read_tokens", "INTEGER"],
+  ["cache_write_tokens", "INTEGER"],
 ] as const) {
   if (!columns("tasks").includes(col)) db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
 }
