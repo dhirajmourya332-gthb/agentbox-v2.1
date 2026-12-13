@@ -153,7 +153,7 @@ export type SkillDraft = {
 
 export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null; reply_preview?: { author: string; excerpt: string } | null };
 export type Task = {
-  id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron"; prompt?: string;
+  id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron" | "group" | "compact"; prompt?: string;
   title: string | null; from_agent_id: string | null; parent_task_id: string | null; depth: number; children?: number;
   status: "queued" | "running" | "done" | "failed" | "stopped";
   /** In a room's list, prompt and result are cut to a preview: the full lengths are here, the full text at GET /api/tasks/:id. */

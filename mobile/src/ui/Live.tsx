@@ -26,7 +26,7 @@ export function entryFromProgress(p: Progress, name: string, color?: string): Li
 export function entryFromTask(t: Task, steps: Step[], name: string, color?: string): LiveEntry {
   const last = steps.filter((s) => s.task_id === t.id).at(-1);
   return {
-    taskId: t.id, name, color, activity: last ? last.summary || last.name : "Thinking",
+    taskId: t.id, name, color, activity: t.source === "compact" ? "Compacting context" : last ? last.summary || last.name : "Thinking",
     startedAt: t.started_at, stalled: false, stalledFor: null, summary: null,
   };
 }

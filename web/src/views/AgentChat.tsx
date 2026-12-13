@@ -453,7 +453,7 @@ function Turn({ agent, task, steps, reply, live }: { agent: Agent; task: Task; s
         {content ? (
           <Markdown text={content} streaming={running} home={agent.home} />
         ) : running ? (
-          <p className="msg-note"><Spinner />{steps.length ? "Working…" : "Thinking…"}</p>
+          <p className="msg-note"><Spinner />{task.source === "compact" ? "Compacting context…" : steps.length ? "Working…" : "Thinking…"}</p>
         ) : null}
 
         {task.status === "failed" && (

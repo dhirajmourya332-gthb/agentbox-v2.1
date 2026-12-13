@@ -183,6 +183,18 @@ async function main() {
     eq(P.computeProgress("t-idle")!.state, "working", "heartbeat");
   });
 
+  await test("compaction: activity 'Compacting context', never stalled, even past STALL_MIN with a running step", () => {
+    task("t-cmp", "c3", "dm-c3", "running", 5, "compact");
+    let p = P.computeProgress("t-cmp")!;
+    eq(p.activity, "Compacting context");
+    eq(p.state, "working", "5 min with no steps");
+    step("t-cmp", "shell", "Shell", "npm run build", { command: "npm run build" }, { status: "running", startedMinAgo: 4 });
+    p = P.computeProgress("t-cmp")!;
+    eq(p.activity, "Compacting context", "a running step doesn't override it");
+    eq(p.state, "working", "long shell step");
+    run(`UPDATE tasks SET status = 'done' WHERE id = 't-cmp'`);
+  });
+
   await test("tick publishes progress.updated (throttled per agent), attention for stalls, cleared on end", async () => {
     events.length = 0;
     P.tick();

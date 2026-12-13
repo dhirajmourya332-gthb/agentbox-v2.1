@@ -305,7 +305,7 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
                     <span className="hint">{t.status === "queued" ? (paused ? "replies when you resume" : "up next") : tracked ? "writing…" : "working…"}</span>
                   </div>
                   {t.status === "running" && !tracked && <WorkLog task={t} steps={steps.filter((s) => s.task_id === t.id)} />}
-                  {t.status === "running" && (live[t.id] ? <Markdown text={live[t.id]} streaming home={a?.home} /> : <p className="msg-note"><Spinner />Thinking…</p>)}
+                  {t.status === "running" && (live[t.id] ? <Markdown text={live[t.id]} streaming home={a?.home} /> : <p className="msg-note"><Spinner />{t.source === "compact" ? "Compacting context…" : "Thinking…"}</p>)}
                 </div>
               </div>
             );

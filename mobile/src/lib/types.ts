@@ -43,7 +43,7 @@ export type RetiredAgent = { id: string; name: string; color: string; base_agent
 
 export type Message = { id: string; thread_id: string; author: string; task_id: string | null; content: string; created_at: string; reply_to?: string | null; reply_preview?: { author: string; excerpt: string } | null };
 export type Task = {
-  id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron";
+  id: string; agent_id: string; thread_id: string; source: "user" | "agent" | "message" | "result" | "cron" | "group" | "compact";
   title: string | null; status: "queued" | "running" | "done" | "failed" | "stopped";
   error: string | null; created_at: string; started_at: string | null; finished_at: string | null;
   parent_task_id?: string | null; depth?: number;
