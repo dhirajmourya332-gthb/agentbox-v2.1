@@ -42,9 +42,13 @@ export class LiveLimitError extends Error {
 /** Whether the Work list shows the workspaces groups launched (default: yes). */
 export const showGroupWorkspaces = () => read("show_group_workspaces") !== "0";
 
+/** Whether the Usage module is on (default: off): the /api/usage routes answer 404 and plan usage isn't polled until it is. */
+export const usageTracking = () => read("usage_tracking") === "1";
+
 export function settingsView() {
   return {
     show_group_workspaces: showGroupWorkspaces(),
+    usage_tracking: usageTracking(),
     max_live_tasks: liveTaskLimit(), default_max_live_tasks: DEFAULT_LIVE_TASKS, min_live_tasks: MIN_LIVE_TASKS, limit_live_tasks: MAX_LIVE_TASKS,
     live_tasks: liveTaskCount(),
   };
@@ -60,6 +64,10 @@ export function updateSettings(body: any) {
   if (body?.show_group_workspaces !== undefined) {
     if (typeof body.show_group_workspaces !== "boolean") throw httpError("show_group_workspaces must be true or false");
     write("show_group_workspaces", body.show_group_workspaces ? "1" : "0");
+  }
+  if (body?.usage_tracking !== undefined) {
+    if (typeof body.usage_tracking !== "boolean") throw httpError("usage_tracking must be true or false");
+    write("usage_tracking", body.usage_tracking ? "1" : "0");
   }
   const view = settingsView();
   publish({ type: "settings.updated", settings: view } as any);

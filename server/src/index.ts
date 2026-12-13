@@ -32,6 +32,7 @@ import { health } from "./health.ts";
 import { VoiceError, cleanVoice, transcribeVoice } from "./voice.ts";
 import { AssistantError, askAssistant } from "./assistant.ts";
 import { LiveLimitError, registerSettingsRoutes } from "./settings.ts";
+import { backfillTurnCost, registerUsageRoutes, startPlanPolling } from "./usage.ts";
 import { guardApi, registerDeviceAdmin, startMobileGateway } from "./mobile.ts";
 import { createAccess, LOCAL_TOKEN_HEADER, registerAccessRoutes } from "./access.ts";
 import { startPush, wirePush } from "./push.ts";
@@ -221,6 +222,10 @@ app.get("/api/documents", async () =>
 
 // --- work: tasks (instances) and task rooms ------------------------------------------------
 registerSettingsRoutes(app);
+registerUsageRoutes(app);
+// Once, before the runner finishes a turn: tasks.turn_cost_usd for the rows from before it existed.
+backfillTurnCost();
+startPlanPolling();
 registerTagRoutes(app);
 app.get("/api/work", async () => workList());
 app.post("/api/work", async (req) => {

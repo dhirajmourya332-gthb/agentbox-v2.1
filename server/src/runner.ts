@@ -285,8 +285,8 @@ export type TurnUsage = { input: number; output: number; cacheRead: number; cach
 
 function finishTask(taskId: string, f: { status: string; result?: string; error?: string; cost?: number; usage?: TurnUsage; quiet?: boolean }) {
   run(
-    `UPDATE tasks SET status = ?, result = ?, error = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, finished_at = ? WHERE id = ?`,
-    f.status, f.result ?? null, f.error ?? null, f.cost ?? null,
+    `UPDATE tasks SET status = ?, result = ?, error = ?, cost_usd = ?, turn_cost_usd = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, finished_at = ? WHERE id = ?`,
+    f.status, f.result ?? null, f.error ?? null, f.cost ?? null, f.cost ?? null,
     f.usage?.input ?? null, f.usage?.output ?? null, f.usage?.cacheRead ?? null, f.usage?.cacheWrite ?? null, now(), taskId,
   );
   const task = taskRow(taskId);

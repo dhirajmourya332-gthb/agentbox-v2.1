@@ -141,6 +141,7 @@ for (const [col, type] of [
   ["output_tokens", "INTEGER"],
   ["cache_read_tokens", "INTEGER"],
   ["cache_write_tokens", "INTEGER"],
+  ["turn_cost_usd", "REAL"], // this turn's own cost; cost_usd was cumulative before #32 (usage.ts backfills it once)
 ] as const) {
   if (!columns("tasks").includes(col)) db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
 }
@@ -188,6 +189,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS group_reads (
   PRIMARY KEY (thread_id, agent_id)
 )`);
 db.exec(`CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_task_id)`);
+// The Usage module reads tasks by time range (usage.ts).
+db.exec(`CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at)`);
 // instanceTree() walks parent_instance_id per level; the Work list does it once per room.
 db.exec(`CREATE INDEX IF NOT EXISTS agents_parent ON agents(parent_instance_id)`);
 // Phones paired through the mobile gateway (docs/MOBILE-PROTOCOL.md). Revoked devices are deleted;
