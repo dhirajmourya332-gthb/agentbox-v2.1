@@ -32,6 +32,7 @@ const WORK = await import("../src/work.ts");
 const { stopRoom } = await import("../src/stopRoom.ts");
 const A = await import("../src/agents.ts");
 const RU = await import("../src/runner.ts");
+after(() => { for (const r of all<any>(`SELECT id FROM routines`)) RT.deleteRoutine(r.id); });
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 
