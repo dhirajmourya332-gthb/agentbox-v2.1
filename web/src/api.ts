@@ -355,7 +355,7 @@ export type BenchStatus = {
 };
 
 /** The owner's settings (server/src/settings.ts). */
-export type Settings = { show_group_workspaces: boolean; usage_tracking: boolean; max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number };
+export type Settings = { show_group_workspaces: boolean; usage_tracking: boolean; usage_plan_alert: { key: string; label: string; used_pct: number } | null; max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number };
 
 /** An API error with what the server attached (409s from repos carry `detail`). */
 export class ApiError extends Error {

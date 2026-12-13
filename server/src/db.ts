@@ -191,6 +191,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS group_reads (
 db.exec(`CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_task_id)`);
 // The Usage module reads tasks by time range (usage.ts).
 db.exec(`CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at)`);
+// Plan-usage snapshots, every 15 minutes while the usage_tracking setting is on (usage.ts); raw_json is the SDK's rate_limits.
+db.exec(`CREATE TABLE IF NOT EXISTS usage_snapshots (
+  at TEXT PRIMARY KEY,
+  five_hour_pct REAL, five_hour_resets_at TEXT,
+  seven_day_pct REAL, seven_day_resets_at TEXT,
+  raw_json TEXT NOT NULL
+)`);
 // instanceTree() walks parent_instance_id per level; the Work list does it once per room.
 db.exec(`CREATE INDEX IF NOT EXISTS agents_parent ON agents(parent_instance_id)`);
 // Phones paired through the mobile gateway (docs/MOBILE-PROTOCOL.md). Revoked devices are deleted;

@@ -4,26 +4,20 @@ import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { FastifyInstance } from "fastify";
 import { all, get, now, run } from "./db.ts";
-import { subscribe } from "./bus.ts";
 import { LOCAL_TOKEN_HEADER } from "./access.ts";
 import { getAgent, listAgents, rootOf } from "./agents.ts";
 import { getGroup, groupIdOf } from "./groups.ts";
 import { routineOfAgent } from "./routineRuns.ts";
 import { isSetupAgent } from "./setup.ts";
-import { usageTracking } from "./settings.ts";
+import { publish, subscribe } from "./bus.ts";
+import { usageTracking, settingsView, usagePlanAlert } from "./settings.ts";
+import { windowsOf } from "./planWindows.ts";
 
 /**
  * The Usage module (portal → Usage, behind the `usage_tracking` setting): what the work cost, from the per-turn rows the runner
  * already writes to `tasks` (tokens, cost) plus the category of the task's root instance. Nothing here records anything new
  * per turn, except the plan-usage snapshots (every 15 minutes while the setting is on).
  */
-
-run(`CREATE TABLE IF NOT EXISTS usage_snapshots (
-  at TEXT PRIMARY KEY,
-  five_hour_pct REAL, five_hour_resets_at TEXT,
-  seven_day_pct REAL, seven_day_resets_at TEXT,
-  raw_json TEXT NOT NULL
-)`);
 
 // --- per-turn cost backfill ---------------------------------------------------------------------------------------
 
@@ -94,8 +88,16 @@ export function backfillTurnCost(force = false): { series: number; matched: numb
 // --- attribution --------------------------------------------------------------------------------------------------
 
 export type Category = "workspace" | "group" | "routine" | "room" | "setup";
-export type Link = { type: "room" | "group" | "routine"; id: string };
-type Attribution = { category: Category; item: Link; name: string; group: string | null; role: string };
+type Attribution = {
+  category: Category; id: string; link: string | null; name: string; deleted: boolean; sub: string | null; schedule?: string | null;
+  group: string | null; role: string; live: boolean;
+};
+
+const link = {
+  room: (id: string) => `#/work/${id}`,
+  group: (id: string) => `#/groups/${id}`,
+  routine: (id: string) => `#/routines/${id}`,
+};
 
 /**
  * Who a task's cost belongs to, from its instance's root `created_by`: routine:<id> → routine, group:<gid> → group chat (a group),
@@ -109,21 +111,25 @@ function attributionOf(agentId: string, cache: Map<string, Attribution>): Attrib
   const root = a ? rootOf(a) : undefined;
   const by = root?.created_by ?? "";
   const base = a?.base_agent_id ? getAgent(a.base_agent_id) : a;
+  const rootBase = root?.base_agent_id ? getAgent(root.base_agent_id) : root;
   const group = a ? groupIdOf(a.id) : null;
   const roomName = root ? root.label || root.name : "(removed)";
+  const live = !!root && !root.closed_at && !root.retired_at;
   let r: Attribution;
   if (a && by.startsWith("routine:")) {
     const id = routineOfAgent(a.id) ?? by.slice(8);
-    r = { category: "routine", item: { type: "routine", id }, name: get<{ name: string }>(`SELECT name FROM routines WHERE id = ?`, id)?.name ?? "(deleted routine)", group, role: "" };
+    const row = get<{ name: string; cron: string }>(`SELECT name, cron FROM routines WHERE id = ?`, id);
+    r = { category: "routine", id, link: row ? link.routine(id) : null, name: row?.name ?? "(deleted routine)", deleted: !row, sub: rootBase?.name ?? null, schedule: row?.cron ?? null, group, role: "", live };
   } else if (by.startsWith("group:")) {
-    const gid = by.slice(6);
-    r = { category: "group", item: { type: "group", id: gid }, name: getGroup(gid)?.name ?? roomName, group, role: "" };
+    const gid = by.slice(6), g = getGroup(gid);
+    r = { category: "group", id: gid, link: g ? link.group(gid) : null, name: g?.name ?? roomName, deleted: !g, sub: null, group, role: "", live };
   } else if (by.startsWith("glead:")) {
-    r = { category: "workspace", item: { type: "room", id: root!.id }, name: roomName, group, role: "" };
+    const g = group ? getGroup(group) : undefined;
+    r = { category: "workspace", id: root!.id, link: link.room(root!.id), name: roomName, deleted: false, sub: g ? `#${g.name}` : null, group, role: "", live };
   } else if (a && isSetupAgent(a)) {
-    r = { category: "setup", item: { type: "room", id: root!.id }, name: "Setup", group: null, role: "" };
+    r = { category: "setup", id: root!.id, link: link.room(root!.id), name: "Setup", deleted: false, sub: null, group: null, role: "", live };
   } else {
-    r = { category: "room", item: { type: "room", id: root?.id ?? agentId }, name: roomName, group, role: "" };
+    r = { category: "room", id: root?.id ?? agentId, link: root ? link.room(root.id) : null, name: roomName, deleted: !root, sub: `${rootBase?.name ?? ""} · ${live ? "live" : "finished"}`, group, role: "", live };
   }
   r.role = base?.name ?? "";
   cache.set(agentId, r);
@@ -134,6 +140,23 @@ function attributionOf(agentId: string, cache: Map<string, Attribution>): Attrib
 const KIND_SQL = `CASE WHEN source = 'message' AND title LIKE 'Wake-up:%' THEN 'wake_up' WHEN source = 'message' THEN 'continuation'
   WHEN source = 'user' THEN 'owner_message' WHEN source = 'agent' THEN 'delegated_task' WHEN source = 'result' THEN 'report'
   WHEN source = 'cron' THEN 'routine' WHEN source = 'group' THEN 'group_chat' ELSE source END`;
+const KIND_LABEL: Record<string, string> = {
+  owner_message: "Your messages", report: "Reports from helpers", wake_up: "Wake-ups", routine: "Routine runs", group_chat: "Group chat",
+  continuation: "Continuations", compact: "Compactions", setup: "Setup", delegated_task: "Delegated tasks",
+};
+const KIND_ONE: Record<string, string> = {
+  owner_message: "your message", report: "a report", wake_up: "a wake-up", routine: "a routine run", group_chat: "group chat",
+  continuation: "a continuation", compact: "a compaction", setup: "setup", delegated_task: "a delegated task",
+};
+const kindLabel = (k: string) => KIND_LABEL[k] ?? "Other";
+const CATEGORY_KEY: Record<Category, string> = { routine: "routines", group: "groups", workspace: "workspaces", room: "rooms", setup: "setup" };
+
+/** What "What stands out" fires on (docs: the usage view spec §7). */
+export const INSIGHT = {
+  routineShare: 0.10, routinePerDay: 5, wasteShare: 0.20, compactShare: 0.10, growthMin: 5, growthFactor: 1.5,
+  outlierShare: 0.05, cacheBelow: 90, cacheDrop: 5, idleSpend: 5,
+  floor: 1, // cost below this is never "a share" worth a sentence
+} as const;
 
 // --- the report ---------------------------------------------------------------------------------------------------
 
@@ -156,13 +179,33 @@ function bucketKeys(at: Date, n: number, hourly: boolean, back = 0): string[] {
 const bucketIso = (key: string) => (key.length === 13 ? `${key}:00:00.000Z` : `${key}T00:00:00.000Z`);
 
 class Item {
-  cur = zero(); prevTokens = 0; prevCost = 0; runs = 0;
+  cur = zero(); prevTokens = 0; prevCost = 0; runs = 0; chat = 0;
   spark: number[]; sparkTokens: number[];
-  constructor(n: number, public link: Link, public name: string) { this.spark = new Array(n).fill(0); this.sparkTokens = new Array(n).fill(0); }
+  constructor(n: number, public a: Attribution, public type: "workspace" | "group" | "routine" | "room") { this.spark = new Array(n).fill(0); this.sparkTokens = new Array(n).fill(0); }
 }
 
-export function usageReport(range: RangeName, at = new Date()) {
+// Dates in insight text follow the owner's timezone (set when they make a routine), else UTC.
+const zone = () => get<{ value: string }>(`SELECT value FROM meta WHERE key = 'timezone'`)?.value ?? "UTC";
+function fmtWhen(iso: string, withWeekday = false) {
+  const tz = zone();
+  try {
+    const p = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date(iso));
+    const g = (t: string) => p.find((x) => x.type === t)?.value ?? "";
+    return withWeekday ? `${g("weekday")} ~${g("hour")}:${g("minute")}` : `${g("day")} ${g("month")} ${g("hour")}:${g("minute")}`;
+  } catch { return iso; }
+}
+const money = (n: number) => (n < 10 ? `$${n.toFixed(2)}` : n < 1000 ? `$${Math.round(n)}` : `$${Math.round(n).toLocaleString("en-US")}`);
+type Part = { text: string; strong?: boolean };
+const parts = (...xs: (string | [string])[]): Part[] => xs.map((x) => (Array.isArray(x) ? { text: x[0], strong: true } : { text: x }));
+const span = (ms: number) => {
+  const h = Math.round(ms / 3600_000), d = Math.round(h / 24);
+  return h < 24 ? `${Math.max(1, h)} hour${h <= 1 ? "" : "s"}` : `${d} day${d === 1 ? "" : "s"}`;
+};
+
+export function usageReport(range: RangeName, opts: { at?: Date; kind?: string } = {}) {
+  const at = opts.at ?? new Date();
   const { buckets: n, hourly } = RANGES[range];
+  const days = hourly ? 1 : n;
   const keys = bucketKeys(at, n, hourly);
   const prevKeys = bucketKeys(at, n, hourly, 1);
   const index = new Map(keys.map((k, i) => [k, i]));
@@ -170,30 +213,34 @@ export function usageReport(range: RangeName, at = new Date()) {
   const prevIndex = new Set(prevKeys);
   const len = hourly ? 13 : 10;
   const cache = new Map<string, Attribution>();
+  const until = new Date(at.getTime() + 1000).toISOString();
 
   const rows = all<any>(
     `SELECT agent_id, ${KIND_SQL} AS kind, substr(created_at, 1, ${len}) AS b, COUNT(*) AS turns,
             SUM(COALESCE(input_tokens, 0)) AS i, SUM(COALESCE(output_tokens, 0)) AS o,
             SUM(COALESCE(cache_read_tokens, 0)) AS cr, SUM(COALESCE(cache_write_tokens, 0)) AS cw, SUM(COALESCE(turn_cost_usd, 0)) AS c
      FROM tasks WHERE created_at >= ? AND created_at < ? AND finished_at IS NOT NULL GROUP BY agent_id, kind, b`,
-    bucketIso(prevKeys[0]), new Date(at.getTime() + 1000).toISOString(),
+    bucketIso(prevKeys[0]), until,
   );
 
   const head = zero(), prevHead = zero();
-  const series = keys.map((k) => ({ at: bucketIso(k), tokens: 0, cost: 0, by_category: {} as Record<string, { tokens: number; cost: number }> }));
+  const series = keys.map((k) => ({
+    start: bucketIso(k),
+    by: Object.fromEntries(Object.values(CATEGORY_KEY).map((c) => [c, { cost: 0, tokens: 0 }])) as Record<string, { cost: number; tokens: number }>,
+  }));
   const lists: Record<"workspaces" | "groups" | "routines" | "rooms", Map<string, Item>> = { workspaces: new Map(), groups: new Map(), routines: new Map(), rooms: new Map() };
-  const kinds = new Map<string, Tot>(), roles = new Map<string, Tot>();
-  const eff = { compactions: 0, compaction_cost: 0 };
+  const kinds = new Map<string, Tot>(), roles = new Map<string, Tot>(), kindRole = new Map<string, number>();
+  const eff = { compactions: 0, compaction_cost: 0, prev_compactions: 0, prev_compaction_cost: 0 };
   const add = (t: Tot, r: any) => {
     t.input += r.i; t.output += r.o; t.cache_read += r.cr; t.cache_write += r.cw; t.total += r.i + r.o + r.cr + r.cw; t.cost += r.c; t.turns += r.turns;
   };
-  const touch = (m: Map<string, Item>, link: Link, name: string, r: any, bi: number | undefined) => {
-    const key = `${link.type}:${link.id}`;
-    let it = m.get(key);
-    if (!it) m.set(key, (it = new Item(n, link, name)));
+  const touch = (m: Map<string, Item>, a: Attribution, type: Item["type"], r: any, bi: number | undefined, chat = false) => {
+    let it = m.get(a.id);
+    if (!it) m.set(a.id, (it = new Item(n, a, type)));
     const tokens = r.i + r.o + r.cr + r.cw;
     if (bi === undefined) { it.prevTokens += tokens; it.prevCost += r.c; return; }
     add(it.cur, r); it.spark[bi] += r.c; it.sparkTokens[bi] += tokens;
+    if (chat) it.chat += r.c;
     if (r.kind === "routine") it.runs += r.turns;
   };
 
@@ -204,80 +251,185 @@ export function usageReport(range: RangeName, at = new Date()) {
     const tokens = r.i + r.o + r.cr + r.cw;
     if (bi === undefined) {
       add(prevHead, r);
+      if (r.kind === "compact") { eff.prev_compactions += r.turns; eff.prev_compaction_cost += r.c; }
     } else {
       add(head, r);
-      const s = series[bi]; s.tokens += tokens; s.cost += r.c;
-      const c = (s.by_category[a.category] ??= { tokens: 0, cost: 0 }); c.tokens += tokens; c.cost += r.c;
+      const c = series[bi].by[CATEGORY_KEY[a.category]]; c.tokens += tokens; c.cost += r.c;
       add(kinds.get(r.kind) ?? kinds.set(r.kind, zero()).get(r.kind)!, r);
       add(roles.get(a.role) ?? roles.set(a.role, zero()).get(a.role)!, r);
+      kindRole.set(`${r.kind}|${a.role}`, (kindRole.get(`${r.kind}|${a.role}`) ?? 0) + r.turns);
       if (r.kind === "compact") { eff.compactions += r.turns; eff.compaction_cost += r.c; }
     }
-    if (a.category === "workspace") touch(lists.workspaces, a.item, a.name, r, bi);
-    else if (a.category === "room") touch(lists.rooms, a.item, a.name, r, bi);
-    else if (a.category === "routine") touch(lists.routines, a.item, a.name, r, bi);
-    if (a.category === "group") touch(lists.groups, a.item, a.name, r, bi);
-    else if (a.group) touch(lists.groups, { type: "group", id: a.group }, getGroup(a.group)?.name ?? a.group, r, bi);
-  }
-
-  const share = (cost: number, tokens: number) => (head.cost > 0 ? pct(cost, head.cost) : pct(tokens, head.total));
-  const rowOf = (it: Item) => ({
-    ...it.link, name: it.name, tokens: it.cur.total, cost: r6(it.cur.cost), turns: it.cur.turns,
-    share: share(it.cur.cost, it.cur.total), spark: it.spark.map(r6), spark_tokens: it.sparkTokens,
-    prev_tokens: it.prevTokens, prev_cost: r6(it.prevCost),
-    change: it.prevCost > 0 ? pct(it.cur.cost - it.prevCost, it.prevCost) : it.prevTokens > 0 ? pct(it.cur.total - it.prevTokens, it.prevTokens) : null,
-    ...(it.link.type === "routine" ? { runs: it.runs, cost_per_run: it.runs ? r6(it.cur.cost / it.runs) : null } : {}),
-  });
-  const top = (m: Map<string, Item>, limit = 10) =>
-    [...m.values()].filter((i) => i.cur.turns > 0).sort((a, b) => b.cur.cost - a.cur.cost || b.cur.total - a.cur.total).slice(0, limit).map(rowOf);
-  const grouped = (m: Map<string, Tot>, key: string) =>
-    [...m.entries()].sort((a, b) => b[1].cost - a[1].cost || b[1].total - a[1].total)
-      .map(([k, t]) => ({ [key]: k, tokens: t.total, cost: r6(t.cost), turns: t.turns, share: share(t.cost, t.total) }));
-  const tot = (t: Tot) => ({ input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write, total: t.total, turn_cost: r6(t.cost), turns: t.turns });
-
-  const cacheDen = head.cache_read + head.cache_write + head.input;
-  const contexts = listAgents().filter((a) => a.base_agent_id && !a.retired_at && (a.context_tokens ?? 0) > 0)
-    .sort((a, b) => (b.context_tokens ?? 0) - (a.context_tokens ?? 0)).slice(0, 10).map((a) => {
-      const at = attributionOf(a.id, cache);
-      return { agent_id: a.id, agent: at.role, label: a.label ?? null, context_tokens: a.context_tokens, category: at.category, room: at.item, room_name: at.name };
-    });
-
-  const outliers = all<any>(
-    `SELECT id, agent_id, title, source, turn_cost_usd AS cost, created_at FROM tasks
-     WHERE created_at >= ? AND created_at < ? AND turn_cost_usd IS NOT NULL ORDER BY turn_cost_usd DESC LIMIT 10`,
-    bucketIso(startKey), new Date(at.getTime() + 1000).toISOString(),
-  ).map((t) => {
-    const a = attributionOf(t.agent_id, cache);
-    return { task_id: t.id, agent: a.role, room: a.item, room_name: a.name, category: a.category, cost: r6(t.cost), title: t.title, source: t.source, at: t.created_at };
-  });
-  // The item whose spend grew the most against the previous range (tokens where there is no cost data).
-  let grew: any = null;
-  for (const [list, m] of Object.entries(lists)) {
-    for (const it of m.values()) {
-      const d = head.cost > 0 || prevHead.cost > 0 ? it.cur.cost - it.prevCost : it.cur.total - it.prevTokens;
-      if (d > 0 && (!grew || d > grew.delta)) grew = { list, ...rowOf(it), delta: r6(d) };
+    if (a.category === "workspace") touch(lists.workspaces, a, "workspace", r, bi);
+    else if (a.category === "room") touch(lists.rooms, a, "room", r, bi);
+    else if (a.category === "routine") touch(lists.routines, a, "routine", r, bi);
+    if (a.category === "group") touch(lists.groups, a, "group", r, bi, true);
+    else if (a.group) {
+      const g = getGroup(a.group);
+      touch(lists.groups, { ...a, category: "group", id: a.group, link: link.group(a.group), name: g?.name ?? a.group, deleted: !g, sub: null }, "group", r, bi);
     }
   }
+
+  const since = {
+    tokens: get<{ t: string | null }>(`SELECT MIN(created_at) AS t FROM tasks WHERE input_tokens IS NOT NULL`)?.t ?? null,
+    cost: get<{ t: string | null }>(`SELECT MIN(created_at) AS t FROM tasks WHERE turn_cost_usd IS NOT NULL`)?.t ?? null,
+  };
+  const prevStart = bucketIso(prevKeys[0]);
+  const complete_cost = since.cost !== null && since.cost <= prevStart;
+  const complete_tokens = since.tokens !== null && since.tokens <= prevStart;
+
+  const detail = (t: Tot) => ({ input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write });
+  const itemRow = (it: Item) => ({
+    id: it.a.id, name: it.a.name, deleted: it.a.deleted, sub: it.a.sub, link: it.a.link,
+    cost: r6(it.cur.cost), tokens: it.cur.total, turns: it.cur.turns, detail: detail(it.cur),
+    prev_cost: r6(it.prevCost), prev_tokens: it.prevTokens, spark: it.spark.map(r6), spark_tokens: it.sparkTokens,
+    ...(it.type === "routine" ? {
+      schedule: it.a.schedule ?? null, runs: it.runs, per_run: it.runs ? r6(it.cur.cost / it.runs) : null, runs_per_day: Math.round((it.runs / days) * 10) / 10,
+    } : {}),
+    ...(it.type === "group" ? { chat_cost: r6(it.chat), workspaces_cost: r6(it.cur.cost - it.chat) } : {}),
+  });
+  const top = (m: Map<string, Item>) =>
+    [...m.values()].filter((i) => i.cur.turns > 0).sort((a, b) => b.cur.cost - a.cur.cost || b.cur.total - a.cur.total).map(itemRow);
+  const grouped = (m: Map<string, Tot>, key: string, label: (k: string) => any) =>
+    [...m.entries()].sort((a, b) => b[1].cost - a[1].cost || b[1].total - a[1].total)
+      .map(([k, t]) => ({ [key]: k, ...label(k), cost: r6(t.cost), tokens: t.total, turns: t.turns }));
+
+  const cacheOf = (t: Tot) => pct(t.cache_read, t.cache_read + t.cache_write + t.input);
+  const effOf = (t: Tot, c: number, cc: number) => ({
+    cache_hit: cacheOf(t), cost_per_turn: t.turns ? r6(t.cost / t.turns) : null, compactions: { count: c, cost: r6(cc) },
+  });
+  const contexts = listAgents().filter((a) => a.base_agent_id && !a.retired_at && (a.context_tokens ?? 0) > 0)
+    .sort((a, b) => (b.context_tokens ?? 0) - (a.context_tokens ?? 0)).slice(0, 10).map((a) => ({
+      agent_id: a.id, name: a.name, link: attributionOf(a.id, cache).link, tokens: a.context_tokens,
+      compacted_at: get<{ t: string | null }>(`SELECT MAX(finished_at) AS t FROM tasks WHERE agent_id = ? AND source = 'compact'`, a.id)?.t ?? null,
+    }));
+
+  const outlierRows = all<any>(
+    `SELECT id, agent_id, thread_id, title, ${KIND_SQL} AS kind, turn_cost_usd AS cost, created_at,
+            COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0) AS tokens
+     FROM tasks WHERE created_at >= ? AND created_at < ? AND turn_cost_usd IS NOT NULL ${opts.kind ? `AND ${KIND_SQL} = ?` : ""}
+     ORDER BY turn_cost_usd DESC LIMIT 10`,
+    ...[bucketIso(startKey), until, ...(opts.kind ? [opts.kind] : [])],
+  );
+  const outliers = outlierRows.map((t) => {
+    const a = attributionOf(t.agent_id, cache);
+    return { task_id: t.id, at: t.created_at, agent_id: t.agent_id, agent_name: getAgent(t.agent_id)?.name ?? "", item_name: a.name, kind: t.kind, kind_label: kindLabel(t.kind), cost: r6(t.cost), tokens: t.tokens, title: t.title, thread_id: t.thread_id, link: a.link };
+  });
+
+  const plan = planView(at);
+  const insights = insightsFor({
+    range, at, days, head, prevHead, complete_cost, lists, kinds, kindRole, outlierRows, outliers, plan,
+    cur: effOf(head, eff.compactions, eff.compaction_cost), prev: effOf(prevHead, eff.prev_compactions, eff.prev_compaction_cost), cache,
+    itemRow,
+  });
 
   return {
     range, generated_at: at.toISOString(), from: bucketIso(startKey), bucket: hourly ? "hour" : "day",
-    headline: { ...tot(head), previous: tot(prevHead), change: pct(head.cost - prevHead.cost, prevHead.cost) },
-    series: series.map((s) => ({ ...s, cost: r6(s.cost), by_category: Object.fromEntries(Object.entries(s.by_category).map(([k, v]) => [k, { tokens: v.tokens, cost: r6(v.cost) }])) })),
+    since,
+    headline: {
+      cost: r6(head.cost), tokens: head.total, turns: head.turns, detail: detail(head),
+      prev: { cost: r6(prevHead.cost), tokens: prevHead.total, turns: prevHead.turns, complete_cost, complete_tokens },
+    },
+    series: series.map((s) => ({ start: s.start, by: Object.fromEntries(Object.entries(s.by).map(([k, v]) => [k, { cost: r6(v.cost), tokens: v.tokens }])) })),
     top: { workspaces: top(lists.workspaces), groups: top(lists.groups), routines: top(lists.routines), rooms: top(lists.rooms) },
-    by_kind: grouped(kinds, "kind"),
-    by_role: grouped(roles, "role"),
-    efficiency: {
-      cache_hit_pct: pct(head.cache_read, cacheDen),
-      avg_cost_per_turn: head.turns ? r6(head.cost / head.turns) : null,
-      compactions: eff.compactions, compaction_cost: r6(eff.compaction_cost),
-      top_contexts: contexts,
-    },
-    outliers: { turns: outliers, biggest_riser: grew },
-    data_since: {
-      tokens: get<{ t: string | null }>(`SELECT MIN(created_at) AS t FROM tasks WHERE input_tokens IS NOT NULL`)?.t ?? null,
-      cost: get<{ t: string | null }>(`SELECT MIN(created_at) AS t FROM tasks WHERE turn_cost_usd IS NOT NULL`)?.t ?? null,
-    },
-    plan: planView(bucketIso(startKey)),
+    by_kind: grouped(kinds, "kind", (k) => ({ label: kindLabel(k) })),
+    by_role: grouped(roles, "role", () => ({})),
+    efficiency: { ...effOf(head, eff.compactions, eff.compaction_cost), prev: effOf(prevHead, eff.prev_compactions, eff.prev_compaction_cost), contexts },
+    outliers,
+    insights,
+    plan,
   };
+}
+
+type Ctx = {
+  range: RangeName; at: Date; days: number; head: Tot; prevHead: Tot; complete_cost: boolean;
+  lists: Record<string, Map<string, Item>>; kinds: Map<string, Tot>; kindRole: Map<string, number>;
+  outlierRows: any[]; outliers: any[]; plan: ReturnType<typeof planView>; cache: Map<string, Attribution>;
+  cur: { cache_hit: number | null }; prev: { cache_hit: number | null }; itemRow: (i: Item) => any;
+};
+type Insight = { kind: string; parts: Part[]; value_usd: number | null; link: string | null };
+
+/** "What stands out": the rules of the usage view spec §7, strongest first (the plan limit, then by money), at most 3. */
+function insightsFor(c: Ctx): Insight[] {
+  const out: Insight[] = [];
+  const T = INSIGHT, spend = c.head.cost;
+  const label = { workspaces: "Workspace", groups: "Group", routines: "Routine", rooms: "Task room" } as const;
+  const nameOf = (it: Item) => (it.type === "group" ? `#${it.a.name}` : it.a.name);
+
+  // Limit pace: the weekly window's forecast reaches 100 % before it resets.
+  const wk = c.plan?.windows.find((w) => w.key === "seven_day");
+  if (wk?.forecast_full_at && wk.resets_at) {
+    out.push({ kind: "limit_pace", value_usd: null, link: "#plan", parts: parts(
+      "At this pace the weekly limit runs out ", [fmtWhen(wk.forecast_full_at, true)], ", ", [span(Date.parse(wk.resets_at) - Date.parse(wk.forecast_full_at))], " before it resets.") });
+  }
+
+  // Expensive routine: one with ≥ 10 % of spend, or ≥ $5 a day.
+  const hot = [...c.lists.routines.values()].filter((it) => {
+    const perDay = it.cur.cost / c.days;
+    return it.runs > 0 && ((spend > 0 && it.cur.cost >= T.floor && it.cur.cost / spend >= T.routineShare) || perDay >= T.routinePerDay);
+  }).sort((a, b) => b.cur.cost - a.cur.cost)[0];
+  if (hot) {
+    out.push({ kind: "expensive_routine", value_usd: r6(hot.cur.cost), link: hot.a.link, parts: parts(
+      "Routine ", [hot.a.name], " costs ", [money(hot.cur.cost / hot.runs)], " a run and runs ", [`${Math.round((hot.runs / c.days) * 10) / 10}×`], " a day: ",
+      [`${money(hot.cur.cost / c.days)} a day`], ", ", [`${Math.round((hot.cur.cost / spend) * 100)} %`], " of spend.") });
+  }
+
+  // Waste kind: wake-ups or continuations ≥ 20 %, compactions ≥ 10 % of spend.
+  for (const [kind, min] of [["wake_up", T.wasteShare], ["continuation", T.wasteShare], ["compact", T.compactShare]] as const) {
+    const t = c.kinds.get(kind);
+    if (!t || spend <= 0 || t.cost < T.floor || t.cost / spend < min) continue;
+    const roles = [...c.kindRole.entries()].filter(([k]) => k.startsWith(`${kind}|`)).sort((a, b) => b[1] - a[1]);
+    const total = roles.reduce((s, [, v]) => s + v, 0);
+    out.push({ kind: `waste_${kind}`, value_usd: r6(t.cost), link: `#/usage/${c.range}?kind=${kind}`, parts: parts(
+      `${kindLabel(kind)} were `, [`${Math.round((t.cost / spend) * 100)} %`], " of spend (", [money(t.cost)], ")",
+      ...(roles[0] ? [", mostly ", [roles[0][0].split("|")[1]], ` (${roles[0][1]} of ${total})`] as (string | [string])[] : []), ".") });
+  }
+
+  // Biggest growth: the largest absolute increase, ≥ $5 and ≥ 50 % up (only when the previous range has cost data).
+  if (c.complete_cost) {
+    let best: { it: Item; list: keyof typeof label; d: number } | null = null;
+    for (const [list, m] of Object.entries(c.lists)) for (const it of m.values()) {
+      const d = it.cur.cost - it.prevCost;
+      if (d > 0 && (!best || d > best.d)) best = { it, list: list as keyof typeof label, d };
+    }
+    if (best && best.d >= T.growthMin && best.it.cur.cost >= best.it.prevCost * T.growthFactor) {
+      out.push({ kind: "growth", value_usd: r6(best.d), link: best.it.a.link, parts: parts(
+        `${label[best.list]} `, [nameOf(best.it)], " grew the most: ", [money(best.it.cur.cost)], ", up from ", [money(best.it.prevCost)], ".") });
+    }
+  }
+
+  // Outlier turn: one turn ≥ 5 % of the range's spend.
+  const big = c.outlierRows[0];
+  if (big && spend > 0 && big.cost >= T.floor && big.cost / spend >= T.outlierShare) {
+    const o = c.outliers[0];
+    out.push({ kind: "outlier_turn", value_usd: o.cost, link: o.link, parts: parts(
+      "One turn cost ", [money(big.cost)], " (", [`${Math.round((big.cost / spend) * 100)} %`], " of spend): ", [o.agent_name], `, ${KIND_ONE[big.kind] ?? "a turn"}, ${fmtWhen(big.created_at)}.`) });
+  }
+
+  // Cache drop: hit rate under 90 % and 5 points below the previous range.
+  const { cache_hit: now_ } = c.cur, { cache_hit: was } = c.prev;
+  if (now_ !== null && was !== null && now_ < T.cacheBelow && was - now_ >= T.cacheDrop) {
+    out.push({ kind: "cache_drop", value_usd: null, link: "#efficiency", parts: parts(
+      "Cache hit fell to ", [`${Math.round(now_)} %`], " (from ", [`${Math.round(was)} %`], "): turns cost more than they should.") });
+  }
+
+  // Idle spend: a live room that, in the last 24 h, spent ≥ $5 on wake-ups and nothing else (no owner, helper or report turns).
+  const day = all<any>(
+    `SELECT agent_id, ${KIND_SQL} AS kind, COUNT(*) AS turns, SUM(COALESCE(turn_cost_usd, 0)) AS c FROM tasks
+     WHERE created_at >= ? AND created_at < ? AND finished_at IS NOT NULL GROUP BY agent_id, kind`,
+    new Date(c.at.getTime() - 86400_000).toISOString(), new Date(c.at.getTime() + 1000).toISOString(),
+  );
+  const rooms = new Map<string, { a: Attribution; cost: number; active: boolean }>();
+  for (const r of day) {
+    const a = attributionOf(r.agent_id, c.cache);
+    if ((a.category !== "room" && a.category !== "workspace") || !a.live) continue;
+    const e = rooms.get(a.id) ?? rooms.set(a.id, { a, cost: 0, active: false }).get(a.id)!;
+    if (r.kind === "wake_up" || r.kind === "continuation" || r.kind === "compact") e.cost += r.c; else e.active = true;
+  }
+  const idle = [...rooms.values()].filter((e) => !e.active && e.cost >= T.idleSpend).sort((a, b) => b.cost - a.cost)[0];
+  if (idle) out.push({ kind: "idle_spend", value_usd: r6(idle.cost), link: idle.a.link, parts: parts([idle.a.name], " spent ", [money(idle.cost)], " in 24 h on wake-ups alone, with no new work.") });
+
+  return out.sort((a, b) => (a.kind === "limit_pace" ? -1 : b.kind === "limit_pace" ? 1 : (b.value_usd ?? 0) - (a.value_usd ?? 0))).slice(0, 3);
 }
 
 // --- plan usage ---------------------------------------------------------------------------------------------------
@@ -313,22 +465,33 @@ let probe: () => Promise<PlanReading | null> = probePlan;
 /** Tests replace the live query. */
 export const setPlanProbe = (fn: () => Promise<PlanReading | null>) => { probe = fn; };
 
+const STATE_KEY = "usage_plan_state"; // ok | api_key | error: how the last probe went
+const setState = (v: string) => run(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, STATE_KEY, v);
+
 let polling = false;
-/** Snapshot the plan windows now, if the setting is on and the last snapshot is older than the interval. Never throws. */
+/**
+ * Snapshot the plan windows now, if the setting is on and the last snapshot is older than the interval. `force` (setting just
+ * turned on) only waits a minute. Never throws. A change in the 90 % warning is published as settings.updated (the nav dot).
+ */
 export async function snapshotPlan(force = false): Promise<boolean> {
   if (polling || !usageTracking()) return false;
   const last = get<{ at: string }>(`SELECT MAX(at) AS at FROM usage_snapshots`)?.at;
-  if (!force && last && Date.now() - Date.parse(last) < POLL_MS - 60_000) return false;
+  const gap = force ? 60_000 : POLL_MS - 60_000;
+  if (last && Date.now() - Date.parse(last) < gap) return false;
   polling = true;
+  const before = JSON.stringify(usagePlanAlert());
   try {
     const p = await probe();
-    if (!p) return false;
+    if (!p) { setState("api_key"); return false; }
     run(`INSERT INTO usage_snapshots (at, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at, raw_json) VALUES (?, ?, ?, ?, ?, ?)`,
       now(), p.five_hour_pct, p.five_hour_resets_at, p.seven_day_pct, p.seven_day_resets_at, JSON.stringify(p.raw));
     run(`DELETE FROM usage_snapshots WHERE at < ?`, new Date(Date.now() - 90 * 86400_000).toISOString());
+    setState("ok");
+    if (JSON.stringify(usagePlanAlert()) !== before) publish({ type: "settings.updated", settings: settingsView() } as any);
     return true;
   } catch (e: any) {
     console.error("plan usage snapshot failed:", e?.message ?? e);
+    setState("error");
     return false;
   } finally { polling = false; }
 }
@@ -337,15 +500,40 @@ export async function snapshotPlan(force = false): Promise<boolean> {
 export function startPlanPolling() {
   const timer = setInterval(() => { void snapshotPlan(); }, POLL_MS);
   timer.unref();
-  subscribe((e: any) => { if (e.type === "settings.updated" && e.settings?.usage_tracking) void snapshotPlan(); });
+  subscribe((e: any) => { if (e.type === "settings.updated" && e.settings?.usage_tracking) void snapshotPlan(true); });
   setTimeout(() => { void snapshotPlan(); }, 15_000).unref();
 }
 
-function planView(fromIso: string) {
-  const cols = `at, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at`;
-  const latest = get<any>(`SELECT ${cols} FROM usage_snapshots ORDER BY at DESC LIMIT 1`);
-  if (!latest) return null;
-  return { latest, series: all<any>(`SELECT ${cols} FROM usage_snapshots WHERE at >= ? ORDER BY at`, fromIso) };
+/**
+ * The plan card: windows with their trend (7 days of snapshots) and, for the weekly one, when the last-24 h pace reaches 100 %
+ * before the reset. available false: no plan limits here (API key). reason: api_key, pending (no snapshot yet) or error (the
+ * last probe failed; the windows are the last good reading, checked_at says when).
+ */
+function planView(at: Date) {
+  const state = get<{ value: string }>(`SELECT value FROM meta WHERE key = ?`, STATE_KEY)?.value;
+  const latest = get<{ at: string; raw_json: string }>(`SELECT at, raw_json FROM usage_snapshots ORDER BY at DESC LIMIT 1`);
+  if (state === "api_key") return { available: false, reason: "api_key" as const, checked_at: latest?.at ?? null, windows: [] as any[] };
+  if (!latest) return { available: true, reason: (state === "error" ? "error" : "pending") as "error" | "pending", checked_at: null, windows: [] as any[] };
+  const snaps = all<{ at: string; raw_json: string }>(`SELECT at, raw_json FROM usage_snapshots WHERE at >= ? ORDER BY at`, new Date(at.getTime() - 7 * 86400_000).toISOString())
+    .map((s) => ({ t: Date.parse(s.at), w: new Map(windowsOf(s.raw_json).map((x) => [x.key, x.used_pct])) }));
+  const windows = windowsOf(latest.raw_json).map((w) => {
+    const spark = snaps.map((s) => s.w.get(w.key)).filter((x): x is number => typeof x === "number");
+    return { ...w, spark, ...(w.key === "seven_day" ? forecast(snaps.map((s) => ({ t: s.t, pct: s.w.get(w.key) })), w, at) : {}) };
+  });
+  return { available: true, ...(state === "error" ? { reason: "error" as const } : {}), checked_at: latest.at, windows };
+}
+
+/** Linear pace over the last 24 h (since the last reset: a drop in % starts over); full_at only if it lands before the reset. */
+function forecast(points: { t: number; pct: number | undefined }[], w: { used_pct: number; resets_at: string | null }, at: Date): { forecast_full_at?: string } {
+  const pts = points.filter((p): p is { t: number; pct: number } => typeof p.pct === "number" && p.t >= at.getTime() - 86400_000);
+  let from = pts.length - 1;
+  while (from > 0 && pts[from - 1].pct <= pts[from].pct) from--;
+  const seg = pts.slice(from);
+  if (seg.length < 2 || !w.resets_at) return {};
+  const dt = seg.at(-1)!.t - seg[0].t, dp = seg.at(-1)!.pct - seg[0].pct;
+  if (dt < 3600_000 || dp <= 0) return {};
+  const full = seg.at(-1)!.t + ((100 - seg.at(-1)!.pct) / dp) * dt;
+  return full < Date.parse(w.resets_at) ? { forecast_full_at: new Date(full).toISOString() } : {};
 }
 
 // --- routes -------------------------------------------------------------------------------------------------------
@@ -357,8 +545,9 @@ export function registerUsageRoutes(app: FastifyInstance) {
   });
   app.get("/api/usage", async (req) => {
     if (req.headers[LOCAL_TOKEN_HEADER]) throw Object.assign(new Error("Usage is the owner's to see"), { statusCode: 403 });
-    const range = String((req.query as any)?.range ?? "7d");
+    const q = req.query as any;
+    const range = String(q?.range ?? "7d");
     if (!(range in RANGES)) throw Object.assign(new Error("range must be 24h, 7d or 30d"), { statusCode: 400 });
-    return usageReport(range as RangeName);
+    return { ...usageReport(range as RangeName, { kind: q?.kind ? String(q.kind) : undefined }), plan_alert: usagePlanAlert() };
   });
 }
