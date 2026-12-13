@@ -79,9 +79,12 @@ function place(code: HTMLElement, svg: string | null, fit: boolean) {
     const w = el?.viewBox.baseVal?.width;
     if (el && w && !fit) {
       // On screen: a diagram about the box's width keeps its natural size; a larger one is fitted to the width
-      // (height capped in CSS) and can be opened full size with Expand. The PDF (`fit`) is sized by its print CSS.
+      // (height capped in CSS) when that stays readable (scale >= 0.5, or a tall diagram); a wide, short one keeps
+      // its natural width and scrolls sideways. Expand opens any of them full size. The PDF (`fit`) is sized by its print CSS.
       const avail = box.clientWidth - 24;
+      const h = el.viewBox.baseVal.height;
       if (avail > 0 && w <= avail * 1.1) { el.style.width = `${Math.round(w)}px`; el.style.maxWidth = "100%"; }
+      else if (avail > 0 && avail / w < 0.5 && h <= w) { el.style.width = `${Math.round(w)}px`; el.style.maxWidth = "none"; }
       else { box.classList.add("fitted"); el.style.width = "100%"; }
       const btn = document.createElement("button");
       btn.type = "button";

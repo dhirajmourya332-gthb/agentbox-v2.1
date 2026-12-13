@@ -146,12 +146,13 @@ export function FullScreen({ label, bar, onClose, children }: {
   useEffect(() => { setZoom(fit()); }, [content.size.width, content.size.height]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); onClose(); }
       if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(3, z + 0.25));
       if (e.key === "-") setZoom((z) => Math.max(0.5, z - 0.25));
     };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    // On window (capture) so it runs before a host dialog's own document-level Esc handler (the document reader).
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
   return createPortal(
     <div className="pd-full" role="dialog" aria-modal="true" aria-label={label}>
