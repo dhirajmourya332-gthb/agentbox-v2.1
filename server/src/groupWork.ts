@@ -438,7 +438,7 @@ const TERMINAL = ["done", "failed", "stopped"];
 const clip = (s: string, n = 6000) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 const lastTask = (ids: string[], statuses = TERMINAL) => ids.length ? get<T>(
-  `SELECT * FROM tasks WHERE agent_id IN (${ids.map(() => "?").join(",")}) AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY finished_at DESC, rowid DESC LIMIT 1`, ...ids, ...statuses) : undefined;
+  `SELECT * FROM tasks WHERE source != 'compact' AND agent_id IN (${ids.map(() => "?").join(",")}) AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY finished_at DESC, rowid DESC LIMIT 1`, ...ids, ...statuses) : undefined;
 
 /** The lead's last reply: its latest finished turn's result. */
 const lastReply = (rootId: string) => {

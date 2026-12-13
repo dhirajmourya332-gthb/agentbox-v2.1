@@ -1,0 +1,131 @@
+/**
+ * Group and workspace sessions are compacted like routines' once a turn leaves them at COMPACT_AT_TOKENS: one queued
+ * compact task on the thread the turn ran on, quiet (no group reply, mention, report, note in the group). In-process,
+ * throwaway database, the SDK's query faked (no Claude is run).
+ *
+ *   node --disable-warning=ExperimentalWarning --import tsx --test test/compact-group.test.ts
+ */
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentbox-compact-")));
+const dirs = Object.fromEntries(["data", "agents", "work", "skills", "team", "secrets", "integrations"].map((d) => {
+  fs.mkdirSync(path.join(tmp, d), { recursive: true });
+  return [d, path.join(tmp, d)];
+}));
+const configFile = path.join(tmp, "config.yaml");
+fs.writeFileSync(configFile, `host: lima\naccess: ssh-tunnel\nuser: ${os.userInfo().username}\npaths: { data: ${dirs.data}, work: ${dirs.work}, agents: ${dirs.agents}, skills: ${dirs.skills}, team: ${dirs.team}, secrets: ${dirs.secrets}, integrations: ${dirs.integrations} }\nmodules: { display: false }\n`);
+Object.assign(process.env, {
+  AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
+  AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_WS_IDLE_MS: "100000", NO_COLOR: "1",
+});
+
+const { all, get, run, now, newId } = await import("../src/db.ts");
+const { setPaused } = await import("../src/control.ts");
+const A = await import("../src/agents.ts");
+const G = await import("../src/groups.ts");
+const C = await import("../src/compaction.ts");
+const RU = await import("../src/runner.ts");
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+/** Every turn reads `tokens` of context; a /compact turn emits a compact_boundary. Prompts are recorded. */
+let tokens = 150_000;
+const prompts: string[] = [];
+RU.setQueryForTests(((args: any) => {
+  const p = String(args.prompt);
+  prompts.push(p);
+  return (async function* () {
+    yield { type: "system", subtype: "init", session_id: "s1" };
+    if (p.includes("/compact")) yield { type: "system", subtype: "compact_boundary", compact_metadata: { pre_tokens: tokens, post_tokens: 9000 } };
+    else yield { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Done, nothing to hand on." }], usage: { input_tokens: tokens, output_tokens: 10 } } };
+    yield { type: "result", subtype: "success", session_id: "s1", result: "ok", total_cost_usd: 0 };
+  })();
+}) as any);
+const until = async (fn: () => boolean, ms = 20_000) => {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 30)); }
+};
+const idle = () => !get(`SELECT 1 FROM tasks WHERE status IN ('queued','running')`);
+const compacts = (agentId: string) => all<any>(`SELECT * FROM tasks WHERE agent_id = ? AND source = 'compact'`, agentId);
+
+const mk = (name: string) => A.createAgent({ name, title: name, summary: name, model: "sonnet", instructions: `# ${name}\n`, interview: {} });
+const lead = mk("lead");
+const coder = mk("coder");
+const group = G.createGroup({ name: "g", purpose: "p", members: [lead.id, coder.id], lead: lead.id });
+setPaused(false);
+const groupTurn = (agentId: string) => RU.enqueueTask({ agentId, threadId: group.id, source: "group", title: "turn", prompt: "go", input: null });
+
+test("a group instance's turn ending at 100k+ queues one compact task on the group thread; it stays quiet", async () => {
+  tokens = 150_000;
+  const inst = G.groupInstance(group, coder.id);
+  const msgsBefore = all<any>(`SELECT id FROM messages WHERE thread_id = ?`, group.id).length;
+  const turns = (all<any>(`SELECT id FROM tasks WHERE thread_id = ? AND source = 'group'`, group.id)).length;
+  groupTurn(inst.id);
+  await until(() => compacts(inst.id).length === 1 && idle());
+  const [c] = compacts(inst.id);
+  assert.equal(c.thread_id, group.id);
+  assert.equal(c.status, "done");
+  assert.match(c.prompt, /^\/compact .*acceptance criteria/s);
+  assert.ok(prompts.some((p) => p.startsWith("/compact")));
+  // Only the turn's own reply: the compaction posted nothing (no reply, no "Context compacted" note) and started no turn.
+  const posted = all<any>(`SELECT author, content FROM messages WHERE thread_id = ?`, group.id).slice(msgsBefore);
+  assert.deepEqual(posted.map((m) => m.author), [inst.id]);
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE thread_id = ? AND source = 'group'`, group.id).length, turns + 1);
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE source IN ('result','agent')`).length, 0);
+  assert.equal(get<any>(`SELECT context_tokens FROM agents WHERE id = ?`, inst.id).context_tokens, 9000);
+});
+
+test("below the threshold nothing is queued", async () => {
+  tokens = 99_000;
+  const inst = G.groupInstance(group, lead.id);
+  groupTurn(inst.id);
+  await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, inst.id));
+  assert.equal(compacts(inst.id).length, 0);
+});
+
+test("a workspace helper is compacted on its own thread", async () => {
+  tokens = 150_000;
+  const root = A.spawnInstance(lead.id, { label: "ws", createdBy: `glead:${group.id}`, asLead: true });
+  const helper = A.spawnInstance(coder.id, { label: "ws helper", createdBy: root.id, parentInstanceId: root.id });
+  assert.ok(C.compactsBySize(root) && C.compactsBySize(helper));
+  const thread = A.dmThreadOf(helper.id)!;
+  RU.enqueueTask({ agentId: helper.id, threadId: thread, source: "user", title: "work", prompt: "go", input: null });
+  await until(() => compacts(helper.id).length === 1 && idle());
+  assert.equal(compacts(helper.id)[0].thread_id, thread);
+  assert.equal(compacts(helper.id)[0].status, "done");
+  // The compaction isn't a workspace report: nothing was sent to a launcher.
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE source = 'result'`).length, 0);
+});
+
+test("an instance outside groups and workspaces gets no compaction from this path", async () => {
+  tokens = 150_000;
+  const own = A.spawnInstance(coder.id, { label: "solo", createdBy: "owner", asLead: true });
+  assert.equal(C.compactsBySize(own), false);
+  RU.enqueueTask({ agentId: own.id, threadId: A.dmThreadOf(own.id)!, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, own.id));
+  assert.equal(compacts(own.id).length, 0);
+});
+
+test("routine carriers are left to their routine", async () => {
+  tokens = 150_000;
+  const carrier = A.spawnInstance(coder.id, { label: "routine run", createdBy: "routine:r1", asLead: true });
+  const rlead = A.spawnInstance(lead.id, { label: "routine lead", createdBy: "lead:r1", asLead: true });
+  assert.equal(C.compactsBySize(carrier) || C.compactsBySize(rlead), false);
+  for (const a of [carrier, rlead]) RU.enqueueTask({ agentId: a.id, threadId: A.dmThreadOf(a.id)!, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, rlead.id) && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, carrier.id));
+  assert.equal(compacts(carrier.id).length + compacts(rlead.id).length, 0);
+});
+
+test("no second compaction while one is queued", async () => {
+  tokens = 150_000;
+  const inst = A.spawnInstance(coder.id, { label: "busy ws", createdBy: `glead:${group.id}`, asLead: true });
+  const thread = A.dmThreadOf(inst.id)!;
+  // Two turns queued together: the first ends and queues the compaction behind the second; the second must not queue another.
+  for (const t of ["one", "two"]) RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: t, prompt: "go", input: null });
+  await until(() => idle() && all<any>(`SELECT 1 FROM tasks WHERE agent_id = ? AND source = 'user' AND status = 'done'`, inst.id).length === 2);
+  assert.equal(compacts(inst.id).length, 1);
+});

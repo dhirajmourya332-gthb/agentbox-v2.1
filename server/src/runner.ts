@@ -8,6 +8,7 @@ import { capStep } from "./work.ts";
 import { attachmentsForAgent, displayWithAttachments } from "./uploads.ts";
 import { baseOf, DEFAULT_PER_CREATOR, dmThreadOf, ensureWorkspace, getAgent, homeOf, rootOf, WORK_ROOT, type Agent } from "./agents.ts";
 import { skillExists, skillsOf, syncLinks } from "./skills.ts";
+import { COMPACT_AT_TOKENS, compactsBySize, GROUP_COMPACT_INSTRUCTIONS } from "./compaction.ts";
 import { LIMITS, returnResult, rosterFor, teamServer } from "./team.ts";
 import { linkedSection } from "./linkedWork.ts";
 import { groupLeadNote, workspaceNote } from "./groupWork.ts";
@@ -726,7 +727,8 @@ async function runTask(taskId: string) {
       const c = compacted as { pre_tokens?: number; post_tokens?: number } | null;
       const k = (n?: number) => (n ? `${Math.round(n / 1000)}k` : "?");
       content = c ? `Context compacted: ${k(c.pre_tokens)} → ${k(c.post_tokens)} tokens.` : "Context compaction ran.";
-      postSystemNote(task.thread_id, content);
+      // In a group chat the note would be noise for everyone: skip it there.
+      if (get(`SELECT 1 FROM threads WHERE id = ? AND kind = 'group'`, task.thread_id) === undefined) postSystemNote(task.thread_id, content);
       if (c?.post_tokens) contextTokens = c.post_tokens;
     } else if (task.source === "group" && isNoReply(texts.at(-1) ?? content)) {
       // In a group, a turn that ends with "nothing to add" isn't posted (or routed).
@@ -744,6 +746,7 @@ async function runTask(taskId: string) {
     });
     setStatus(agent.id, "idle");
     afterAgentReply(taskRow(taskId), content);
+    if (task.source !== "compact") compactIfLarge(agent.id, task.thread_id, contextTokens);
   } catch (err: any) {
     for (const s of steps.values()) {
       if (s.status === "running") saveStep({ ...s, status: abort.signal.aborted ? "stopped" : "error", finished_at: now() });
@@ -778,6 +781,17 @@ async function runTask(taskId: string) {
     releaseDisplay(agent.id);
     if (setup) releaseSetupSudo(taskId);
   }
+}
+
+/** A group or workspace conversation that has grown to COMPACT_AT_TOKENS is compacted next (once; it queues like any turn). */
+function compactIfLarge(agentId: string, threadId: string, tokens: number | null) {
+  try {
+    const agent = getAgent(agentId);
+    if (!agent || (tokens ?? 0) < COMPACT_AT_TOKENS || !compactsBySize(agent)) return;
+    if (!get(`SELECT 1 FROM agent_sessions WHERE agent_id = ? AND thread_id = ?`, agentId, threadId)) return;
+    if (get(`SELECT 1 FROM tasks WHERE agent_id = ? AND thread_id = ? AND source = 'compact' AND status = 'queued'`, agentId, threadId)) return;
+    enqueueTask({ agentId, threadId, source: "compact", title: "Compact context", prompt: `/compact ${GROUP_COMPACT_INSTRUCTIONS}`, input: null });
+  } catch (e) { console.error("compact: queue failed", agentId, e); }
 }
 
 /** The SDK's query, replaceable in tests (they can't run Claude). */
