@@ -94,8 +94,10 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
     let alive = true;
     const load = () => api.group(id).then((g) => alive && setOpenTurns(g.openTurns)).catch(() => {});
     load();
-    const off = subscribe((e) => { if (e.type === "task.updated") load(); });
-    return () => { alive = false; off(); };
+    // A burst of task events makes one request, a second after the last.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = subscribe((e) => { if (e.type === "task.updated") { clearTimeout(timer); timer = setTimeout(load, 1000); } });
+    return () => { alive = false; clearTimeout(timer); off(); };
   }, [id, subscribe]);
   const stoppable = Math.max(openTurns, (data?.tasks ?? []).filter((t) => t.status === "running" || t.status === "queued").length);
   const groupProgress = useMemo(() => Object.values(progress ?? {}).filter((x) => x.group_id === id || x.root_id === id), [progress, id]);

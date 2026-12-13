@@ -67,8 +67,10 @@ export function GroupChat({ id }: { id: string }) {
     let alive = true;
     const load = () => api.group(id).then((g) => alive && setOpen(g.openTurns)).catch(() => {});
     load();
-    const off = onEvent((e) => { if (e.type === "task.updated") load(); });
-    return () => { alive = false; off(); };
+    // A burst of task events (any group's) makes one request, a second after the last.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = onEvent((e) => { if (e.type === "task.updated") { clearTimeout(timer); timer = setTimeout(load, 1000); } });
+    return () => { alive = false; clearTimeout(timer); off(); };
   }, [id, onEvent]);
   const stoppable = open > 0 || !!thread?.tasks.some((t) => t.status === "running" || t.status === "queued");
   const stopGroup = () => { api.stopRoom(id).catch(() => {}); };
