@@ -680,7 +680,7 @@ async function runTask(taskId: string) {
     return line ? `${line}\n\n` : "";
   };
 
-  let usage: TurnUsage | undefined;
+  let turnUsage: TurnUsage | undefined;
   const runOnce = async (resume: string | undefined, promptOverride?: string) => {
     const q = queryImpl({
       prompt: clockFor() + (promptOverride ?? (task.source === "group" ? groupPrompt(task, agent) : task.prompt)),
@@ -716,11 +716,11 @@ async function runTask(taskId: string) {
       result = handle(m) ?? result;
       const u = (m as any)?.type === "result" ? (m as any).usage : undefined;
       if (u) {
-        usage ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-        usage.input += Number(u.input_tokens) || 0;
-        usage.output += Number(u.output_tokens) || 0;
-        usage.cacheRead += Number(u.cache_read_input_tokens) || 0;
-        usage.cacheWrite += Number(u.cache_creation_input_tokens) || 0;
+        turnUsage ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        turnUsage.input += Number(u.input_tokens) || 0;
+        turnUsage.output += Number(u.output_tokens) || 0;
+        turnUsage.cacheRead += Number(u.cache_read_input_tokens) || 0;
+        turnUsage.cacheWrite += Number(u.cache_creation_input_tokens) || 0;
       }
     }
     return result;
@@ -777,7 +777,7 @@ async function runTask(taskId: string) {
       result: content,
       error: result?.subtype === "success" ? undefined : String(result?.subtype ?? "unknown"),
       cost: result?.total_cost_usd,
-      usage,
+      usage: turnUsage,
     });
     setStatus(agent.id, "idle");
     afterAgentReply(taskRow(taskId), content);
