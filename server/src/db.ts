@@ -136,6 +136,7 @@ for (const [col, type] of [
   ["from_agent_id", "TEXT REFERENCES agents(id) ON DELETE SET NULL"],
   ["parent_task_id", "TEXT REFERENCES tasks(id) ON DELETE SET NULL"],
   ["depth", "INTEGER NOT NULL DEFAULT 0"],
+  ["recovered_from", "TEXT"], // a follow-up queued after a server restart: the interrupted turn it continues (runner.recoverInterruptedTasks)
   ["input_tokens", "INTEGER"],
   ["output_tokens", "INTEGER"],
   ["cache_read_tokens", "INTEGER"],
@@ -249,10 +250,5 @@ CREATE INDEX IF NOT EXISTS attention_room ON attention(room_id, seen_at);
 `);
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS threads_handoff ON threads(kind, agent_id, peer_agent_id) WHERE kind = 'handoff'`);
 
-// A task that was running when the server stopped can never finish; mark it.
-run(
-  `UPDATE tasks SET status = 'failed', error = 'Interrupted by a server restart', finished_at = ?
-   WHERE status IN ('running', 'queued')`,
-  now(),
-);
+// Tasks left queued or running when the server stopped are recovered at startup (runner.recoverInterruptedTasks).
 run(`UPDATE steps SET status = 'error' WHERE status = 'running'`);

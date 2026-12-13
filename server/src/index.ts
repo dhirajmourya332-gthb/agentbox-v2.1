@@ -16,7 +16,7 @@ import { allDocuments, allowed, contentType, documentsForWork, listDocuments } f
 import { registerTagRoutes } from "./tags.ts";
 import { closeTree, finishTree, roomDocuments, roomMessages, roomView, threadPage, startOwnerWork, workList } from "./work.ts";
 import { migrateToInstances } from "./migrate.ts";
-import { openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, sendToInstanceOrRoom, stopTask, threadView } from "./runner.ts";
+import { recoverInterruptedTasks, openTasksOf, pauseAll, runningCount, agentStatus, currentUsage, resetSession, sendMessage, sendToInstanceOrRoom, stopTask, threadView } from "./runner.ts";
 import { TEMPLATES, coreQuestions, draft, followUps } from "./interview.ts";
 import {
   compactRoutine, createRoutine, deleteRoutine, describeCron, freshRoutine, forgetAgentRoutines, getRoutine, listRoutines, routineRuns, runRoutine, startRoutines,
@@ -705,5 +705,6 @@ try {
 // Loopback only: Lima forwards 127.0.0.1-bound guest ports to the Mac, and nothing else in the VM
 // (e.g. a tailnet interface) should reach the portal.
 await app.listen({ host: "127.0.0.1", port });
+try { const n = recoverInterruptedTasks(); if (n) app.log.info(`restart: ${n} interrupted turns resumed`); } catch (e: any) { app.log.error(`restart: recovery failed: ${e?.message ?? e}`); }
 if (MOBILE) await startMobileGateway(app, mobilePort);
 app.log.info(`config: ${config.source}; modules on: ${Object.entries(publicConfig().modules).filter(([, v]) => v).map(([k]) => k).join(", ")}`);
