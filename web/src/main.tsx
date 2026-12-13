@@ -18,7 +18,6 @@ import { GroupChat, GroupEditor } from "./views/Groups.tsx";
 import { RoutineEditor, RoutinesList } from "./views/Routines.tsx";
 import { RoutineRunPage } from "./views/RoutineRun.tsx";
 import { Activity } from "./views/Activity.tsx";
-import { Usage } from "./views/Usage.tsx";
 import { NewTask } from "./views/NewTask.tsx";
 import { Crews } from "./views/Crews.tsx";
 import { Room } from "./views/Room.tsx";
@@ -29,6 +28,8 @@ import { Settings } from "./views/Settings.tsx";
 import { Integrations } from "./views/Integrations.tsx";
 import { Repos } from "./views/Repos.tsx";
 // The Setup workspace brings xterm.js: loaded on first use.
+// The Usage view (charts and their styles) is loaded when opened: most installs never turn tracking on.
+const Usage = lazy(() => import("./views/Usage.tsx").then((m) => ({ default: m.Usage })));
 const SetupWorkspace = lazy(() => import("./views/SetupWorkspace.tsx").then((m) => ({ default: m.SetupWorkspace })));
 
 /** Clicking a file path anywhere opens it in the reader (Cmd/Ctrl/middle-click still opens a tab). */
@@ -65,7 +66,7 @@ function App() {
       {route.name === "group-settings" && <GroupEditor key={route.id} id={route.id} />}
       {route.name === "new-group" && <GroupEditor />}
       {route.name === "activity" && <Activity />}
-      {route.name === "usage" && <Usage range={route.range} />}
+      {route.name === "usage" && <Suspense fallback={<div className="page" />}><Usage range={route.range} /></Suspense>}
       {route.name === "new-task" && <NewTask key={route.role ?? "any"} roleId={route.role} />}
       {route.name === "room" && <Room key={route.id} id={route.id} msg={route.msg} />}
       {route.name === "documents" && <DocumentsPage />}

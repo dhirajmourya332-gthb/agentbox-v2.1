@@ -3,6 +3,7 @@ import { api, type UsageItem, type UsageReport } from "../api.ts";
 import { go } from "../router.ts";
 import { useStore } from "../store.tsx";
 import { Avatar, Icon } from "../components/ui.tsx";
+import "./usage.css";
 import { Spark, StackedBars, type Bar } from "../components/charts.tsx";
 
 /**

@@ -120,7 +120,7 @@ const rootIn = (env: Env, a: any) => {
   for (let i = 0; i < 20 && cur.parent_instance_id; i++) cur = env.agents.get(cur.parent_instance_id) ?? cur;
   return cur;
 };
-/** groups.ts groupIdOf, on the preloaded maps: the group a tree belongs to, also through a routine a group's agent made. */
+/** Keep in sync with groups.ts groupIdOf (this is it on the preloaded maps): the group a tree belongs to, also through a routine a group's agent made. */
 function groupIn(env: Env, agentId: string, depth = 0): string | null {
   const a = env.agents.get(agentId);
   const by: string = a ? rootIn(env, a).created_by ?? "" : "";
@@ -139,6 +139,8 @@ function attributionOf(agentId: string, env: Env): Attribution {
   const a = env.agents.get(agentId);
   const root = a ? rootIn(env, a) : undefined;
   const by = root?.created_by ?? "";
+  // Setup detection below: keep in sync with setup.ts isSetupAgent (inlined: it reads the DB per call).
+  // Same value as routineRuns.ts routineOfAgent(a.id) ?? by.slice(8): the root's creator is the routine either way.
   const base = a?.base_agent_id ? env.agents.get(a.base_agent_id) : a;
   const rootBase = root?.base_agent_id ? env.agents.get(root.base_agent_id) : root;
   const group = a ? groupIn(env, a.id) : null;
