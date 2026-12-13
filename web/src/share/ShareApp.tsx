@@ -299,7 +299,7 @@ function Shared({ room, live, bump, offline, onPlace }: { room: Room; live: Reco
                   <Avatar name={who?.name ?? "?"} color={who?.color ?? "var(--muted)"} size={28} />
                   <div style={{ minWidth: 0 }}>
                     <div className="msg-meta"><strong>{who?.name ?? "agent"}</strong><span className="hint">{t.status === "queued" ? "queued" : "working"}</span></div>
-                    {text ? <Markdown text={text} streaming /> : <p className="hint">{t.status === "queued" ? "Starts when it's free." : <>Thinking… <Spinner /></>}</p>}
+                    {text ? <Markdown text={text} streaming /> : <p className="hint">{t.status === "queued" ? "Starts when it's free." : <>{t.source === "compact" ? "Compacting context…" : "Thinking…"} <Spinner /></>}</p>}
                   </div>
                 </div>
               );

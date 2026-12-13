@@ -303,9 +303,9 @@ function GroupTimeline({ group, members, lead, data, live }: {
             <div key={t.id} className="msg">
               <Avatar name={a.name} color={a.color} size={28} />
               <div style={{ minWidth: 0 }}>
-                <div className="msg-meta"><strong>{a.name}</strong><span className="hint">replying…</span></div>
+                <div className="msg-meta"><strong>{a.name}</strong><span className="hint">{t.source === "compact" ? "compacting…" : "replying…"}</span></div>
                 {!tracked && <WorkLog task={t} steps={stepsOf(t.id)} />}
-                {text ? <Markdown text={text} streaming home={a.home} /> : <p className="msg-note"><Spinner />Thinking…</p>}
+                {text ? <Markdown text={text} streaming home={a.home} /> : <p className="msg-note"><Spinner />{t.source === "compact" ? "Compacting context…" : "Thinking…"}</p>}
               </div>
             </div>
           );

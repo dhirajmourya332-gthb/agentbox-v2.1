@@ -265,8 +265,8 @@ const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : 
 const iso = (t: number) => new Date(t).toISOString();
 
 function compute(taskId: string, at: number): { p: Progress; summaryAt: number } | null {
-  const task = get<{ id: string; agent_id: string; thread_id: string | null; thread_kind: string | null; status: string; started_at: string | null; created_at: string }>(
-    `SELECT tasks.id, tasks.agent_id, tasks.thread_id, tasks.status, tasks.started_at, tasks.created_at, threads.kind AS thread_kind
+  const task = get<{ id: string; agent_id: string; thread_id: string | null; thread_kind: string | null; source: string | null; status: string; started_at: string | null; created_at: string }>(
+    `SELECT tasks.id, tasks.agent_id, tasks.thread_id, tasks.source, tasks.status, tasks.started_at, tasks.created_at, threads.kind AS thread_kind
      FROM tasks LEFT JOIN threads ON threads.id = tasks.thread_id WHERE tasks.id = ?`, taskId,
   );
   if (!task || task.status !== "running") return null;
@@ -283,7 +283,9 @@ function compute(taskId: string, at: number): { p: Progress; summaryAt: number }
   const lastFinished = ms(times?.f);
 
   let activity: string;
-  if (running) activity = activityFor(running);
+  const compacting = task.source === "compact";
+  if (compacting) activity = "Compacting context";
+  else if (running) activity = activityFor(running);
   else if ((textAt.get(taskId) ?? 0) > Math.max(lastFinished, ms(times?.s))) activity = "Writing reply";
   else activity = "Thinking";
 
@@ -292,7 +294,8 @@ function compute(taskId: string, at: number): { p: Progress; summaryAt: number }
   const lastSign = Math.max(lastStep, heartbeats.get(taskId) ?? 0);
   const idleFor = at - lastSign;
   const shellFor = running?.kind === "shell" ? at - ms(running.started_at) : 0;
-  const stalled = idleFor >= STALL_MS || shellFor >= STALL_MS;
+  // A compaction is one long call with no SDK messages: never stalled (attention.ts skips it too).
+  const stalled = !compacting && (idleFor >= STALL_MS || shellFor >= STALL_MS);
   const prev = cache.get(taskId);
 
   // Summary: for long turns, recomputed at most every SUMMARY_EVERY_MS.
