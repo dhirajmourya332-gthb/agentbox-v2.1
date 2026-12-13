@@ -193,9 +193,10 @@ export type RunDetail = {
 /** server/src/wakeups.ts: a one-time wake-up an agent set for itself. */
 export type Wakeup = {
   id: string; agent_id: string; agent_name: string | null; task_id: string | null; note: string; due_at: string;
-  status: "pending" | "fired" | "cancelled"; created_at: string; done_at: string | null;
+  status: "pending" | "fired" | "cancelled"; created_at: string; done_at: string | null; paused_by?: { id: string; name: string } | null;
 };
 export type Routine = {
+  paused_by?: { id: string; name: string } | null;
   id: string; agent_id: string; thread_id: string; name: string; cron: string; timezone: string; prompt: string;
   enabled: boolean; created_by: string; created_at: string; next_runs: string[]; describe: string; last_run: RoutineRunRow | null;
   instance_id: string | null; context_mode: "continue" | "fresh"; workspace: string | null;

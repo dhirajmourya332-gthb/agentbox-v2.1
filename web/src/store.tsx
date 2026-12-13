@@ -330,7 +330,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const e = JSON.parse(m.data);
         dispatch({ type: "event", e });
         listeners.current.forEach((fn) => { try { fn(e); } catch { /* a view's handler failing mustn't stop the stream */ } });
-        if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted"].includes(e.type)) refreshWork();
+        if (e.type === "group.updated") api.routines().then((r) => dispatch({ type: "routines", routines: r })).catch(() => {}); // "Paused with #group" follows a pause
+      if (["agent.created", "agent.retired", "agent.updated", "agent.status", "task.updated", "agent.deleted"].includes(e.type)) refreshWork();
       };
       ws.onclose = () => {
         dispatch({ type: "connected", value: false });

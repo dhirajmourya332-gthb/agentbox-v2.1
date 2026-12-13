@@ -6,7 +6,7 @@ import { normalizeRules, parseRules, summarizePerms, type RoutineRules } from ".
 import { ensureWorkspace, getAgent, instanceTree, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { currentUsage, enqueueTask, openTasksOf, resetSession } from "./runner.ts";
 import { isGroupPaused, isPaused } from "./control.ts";
-import { groupIdOf } from "./groups.ts";
+import { getGroup, holdingGroupOf, holdingGroupOfRoutine } from "./groups.ts";
 import { runLogged } from "./routineRuns.ts";
 
 /**
@@ -64,6 +64,7 @@ for (const [col, type] of [
 }
 
 export type Routine = {
+  paused_by?: { id: string; name: string } | null;
   id: string; agent_id: string; thread_id: string; name: string; cron: string; timezone: string; prompt: string;
   enabled: boolean; created_by: string; created_at: string;
   next_runs: string[]; describe: string; last_run: any | null;
@@ -111,6 +112,13 @@ export function describeCron(cron: string): string {
 
 // --- store ----------------------------------------------------------------------
 
+/** The paused group holding this routine (its maker's group, or one its role is a member of): shown beside its toggle. */
+function pausedByOf(r: any): { id: string; name: string } | null {
+  const gid = holdingGroupOfRoutine(r);
+  const g = gid && isGroupPaused(gid) ? getGroup(gid) : null;
+  return g ? { id: g.id, name: g.name } : null;
+}
+
 function view(r: any): Routine {
   let next: string[] = [];
   try { next = r.enabled ? validateCron(r.cron, r.timezone) : []; } catch { /* shown as invalid */ }
@@ -124,6 +132,7 @@ function view(r: any): Routine {
     last_run: last ? { ...last, task_status: lastTask?.status ?? null } : null,
     group: group.map((a) => ({ id: a.id, name: a.name, label: a.label, role_id: a.base_agent_id, context_tokens: a.context_tokens ?? null })),
     workspace: inst?.workspace ?? null,
+    paused_by: pausedByOf(r),
     compaction: compactionStatus(r, group),
   };
 }
@@ -320,8 +329,8 @@ export function runRoutine(id: string, trigger: "schedule" | "manual") {
     return logRun(id, trigger, "skipped", busy.id === agent.id ? "The previous run is still going" : `The previous cycle is still going (${busy.name}: ${busy.label})`, null);
   }
   if (isPaused()) return logRun(id, trigger, "skipped", "All agents are paused", null);
-  const gid = groupIdOf(agent.id);
-  if (gid && isGroupPaused(gid)) return logRun(id, trigger, "skipped", "Group paused", null);
+  const gid = holdingGroupOf(agent.id);
+  if (gid) return logRun(id, trigger, "skipped", `Group paused (#${getGroup(gid)?.name ?? gid})`, null);
   const usage = currentUsage();
   if (usage?.status === "rejected" && usage.resetsAt && usage.resetsAt * 1000 > Date.now()) {
     const until = new Date(usage.resetsAt * 1000).toISOString();

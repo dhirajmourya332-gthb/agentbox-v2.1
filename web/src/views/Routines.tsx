@@ -83,7 +83,7 @@ export function RoutinesList() {
                     </span>
                   </a>
                   <span className="routine-next">
-                    {r.enabled ? <>Next {untilText(r.next_runs[0])}</> : <span className="hint">Paused</span>}
+                    {r.enabled && r.paused_by ? <span className="hint">Paused with #{r.paused_by.name}</span> : r.enabled ? <>Next {untilText(r.next_runs[0])}</> : <span className="hint">Paused</span>}
                     <RunState run={r.last_run} />
                   </span>
                   <label className="switch" title={r.enabled ? "Pause" : "Resume"}>
@@ -112,7 +112,7 @@ function Wakeups() {
     let alive = true;
     const load = () => api.wakeups().then((r) => alive && setList(r.wakeups)).catch(() => {});
     load();
-    const off = onEvent((e) => { if (e.type === "wakeup.updated") load(); });
+    const off = onEvent((e) => { if (e.type === "wakeup.updated" || e.type === "group.updated") load(); });
     return () => { alive = false; off(); };
   }, [onEvent]);
   if (!list?.length) return null;
@@ -130,7 +130,7 @@ function Wakeups() {
           </span>
         </a>
         <span className="routine-next">
-          {w.status === "pending" ? <>Wakes {untilText(w.due_at)}</> : <span className="hint">{w.status === "fired" ? `Woke ${relTime(w.done_at ?? w.due_at)}` : "Cancelled"}</span>}
+          {w.status === "pending" && w.paused_by ? <span className="hint">Paused with #{w.paused_by.name}</span> : w.status === "pending" ? <>Wakes {untilText(w.due_at)}</> : <span className="hint">{w.status === "fired" ? `Woke ${relTime(w.done_at ?? w.due_at)}` : "Cancelled"}</span>}
         </span>
         {w.status === "pending" && <button className="btn sm ghost" onClick={() => api.cancelWakeup(w.id).catch(() => {})}>Cancel</button>}
       </div>
