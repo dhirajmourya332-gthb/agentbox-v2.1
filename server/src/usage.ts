@@ -5,10 +5,6 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { FastifyInstance } from "fastify";
 import { all, get, now, run } from "./db.ts";
 import { LOCAL_TOKEN_HEADER } from "./access.ts";
-import { getAgent, listAgents, rootOf } from "./agents.ts";
-import { getGroup, groupIdOf } from "./groups.ts";
-import { routineOfAgent } from "./routineRuns.ts";
-import { isSetupAgent } from "./setup.ts";
 import { publish, subscribe } from "./bus.ts";
 import { usageTracking, settingsView, usagePlanAlert } from "./settings.ts";
 import { windowsOf } from "./planWindows.ts";
@@ -104,35 +100,70 @@ const link = {
  * glead:<gid> → workspace (and it rolls up into group gid), the setup agent → setup, anything else → a task room (the root tree).
  * groupIdOf also rolls up a routine a group made. Cached per report.
  */
-function attributionOf(agentId: string, cache: Map<string, Attribution>): Attribution {
-  const hit = cache.get(agentId);
+type Env = {
+  attr: Map<string, Attribution>;
+  agents: Map<string, any>;
+  groups: Map<string, { id: string; name: string }>;
+  routines: Map<string, { name: string; cron: string; created_by: string }>;
+};
+/** One read of the agents, groups and routines a report needs (a per-agent lookup costs ~0.5 ms on a big DB, and a report touches hundreds). */
+function makeEnv(): Env {
+  return {
+    attr: new Map(),
+    agents: new Map(all<any>(`SELECT * FROM agents`).map((a) => [a.id, a])),
+    groups: new Map(all<{ id: string; name: string }>(`SELECT id, name FROM threads WHERE kind = 'group'`).map((g) => [g.id, g])),
+    routines: new Map(all<any>(`SELECT id, name, cron, created_by FROM routines`).map((r) => [r.id, r])),
+  };
+}
+const rootIn = (env: Env, a: any) => {
+  let cur = a;
+  for (let i = 0; i < 20 && cur.parent_instance_id; i++) cur = env.agents.get(cur.parent_instance_id) ?? cur;
+  return cur;
+};
+/** Keep in sync with groups.ts groupIdOf (this is it on the preloaded maps): the group a tree belongs to, also through a routine a group's agent made. */
+function groupIn(env: Env, agentId: string, depth = 0): string | null {
+  const a = env.agents.get(agentId);
+  const by: string = a ? rootIn(env, a).created_by ?? "" : "";
+  const gid = by.startsWith("group:") || by.startsWith("glead:") ? by.slice(6) : null;
+  if (gid && env.groups.has(gid)) return gid;
+  if (by.startsWith("routine:") && depth < 5) {
+    const maker = env.routines.get(by.slice(8))?.created_by;
+    if (maker && maker !== "owner") return groupIn(env, maker, depth + 1);
+  }
+  return null;
+}
+
+function attributionOf(agentId: string, env: Env): Attribution {
+  const hit = env.attr.get(agentId);
   if (hit) return hit;
-  const a = getAgent(agentId);
-  const root = a ? rootOf(a) : undefined;
+  const a = env.agents.get(agentId);
+  const root = a ? rootIn(env, a) : undefined;
   const by = root?.created_by ?? "";
-  const base = a?.base_agent_id ? getAgent(a.base_agent_id) : a;
-  const rootBase = root?.base_agent_id ? getAgent(root.base_agent_id) : root;
-  const group = a ? groupIdOf(a.id) : null;
+  // Setup detection below: keep in sync with setup.ts isSetupAgent (inlined: it reads the DB per call).
+  // Same value as routineRuns.ts routineOfAgent(a.id) ?? by.slice(8): the root's creator is the routine either way.
+  const base = a?.base_agent_id ? env.agents.get(a.base_agent_id) : a;
+  const rootBase = root?.base_agent_id ? env.agents.get(root.base_agent_id) : root;
+  const group = a ? groupIn(env, a.id) : null;
   const roomName = root ? root.label || root.name : "(removed)";
   const live = !!root && !root.closed_at && !root.retired_at;
   let r: Attribution;
   if (a && by.startsWith("routine:")) {
-    const id = routineOfAgent(a.id) ?? by.slice(8);
-    const row = get<{ name: string; cron: string }>(`SELECT name, cron FROM routines WHERE id = ?`, id);
+    const id = by.slice(8);
+    const row = env.routines.get(id);
     r = { category: "routine", id, link: row ? link.routine(id) : null, name: row?.name ?? "(deleted routine)", deleted: !row, sub: rootBase?.name ?? null, schedule: row?.cron ?? null, group, role: "", live };
   } else if (by.startsWith("group:")) {
-    const gid = by.slice(6), g = getGroup(gid);
+    const gid = by.slice(6), g = env.groups.get(gid);
     r = { category: "group", id: gid, link: g ? link.group(gid) : null, name: g?.name ?? roomName, deleted: !g, sub: null, group, role: "", live };
   } else if (by.startsWith("glead:")) {
-    const g = group ? getGroup(group) : undefined;
+    const g = group ? env.groups.get(group) : undefined;
     r = { category: "workspace", id: root!.id, link: link.room(root!.id), name: roomName, deleted: false, sub: g ? `#${g.name}` : null, group, role: "", live };
-  } else if (a && isSetupAgent(a)) {
+  } else if (a && (a.builtin === "setup" && !a.base_agent_id || (!!a.base_agent_id && env.agents.get(a.base_agent_id)?.builtin === "setup"))) {
     r = { category: "setup", id: root!.id, link: link.room(root!.id), name: "Setup", deleted: false, sub: null, group: null, role: "", live };
   } else {
     r = { category: "room", id: root?.id ?? agentId, link: root ? link.room(root.id) : null, name: roomName, deleted: !root, sub: `${rootBase?.name ?? ""} · ${live ? "live" : "finished"}`, group, role: "", live };
   }
   r.role = base?.name ?? "";
-  cache.set(agentId, r);
+  env.attr.set(agentId, r);
   return r;
 }
 
@@ -212,7 +243,7 @@ export function usageReport(range: RangeName, opts: { at?: Date; kind?: string }
   const startKey = keys[0];
   const prevIndex = new Set(prevKeys);
   const len = hourly ? 13 : 10;
-  const cache = new Map<string, Attribution>();
+  const cache = makeEnv();
   const until = new Date(at.getTime() + 1000).toISOString();
 
   const rows = all<any>(
@@ -265,7 +296,7 @@ export function usageReport(range: RangeName, opts: { at?: Date; kind?: string }
     else if (a.category === "routine") touch(lists.routines, a, "routine", r, bi);
     if (a.category === "group") touch(lists.groups, a, "group", r, bi, true);
     else if (a.group) {
-      const g = getGroup(a.group);
+      const g = cache.groups.get(a.group);
       touch(lists.groups, { ...a, category: "group", id: a.group, link: link.group(a.group), name: g?.name ?? a.group, deleted: !g, sub: null }, "group", r, bi);
     }
   }
@@ -298,7 +329,7 @@ export function usageReport(range: RangeName, opts: { at?: Date; kind?: string }
   const effOf = (t: Tot, c: number, cc: number) => ({
     cache_hit: cacheOf(t), cost_per_turn: t.turns ? r6(t.cost / t.turns) : null, compactions: { count: c, cost: r6(cc) },
   });
-  const contexts = listAgents().filter((a) => a.base_agent_id && !a.retired_at && (a.context_tokens ?? 0) > 0)
+  const contexts = [...cache.agents.values()].filter((a) => a.base_agent_id && !a.retired_at && (a.context_tokens ?? 0) > 0)
     .sort((a, b) => (b.context_tokens ?? 0) - (a.context_tokens ?? 0)).slice(0, 10).map((a) => ({
       agent_id: a.id, name: a.name, link: attributionOf(a.id, cache).link, tokens: a.context_tokens,
       compacted_at: get<{ t: string | null }>(`SELECT MAX(finished_at) AS t FROM tasks WHERE agent_id = ? AND source = 'compact'`, a.id)?.t ?? null,
@@ -313,7 +344,7 @@ export function usageReport(range: RangeName, opts: { at?: Date; kind?: string }
   );
   const outliers = outlierRows.map((t) => {
     const a = attributionOf(t.agent_id, cache);
-    return { task_id: t.id, at: t.created_at, agent_id: t.agent_id, agent_name: getAgent(t.agent_id)?.name ?? "", item_name: a.name, kind: t.kind, kind_label: kindLabel(t.kind), cost: r6(t.cost), tokens: t.tokens, title: t.title, thread_id: t.thread_id, link: a.link };
+    return { task_id: t.id, at: t.created_at, agent_id: t.agent_id, agent_name: cache.agents.get(t.agent_id)?.name ?? "", item_name: a.name, kind: t.kind, kind_label: kindLabel(t.kind), cost: r6(t.cost), tokens: t.tokens, title: t.title, thread_id: t.thread_id, link: a.link };
   });
 
   const plan = planView(at);
@@ -344,7 +375,7 @@ export function usageReport(range: RangeName, opts: { at?: Date; kind?: string }
 type Ctx = {
   range: RangeName; at: Date; days: number; head: Tot; prevHead: Tot; complete_cost: boolean;
   lists: Record<string, Map<string, Item>>; kinds: Map<string, Tot>; kindRole: Map<string, number>;
-  outlierRows: any[]; outliers: any[]; plan: ReturnType<typeof planView>; cache: Map<string, Attribution>;
+  outlierRows: any[]; outliers: any[]; plan: ReturnType<typeof planView>; cache: Env;
   cur: { cache_hit: number | null }; prev: { cache_hit: number | null }; itemRow: (i: Item) => any;
 };
 type Insight = { kind: string; parts: Part[]; value_usd: number | null; link: string | null };

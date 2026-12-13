@@ -3,6 +3,7 @@
   --bg: #0E0F12; --surface: #15171C; --raised: #1C1F26; --line: #2A2E38; --line-strong: #3A4050;
   --text: #E7E9EE; --muted: #9AA3B2; --accent: #8AB4FF; --accent-ink: #0E0F12;
   --ok: #5BD69A; --warn: #F2B45A; --bad: #FF7A7A;
+  --use-routines: #8AB4FF; --use-groups: #B79CFF; --use-workspaces: #4FD1C5; --use-rooms: #F2B45A; --use-setup: #9AA3B2;
   --sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --r-card: 8px; --r-ctl: 6px;
@@ -13,6 +14,7 @@
     --bg: #F7F7F8; --surface: #FFFFFF; --raised: #F0F1F3; --line: #E2E4E8; --line-strong: #CDD1D8;
     --text: #16181D; --muted: #5B6474; --accent: #2F5BD3; --accent-ink: #FFFFFF;
     --ok: #13804B; --warn: #A15C00; --bad: #C3282D;
+    --use-routines: #2F5BD3; --use-groups: #7048D8; --use-workspaces: #0F8B80; --use-rooms: #B26A00; --use-setup: #5B6474;
     --term-bg: #FBFBFC; --term-fg: #16181D; --term-sel: rgba(47, 91, 211, .22);
     color-scheme: light;
 }
@@ -21,6 +23,7 @@
     --bg: #F7F7F8; --surface: #FFFFFF; --raised: #F0F1F3; --line: #E2E4E8; --line-strong: #CDD1D8;
     --text: #16181D; --muted: #5B6474; --accent: #2F5BD3; --accent-ink: #FFFFFF;
     --ok: #13804B; --warn: #A15C00; --bad: #C3282D;
+    --use-routines: #2F5BD3; --use-groups: #7048D8; --use-workspaces: #0F8B80; --use-rooms: #B26A00; --use-setup: #5B6474;
     --term-bg: #FBFBFC; --term-fg: #16181D; --term-sel: rgba(47, 91, 211, .22);
     color-scheme: light;
   }
@@ -1569,6 +1572,9 @@ input.text.tag-input { width: 110px; height: 24px; min-height: 24px; padding: 0 
 .todo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .todo .approval-actions { flex-wrap: wrap; }
 .todo-source { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* Usage view (views/Usage.tsx, components/charts.tsx; the rest is in views/usage.css, loaded with that chunk) */
+.use-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; }
 
 /* Mermaid diagrams in Markdown: wide ones scroll inside their box */
 .prose .mermaid-box { overflow-x: auto; margin: 0 0 .8em; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-ctl); }

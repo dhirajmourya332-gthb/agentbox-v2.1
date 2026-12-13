@@ -41,6 +41,26 @@ export function Settings() {
     }
   }
 
+  const { usageTracking } = useStore();
+  const [usagePending, setUsagePending] = useState<boolean | null>(null);
+  const [usageBusy, setUsageBusy] = useState(false);
+  const [usageSaved, setUsageSaved] = useState<boolean | null>(null);
+  async function setUsage(value: boolean) {
+    setUsageBusy(true);
+    setUsagePending(value);
+    setError(null);
+    setUsageSaved(null);
+    try {
+      setS(await api.saveSettings({ usage_tracking: value }));
+      setUsageSaved(value);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setUsagePending(null);
+      setUsageBusy(false);
+    }
+  }
+
   async function save() {
     if (!changed) return;
     setBusy(true);
@@ -100,6 +120,23 @@ export function Settings() {
           <span className="hint" id="s-group-ws-help">
             Workspaces a group launches are listed in Work next to your own tasks. Turn this off to reach them from the group's Workspaces
             button instead. Ones waiting on you stay in Work. Nothing is deleted.
+          </span>
+        </div>
+
+        <div className="field">
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <label htmlFor="s-usage" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
+              <input id="s-usage" type="checkbox" aria-describedby="s-usage-help" checked={usagePending ?? usageTracking}
+                disabled={!s} onChange={(e) => { if (!usageBusy) setUsage(e.target.checked); }} />
+              Track token usage
+            </label>
+            <span className="hint" role="status">
+              {usageSaved === null ? "" : <>Saved. {usageSaved && <a href="#/usage">Open Usage</a>}</>}
+            </span>
+          </div>
+          <span className="hint" id="s-usage-help">
+            Adds a Usage page with what your agents spend in tokens and estimated cost, by workspace, group, routine and task, with trends.
+            While it's on, agentbox also checks your Claude plan limits every 15 minutes. Turning it off hides the page; nothing is deleted.
           </span>
         </div>
       </div>

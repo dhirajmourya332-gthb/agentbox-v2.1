@@ -10,6 +10,7 @@ export type Route =
   | { name: "new-group" }
   | { name: "routines" }
   | { name: "activity" }
+  | { name: "usage"; range?: "24h" | "7d" | "30d" }
   | { name: "new-task"; role?: string }
   | { name: "room"; id: string; msg?: string }
   | { name: "documents" }
@@ -51,6 +52,7 @@ export function parse(hash: string): Route {
   if (parts[0] === "skills" && parts[1]) return { name: "skill", skill: parts[1] };
   if (parts[0] === "skills") return { name: "skills" };
   if (parts[0] === "activity") return { name: "activity" };
+  if (parts[0] === "usage") return { name: "usage", range: parts[1] === "24h" || parts[1] === "7d" || parts[1] === "30d" ? parts[1] : undefined };
   if (parts[0] === "crews") return { name: "crews" };
   if (parts[0] === "integrations") return { name: "integrations" };
   if (parts[0] === "repos") return { name: "repos", repo: parts[1] };
@@ -82,6 +84,7 @@ export function href(r: Route): string {
     case "new-skill": return "#/skills/new";
     case "draft": return `#/skills/drafts/${r.id}`;
     case "setup": return r.id ? `#/helper/${r.id}` : "#/helper";
+    case "usage": return r.range ? `#/usage/${r.range}` : "#/usage";
     case "repos": return r.repo ? `#/repos/${r.repo}` : "#/repos";
     default: return `#/${r.name}`;
   }

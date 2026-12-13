@@ -355,6 +355,29 @@ export type BenchStatus = {
 };
 
 /** The owner's settings (server/src/settings.ts). */
+export type UsageCat = "routines" | "groups" | "workspaces" | "rooms" | "setup";
+export type UsageDetail = { input: number; output: number; cache_read: number; cache_write: number };
+export type UsageItem = {
+  id: string; name: string; deleted: boolean; sub: string | null; link: string | null; cost: number; tokens: number; turns: number; detail: UsageDetail;
+  prev_cost: number; prev_tokens: number; spark: number[]; spark_tokens: number[];
+  schedule?: string | null; runs?: number; per_run?: number | null; runs_per_day?: number; chat_cost?: number; workspaces_cost?: number;
+};
+export type UsageEff = { cache_hit: number | null; cost_per_turn: number | null; compactions: { count: number; cost: number } };
+export type UsagePlanWindow = { key: string; label: string; used_pct: number; resets_at: string | null; spark: number[]; forecast_full_at?: string };
+export type UsageReport = {
+  range: "24h" | "7d" | "30d"; generated_at: string; from: string; bucket: "hour" | "day";
+  since: { tokens: string | null; cost: string | null };
+  headline: { cost: number; tokens: number; turns: number; detail: UsageDetail; prev: { cost: number; tokens: number; turns: number; complete_cost: boolean; complete_tokens: boolean } };
+  series: { start: string; by: Record<UsageCat, { cost: number; tokens: number }> }[];
+  top: Record<"workspaces" | "groups" | "routines" | "rooms", UsageItem[]>;
+  by_kind: { kind: string; label: string; cost: number; tokens: number; turns: number }[];
+  by_role: { role: string; cost: number; tokens: number; turns: number }[];
+  efficiency: UsageEff & { prev: UsageEff; contexts: { agent_id: string; name: string; link: string | null; tokens: number; compacted_at: string | null }[] };
+  outliers: { task_id: string; at: string; agent_id: string; agent_name: string; item_name: string; kind: string; kind_label: string; cost: number; tokens: number; title: string; thread_id: string | null; link: string | null }[];
+  insights: { kind: string; parts: { text: string; strong?: boolean }[]; value_usd: number | null; link: string | null }[];
+  plan: { available: boolean; reason?: "api_key" | "pending" | "error"; checked_at: string | null; windows: UsagePlanWindow[] };
+  plan_alert: { key: string; label: string; used_pct: number } | null;
+};
 export type Settings = { show_group_workspaces: boolean; usage_tracking: boolean; usage_plan_alert: { key: string; label: string; used_pct: number } | null; max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number };
 
 /** An API error with what the server attached (409s from repos carry `detail`). */
@@ -459,6 +482,7 @@ export const api = {
   control: () => call<{ paused: boolean; display: DisplayHolder; running: number }>("GET", "/api/control"),
   takeDisplay: () => call("POST", "/api/display/take"),
   releaseDisplay: () => call("POST", "/api/display/release"),
+  usage: (range: string, kind?: string) => call<UsageReport>("GET", `/api/usage?range=${range}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`),
   activity: (agent?: string) => call<ActivityItem[]>("GET", `/api/activity${agent ? `?agent=${agent}` : ""}`),
   graph: (since: string) => call<{ edges: GraphEdge[] }>("GET", `/api/graph?since=${encodeURIComponent(since)}`),
   health: () => call<any>("GET", "/api/health"),
@@ -559,7 +583,7 @@ export const api = {
   // Device admin always sends a JSON body: the server requires it (it forces a CORS preflight).
   devices: () => call<{ pending: Device[]; active: Device[] }>("GET", "/api/devices"),
   settings: () => call<Settings>("GET", "/api/settings"),
-  saveSettings: (change: Partial<Pick<Settings, "max_live_tasks" | "show_group_workspaces">>) => call<Settings>("PUT", "/api/settings", change),
+  saveSettings: (change: Partial<Pick<Settings, "max_live_tasks" | "show_group_workspaces" | "usage_tracking">>) => call<Settings>("PUT", "/api/settings", change),
   newPairing: () => call<Pairing>("POST", "/api/devices/pairings", {}),
   cancelPairing: () => call("DELETE", "/api/devices/pairings", {}),
   approveDevice: (id: string) => call("POST", `/api/devices/${id}/approve`, {}),
