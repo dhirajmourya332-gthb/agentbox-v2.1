@@ -113,6 +113,7 @@ test("pause with stopRunning aborts a running turn in the group, not outside it"
   const out = queue(outside.id);
   await until(() => status(inside.id) === "running" && status(out.id) === "running");
   assert.equal(G.runningTurns(group.id), 1, "counts the group's tree, not outside work");
+  assert.equal(G.openTurns(group.id), 1);
   G.pauseGroup(group.id);
   await until(() => status(inside.id) === "stopped");
   assert.equal(status(out.id), "running");
@@ -130,6 +131,7 @@ test("keep running: the running turn is left alone, new ones are held", async ()
   const next = queue(helper.id);
   await settle();
   assert.equal(status(first.id), "running");
+  assert.deepEqual([G.runningTurns(group.id), G.openTurns(group.id)], [1, 2], "open = running + queued, from a workspace helper alone");
   hang = false;
   RU.stopTask(first.id);
   await until(() => status(first.id) === "stopped");

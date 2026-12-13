@@ -51,7 +51,7 @@ import { ShareButton } from "../components/Share.tsx";
 import { DepartmentsPanel, useDepartments } from "../components/Departments.tsx";
 
 export function GroupChat({ id }: { id: string }) {
-  const { groups, agents, everyone, threads, live, loadThread, progress } = useStore();
+  const { groups, agents, everyone, threads, live, loadThread, progress, onEvent } = useStore();
   const group = groups.find((g) => g.id === id);
   const thread = threads[id];
   useSeenRoom(id);
@@ -61,7 +61,16 @@ export function GroupChat({ id }: { id: string }) {
   }, [id, loadThread]);
 
   const running = thread?.tasks.filter((t) => t.status === "running") ?? [];
-  const stoppable = !!thread?.tasks.some((t) => t.status === "running" || t.status === "queued");
+  // Stop covers the whole group (its workspaces too), so ask the server how much is open; the chat's own tasks count at once.
+  const [open, setOpen] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.group(id).then((g) => alive && setOpen(g.openTurns)).catch(() => {});
+    load();
+    const off = onEvent((e) => { if (e.type === "task.updated") load(); });
+    return () => { alive = false; off(); };
+  }, [id, onEvent]);
+  const stoppable = open > 0 || !!thread?.tasks.some((t) => t.status === "running" || t.status === "queued");
   const stopGroup = () => { api.stopRoom(id).catch(() => {}); };
   useEscToStop(stoppable, stopGroup);
   const [docs, setDocs] = useState(false);

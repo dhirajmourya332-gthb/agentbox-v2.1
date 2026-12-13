@@ -23,7 +23,7 @@ import {
   updateRoutine, validateCron,
 } from "./routines.ts";
 import { checkReplyTo } from "./replies.ts";
-import { continueGroup, createGroup, deleteGroup, getGroup, listGroups, pauseGroup, postAsOwner, runningTurns, resumeGroup, updateGroup } from "./groups.ts";
+import { continueGroup, createGroup, deleteGroup, getGroup, listGroups, pauseGroup, postAsOwner, openTurns, runningTurns, resumeGroup, updateGroup } from "./groups.ts";
 import {
   approveDraft, deleteSkill, ensureBuiltinSkill, ensureSeedSkill, getDraft, getSkill, listDrafts, listSkills, rejectDraft, saveSkill, seedSkills,
   setAgentSkills, setSkillAgents, skillsOf,
@@ -499,7 +499,7 @@ app.get("/api/groups", async () => listGroups());
 app.get("/api/groups/:id", async (req) => {
   const g = getGroup((req.params as any).id);
   if (!g) throw new HttpError(404, "No such group");
-  return { ...g, runningTurns: runningTurns(g.id) };
+  return { ...g, runningTurns: runningTurns(g.id), openTurns: openTurns(g.id) };
 });
 app.post("/api/groups", async (req) => createGroup(groupInput(req.body)));
 app.put("/api/groups/:id", async (req) => updateGroup((req.params as any).id, groupInput(req.body)));
