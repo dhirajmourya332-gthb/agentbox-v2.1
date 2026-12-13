@@ -160,7 +160,7 @@ export function GroupChat({ id }: { id: string }) {
       )}
       {group.paused && !group.pausedAt && (
         <div className="paused-bar" role="status">
-          Paused after 12 agent replies since your last message, so agents can't loop without you.
+          Paused after {group.turnLimit} agent replies since your last message, so agents can't loop without you.
           <button className="btn sm" onClick={() => api.continueGroup(id)}>Continue</button>
           <span className="hint">or send a message</span>
         </div>
