@@ -23,12 +23,13 @@ Object.assign(process.env, {
   AGENTBOX_PROGRESS_TICK_MS: "3600000", NO_COLOR: "1",
 });
 
-const { all, get } = await import("../src/db.ts");
+const { all, get, run } = await import("../src/db.ts");
 const { setPaused } = await import("../src/control.ts");
 const DL = await import("../src/deadlines.ts");
 const WK = await import("../src/wakeups.ts");
 const RT = await import("../src/routines.ts");
 const WORK = await import("../src/work.ts");
+const GRP = await import("../src/groups.ts");
 const { stopRoom } = await import("../src/stopRoom.ts");
 const A = await import("../src/agents.ts");
 const RU = await import("../src/runner.ts");
@@ -142,4 +143,35 @@ test("stopping room A leaves room B running", async () => {
   assert.equal(status(b.lq.id), "queued");
   stopRoom(b.l.id);
   await until(() => open(b.ids).length === 0);
+});
+
+test("a group's stop also stops its workspaces (lead, helper, routines) and the routines' own instances", async () => {
+  const group = GRP.createGroup({ name: "crew", purpose: "p", members: [lead.id], lead: lead.id });
+  const gi = GRP.groupInstance(group, lead.id);
+  const gt = RU.enqueueTask({ agentId: gi.id, threadId: group.id, source: "message", title: "group work", prompt: "work", input: null });
+  // a workspace the group launched: its lead and helper, each running and queued
+  const wl = A.spawnInstance(lead.id, { label: "WS", createdBy: `glead:${group.id}`, asLead: true });
+  run(`INSERT INTO group_workspaces (id, group_id, root_id, item_id, title, created_at) VALUES ('gw1', ?, ?, 'i1', 'WS', ?)`, group.id, wl.id, new Date().toISOString());
+  const wh = A.spawnInstance(coder.id, { label: "WS helper", createdBy: wl.id, parentInstanceId: wl.id });
+  const t1 = turn(wl.id, { title: "ws lead" });
+  const t2 = turn(wh.id, { source: "agent", from: wl.id, title: "ws helper" });
+  const rt = RT.createRoutine({ agent_id: coder.id, name: "ws nightly", cron: "0 3 * * *", timezone: "UTC", prompt: "ping", enabled: true }, wh.id);
+  const ri = A.getAgent(RT.getRoutine(rt.id)!.instance_id!)!;
+  const t3 = turn(ri.id, { title: "routine run" });
+  await until(() => [gt, t1, t2, t3].every((t) => status(t.id) === "running"));
+  const q1 = turn(wl.id, { title: "q1" });
+  const q2 = turn(wh.id, { source: "agent", from: wl.id, title: "q2" });
+  const rw = WK.scheduleWakeup(ri, null, { in_minutes: 5, note: "routine wake" });
+  const all_ = [gi.id, wl.id, wh.id, ri.id];
+  const before = prompts.length;
+  stopRoom(group.id);
+  await until(() => open(all_).length === 0);
+  await settle();
+  for (const t of [gt, t1, t2, t3, q1, q2]) assert.equal(status(t.id), "stopped");
+  assert.equal(RT.getRoutine(rt.id)!.enabled, false);
+  assert.equal(get<any>(`SELECT status FROM wakeups WHERE id = ?`, rw.id).status, "cancelled");
+  assert.deepEqual(prompts.slice(before), [], "nothing ran after the stop");
+  const sys = (th: string) => all<any>(`SELECT content FROM messages WHERE thread_id = ? AND author = 'system'`, th).map((m) => m.content);
+  assert.ok(sys(group.id).some((c) => /^Stopped by you: \d+ turns stopped, \d+ queued cancelled, 1 routine paused\./.test(c)));
+  assert.ok(sys(A.dmThreadOf(wl.id)!).some((c) => /^Stopped from the group/.test(c)));
 });

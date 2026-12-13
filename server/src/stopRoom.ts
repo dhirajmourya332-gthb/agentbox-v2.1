@@ -2,6 +2,7 @@ import { all, get, run } from "./db.ts";
 import { getAgent, instanceTree, listAgents } from "./agents.ts";
 import { postSystemNote, stopTask } from "./runner.ts";
 import { cancelWakeupsOf } from "./wakeups.ts";
+import { muted } from "./groupWork.ts";
 import { pauseRoutinesBy } from "./routines.ts";
 
 /**
@@ -20,16 +21,42 @@ export type StopSummary = { stopped: number; queued: number; routines: number };
 
 const ids = (n: number) => Array.from({ length: n }, () => "?").join(",");
 
-/** The instances a room's Stop covers: a task room's whole tree, or a group's own members (not its workspaces: pause covers those). */
-function scope(rootId: string): { agents: string[]; threadId: string; groupThread?: string } {
-  const g = get<{ id: string }>(`SELECT id FROM threads WHERE id = ? AND kind = 'group'`, rootId);
-  if (g) {
-    const agents = listAgents().filter((a) => a.created_by === `group:${g.id}`).map((a) => a.id);
-    return { agents, threadId: g.id, groupThread: g.id };
+type Scope = { agents: string[]; groupThread?: string; rooms: { rootId: string; agents: Set<string> }[] };
+
+/** Instances of routines created by anyone in `agents` (a routine's own instance and what it started), added until nothing new turns up. */
+function withRoutineInstances(agents: Set<string>) {
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const r of all<{ instance_id: string }>(`SELECT instance_id FROM routines WHERE instance_id IS NOT NULL AND created_by IN (${ids(agents.size)})`, ...agents)) {
+      for (const a of instanceTree(r.instance_id)) if (!agents.has(a.id)) { agents.add(a.id); grew = true; }
+    }
   }
-  const root = getAgent(rootId);
-  if (!root || !root.base_agent_id) throw new Error("No such room");
-  return { agents: instanceTree(rootId).map((a) => a.id), threadId: "" };
+}
+
+/**
+ * What a room's Stop covers: a task room's whole tree, or a group's own members plus every workspace it launched
+ * (each workspace's tree); in both cases the instances of routines created inside.
+ */
+function scope(rootId: string): Scope {
+  const g = get<{ id: string }>(`SELECT id FROM threads WHERE id = ? AND kind = 'group'`, rootId);
+  const all_ = new Set<string>();
+  const rooms: Scope["rooms"] = [];
+  let groupThread: string | undefined;
+  if (g) {
+    groupThread = g.id;
+    for (const a of listAgents()) if (a.created_by === `group:${g.id}`) all_.add(a.id);
+    for (const w of all<{ root_id: string }>(`SELECT root_id FROM group_workspaces WHERE group_id = ?`, g.id)) {
+      const tree = new Set(instanceTree(w.root_id).map((a) => a.id));
+      rooms.push({ rootId: w.root_id, agents: tree });
+      tree.forEach((id) => all_.add(id));
+    }
+  } else {
+    const root = getAgent(rootId);
+    if (!root || !root.base_agent_id) throw new Error("No such room");
+    instanceTree(rootId).forEach((a) => all_.add(a.id));
+  }
+  withRoutineInstances(all_);
+  return { agents: [...all_], groupThread, rooms };
 }
 
 function openTasks(agents: string[], groupThread?: string) {
@@ -40,6 +67,7 @@ function openTasks(agents: string[], groupThread?: string) {
 export function stopRoom(rootId: string): StopSummary {
   const sc = scope(rootId);
   const inside = new Set(sc.agents);
+  for (const room of sc.rooms) muted.add(room.rootId);
   const summary: StopSummary = { stopped: 0, queued: 0, routines: 0 };
   const sweep = () => {
     for (const t of openTasks(sc.agents, sc.groupThread)) {
@@ -62,6 +90,11 @@ export function stopRoom(rootId: string): StopSummary {
   for (const t of tasks.filter((x) => x.status === "running")) {
     const outside = t.source === "agent" && t.from_agent_id && !inside.has(t.from_agent_id);
     if (stopTask(t.id, { quiet: !outside, after: sweep }) === "running") summary.stopped++;
+  }
+  for (const room of sc.rooms) {
+    const hit = tasks.some((t) => room.agents.has(t.agent_id));
+    const th = get<{ id: string }>(`SELECT id FROM threads WHERE kind = 'dm' AND agent_id = ?`, room.rootId)?.id;
+    if (hit && th) postSystemNote(th, "Stopped from the group: everything running or queued here was stopped.");
   }
   const thread = sc.groupThread ?? get<{ id: string }>(`SELECT id FROM threads WHERE kind = 'dm' AND agent_id = ?`, rootId)?.id;
   if (thread) {
