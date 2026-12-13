@@ -211,7 +211,7 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
           jump={(mid) => { setFilter(null); jumpTo(mid); }}>
           <RoomTimeline focus={msg} older={{ has: view.has_more, loading: loadingOlder, load: () => loadOlder(), first: view.messages[0]?.id, count: view.messages.length, error: olderError, start: view.messages[0]?.created_at, noun: "room" }}
             last={view.messages.at(-1)?.id}>
-            <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread}
+            <TimelineEntries msgs={merged.msgs} pending={pending} steps={merged.steps} members={members} byThread={byThread} paused={!!pausedGroup}
               taskById={taskById} visible={visible} />
           </RoomTimeline>
         </ReplyProvider>
@@ -237,10 +237,12 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
  * instances' conversations merged by time, then what's still pending (queued, or running without
  * live progress).
  */
-export function TimelineEntries({ msgs, pending, steps, members, byThread, taskById, visible = () => true, empty = "Nothing here yet." }: {
+export function TimelineEntries({ msgs, pending, steps, members, byThread, taskById, visible = () => true, empty = "Nothing here yet.", paused = false }: {
   msgs: Message[]; pending: Task[]; steps: Step[]; members: InstanceSummary[];
   byThread: Map<string, string>; taskById: Map<string, Task>;
   visible?: (...ids: (string | undefined)[]) => boolean; empty?: string;
+  /** The room's group is paused: queued work waits for the owner. */
+  paused?: boolean;
 }) {
   const { live, everyone, progress } = useStore();
   const member = (instanceId: string | undefined) => members.find((m) => m.id === instanceId);
@@ -298,7 +300,7 @@ export function TimelineEntries({ msgs, pending, steps, members, byThread, taskB
                   <div className="msg-meta">
                     <strong>{a?.name}</strong>
                     <span className="room-tag">{inst.label ?? inst.name}</span>
-                    <span className="hint">{t.status === "queued" ? "up next" : tracked ? "writing…" : "working…"}</span>
+                    <span className="hint">{t.status === "queued" ? (paused ? "replies when you resume" : "up next") : tracked ? "writing…" : "working…"}</span>
                   </div>
                   {t.status === "running" && !tracked && <WorkLog task={t} steps={steps.filter((s) => s.task_id === t.id)} />}
                   {t.status === "running" && (live[t.id] ? <Markdown text={live[t.id]} streaming home={a?.home} /> : <p className="msg-note"><Spinner />Thinking…</p>)}
