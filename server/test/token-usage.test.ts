@@ -71,3 +71,33 @@ test("a result without usage leaves the columns null", async () => {
   const row = await runTurn("None");
   assert.equal(row.input_tokens, null);
 });
+
+test("cost_usd stores each resumed turn's cost, not the SDK's running total", async () => {
+  const totals = [1.5, 2.0, 5.0];
+  let n = 0;
+  RU.setQueryForTests(((_args: any) => {
+    const total = totals[n++];
+    return (async function* () {
+      yield { type: "system", subtype: "init", session_id: "cost-s" };
+      yield { type: "result", subtype: "success", session_id: "cost-s", result: "ok", total_cost_usd: total };
+    })();
+  }) as any);
+  const t = A.spawnInstance(coder.id, { label: "cost", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(t.id)!;
+  const costs: number[] = [];
+  for (const i of [1, 2, 3]) {
+    const task = RU.enqueueTask({ agentId: t.id, threadId: thread, source: "user", title: `t${i}`, prompt: "go" });
+    await until(() => ["done", "failed"].includes(get<any>(`SELECT status FROM tasks WHERE id = ?`, task.id).status));
+    costs.push(get<any>(`SELECT cost_usd FROM tasks WHERE id = ?`, task.id).cost_usd);
+  }
+  assert.deepEqual(costs, [1.5, 0.5, 3.0]);
+  // A new session id starts again from zero.
+  totals.push(0.25);
+  RU.setQueryForTests(((_args: any) => (async function* () {
+    yield { type: "system", subtype: "init", session_id: "cost-s2" };
+    yield { type: "result", subtype: "success", session_id: "cost-s2", result: "ok", total_cost_usd: 0.25 };
+  })()) as any);
+  const task = RU.enqueueTask({ agentId: t.id, threadId: thread, source: "user", title: "t4", prompt: "go" });
+  await until(() => get<any>(`SELECT status FROM tasks WHERE id = ?`, task.id).status === "done");
+  assert.equal(get<any>(`SELECT cost_usd FROM tasks WHERE id = ?`, task.id).cost_usd, 0.25);
+});

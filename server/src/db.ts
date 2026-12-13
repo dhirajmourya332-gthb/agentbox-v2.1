@@ -143,6 +143,8 @@ for (const [col, type] of [
 ] as const) {
   if (!columns("tasks").includes(col)) db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
 }
+// The SDK's cumulative total_cost_usd as of the session's last turn: a turn's cost is the difference (runner.ts turnCost).
+if (!columns("agent_sessions").includes("cost_total")) db.exec(`ALTER TABLE agent_sessions ADD COLUMN cost_total REAL NOT NULL DEFAULT 0`);
 if (!columns("messages").includes("reply_to")) db.exec(`ALTER TABLE messages ADD COLUMN reply_to TEXT`);
 for (const [col, type] of [
   ["purpose", "TEXT"],

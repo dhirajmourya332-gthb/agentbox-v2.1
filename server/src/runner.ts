@@ -217,6 +217,19 @@ export function interruptTask(taskId: string, followUp: string, queued?: (taskId
   return true;
 }
 
+/**
+ * What this turn cost. The SDK's total_cost_usd is cumulative over the session, a resumed one included (sdk.d.ts: "a resumed
+ * or forked session continues from the total its transcript saved"), so tasks.cost_usd stores the difference from the total
+ * recorded after the session's previous turn (kept on agent_sessions, zeroed when the session id changes). A total that
+ * went down (/clear reset it) counts whole.
+ */
+function turnCost(agentId: string, threadId: string, total: number | undefined): number | undefined {
+  if (typeof total !== "number") return undefined;
+  const prev = get<any>(`SELECT cost_total FROM agent_sessions WHERE agent_id = ? AND thread_id = ?`, agentId, threadId)?.cost_total ?? 0;
+  run(`UPDATE agent_sessions SET cost_total = ? WHERE agent_id = ? AND thread_id = ?`, total, agentId, threadId);
+  return total >= prev ? total - prev : total;
+}
+
 /** Token usage of a turn (the SDK's result message), summed over its continuations. */
 export type TurnUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };
 
@@ -584,7 +597,9 @@ async function runTask(taskId: string) {
     sessionId = id;
     run(
       `INSERT INTO agent_sessions (agent_id, thread_id, session_id, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (agent_id, thread_id) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at`,
+       ON CONFLICT (agent_id, thread_id) DO UPDATE SET
+         cost_total = CASE WHEN session_id = excluded.session_id THEN cost_total ELSE 0 END,
+         session_id = excluded.session_id, updated_at = excluded.updated_at`,
       agent.id, task.thread_id, id, now(),
     );
   };
@@ -796,7 +811,7 @@ async function runTask(taskId: string) {
       status: result?.subtype === "success" ? "done" : "failed",
       result: content,
       error: result?.subtype === "success" ? undefined : String(result?.subtype ?? "unknown"),
-      cost: result?.total_cost_usd,
+      cost: turnCost(agent.id, task.thread_id, result?.total_cost_usd),
       usage: turnUsage,
     });
     setStatus(agent.id, "idle");
