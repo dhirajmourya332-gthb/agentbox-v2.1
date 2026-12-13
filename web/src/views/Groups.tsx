@@ -60,6 +60,7 @@ export function GroupChat({ id }: { id: string }) {
     loadThread(id).catch(() => {});
   }, [id, loadThread]);
 
+  const running = thread?.tasks.filter((t) => t.status === "running") ?? [];
   const stoppable = !!thread?.tasks.some((t) => t.status === "running" || t.status === "queued");
   const stopGroup = () => { api.stopRoom(id).catch(() => {}); };
   useEscToStop(stoppable, stopGroup);
