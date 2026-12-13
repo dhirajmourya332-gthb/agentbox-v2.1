@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { fileUrl } from "../api.ts";
+import { withDiagrams } from "./mermaid.ts";
 import { markdownHtml, sanitizeHtml } from "./ui.tsx";
 
 /**
@@ -15,7 +16,7 @@ const base = (name: string) => name.replace(/\.[A-Za-z0-9]{1,8}$/, "");
 
 async function source(path: string, kind: Printable, text: string | null) {
   const raw: string = text ?? await fetch(fileUrl(path)).then((r) => { if (!r.ok) throw new Error(r.statusText); return r.text(); });
-  if (kind === "markdown") return inlineImages(markdownHtml(raw, path.slice(0, path.lastIndexOf("/"))));
+  if (kind === "markdown") return inlineImages(await withDiagrams(markdownHtml(raw, path.slice(0, path.lastIndexOf("/")))));
   if (kind === "html") return sanitizeHtml(raw);
   return `<pre class="pre-doc">${esc(raw)}</pre>`;
 }
