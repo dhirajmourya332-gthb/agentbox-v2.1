@@ -99,6 +99,8 @@ function Glyph({ status }: { status: string }) {
 
 /** One top-level task in Work: a single task, or a task room with its tasks folded under it. */
 function WorkItem({ room, route, mark }: { room: WorkRoom; route: Route; mark?: { mark: Mark; title: string } }) {
+  const { groups } = useStore();
+  const groupPaused = !!groups.find((g) => room.root.created_by === `glead:${g.id}`)?.pausedAt;
   const isRoom = room.members.length > 1;
   const busy = room.members.some((m) => m.status === "working");
   const [open, setOpen] = useRemembered(`work.${room.root.id}`, true);
@@ -116,6 +118,7 @@ function WorkItem({ room, route, mark }: { room: WorkRoom; route: Route; mark?: 
           icon={isRoom ? <span className={`room-dot${busy ? " busy" : ""}`}><Icon name="room" size={12} /></span> : <Glyph status={room.root.status} />}>
           <span className="grow" title={`${room.root.label} · ${room.root.name}`}>{room.root.label ?? room.root.name}</span>
           {mark && <MarkDot mark={mark.mark} title={mark.title} />}
+          {groupPaused && <span className="rail-sub">paused</span>}
           {room.root.tags?.length > 0 && <span className="rail-tags-dots" title={room.root.tags.map((t) => `#${t}`).join(" ")}>
             {room.root.tags.slice(0, 3).map((t) => <span key={t} className="tag-dot" style={{ "--tag-h": tagHue(t) } as React.CSSProperties} />)}
           </span>}
@@ -300,12 +303,14 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
         </Section>
 
         <Section id="groups" label="Groups" defaultOpen={groups.length > 0}
+          badge={groups.some((g) => g.pausedAt) ? <span className="rail-sub" title="Paused by you">{groups.filter((g) => g.pausedAt).length} paused</span> : undefined}
           action={<a className="icon-btn" href="#/groups/new" aria-label="New group" title="New group"><Icon name="plus" /></a>}>
           {groups.map((g) => (
             <RailLink key={g.id} to={{ name: "group", id: g.id }} current={route} icon={<span className="hash" aria-hidden="true">#</span>}>
               <span className="grow">{g.name}</span>
               {marks.get(g.id) && <MarkDot mark={marks.get(g.id)!.mark} title={marks.get(g.id)!.title} />}
-              {g.paused && <span className="badge" title="Paused, waiting for you">!</span>}
+              {g.pausedAt ? <span className="rail-sub" title="Paused by you">paused</span>
+                : g.paused && <span className="badge" title="Paused, waiting for you">!</span>}
             </RailLink>
           ))}
           {groups.length === 0 && <p className="empty">No groups yet.</p>}

@@ -23,7 +23,7 @@ import {
   updateRoutine, validateCron,
 } from "./routines.ts";
 import { checkReplyTo } from "./replies.ts";
-import { continueGroup, createGroup, deleteGroup, getGroup, listGroups, postAsOwner, updateGroup } from "./groups.ts";
+import { continueGroup, createGroup, deleteGroup, getGroup, listGroups, pauseGroup, postAsOwner, runningTurns, resumeGroup, updateGroup } from "./groups.ts";
 import {
   approveDraft, deleteSkill, ensureBuiltinSkill, ensureSeedSkill, getDraft, getSkill, listDrafts, listSkills, rejectDraft, saveSkill, seedSkills,
   setAgentSkills, setSkillAgents, skillsOf,
@@ -33,7 +33,7 @@ import { VoiceError, cleanVoice, transcribeVoice } from "./voice.ts";
 import { AssistantError, askAssistant } from "./assistant.ts";
 import { LiveLimitError, registerSettingsRoutes } from "./settings.ts";
 import { guardApi, registerDeviceAdmin, startMobileGateway } from "./mobile.ts";
-import { createAccess, registerAccessRoutes } from "./access.ts";
+import { createAccess, LOCAL_TOKEN_HEADER, registerAccessRoutes } from "./access.ts";
 import { startPush, wirePush } from "./push.ts";
 import { listProgress, startProgress } from "./progress.ts";
 import { startDurations } from "./durations.ts";
@@ -496,6 +496,11 @@ const groupInput = (b: any) => ({
   members: Array.isArray(b?.members) ? b.members.map(String) : [], lead: b?.lead ? String(b.lead) : null,
 });
 app.get("/api/groups", async () => listGroups());
+app.get("/api/groups/:id", async (req) => {
+  const g = getGroup((req.params as any).id);
+  if (!g) throw new HttpError(404, "No such group");
+  return { ...g, runningTurns: runningTurns(g.id) };
+});
 app.post("/api/groups", async (req) => createGroup(groupInput(req.body)));
 app.put("/api/groups/:id", async (req) => updateGroup((req.params as any).id, groupInput(req.body)));
 app.delete("/api/groups/:id", async (req) => {
@@ -507,6 +512,22 @@ app.post("/api/groups/:id/continue", async (req) => {
   if (!getGroup(id)) throw new HttpError(404, "No such group");
   continueGroup(id);
   return { ok: true };
+});
+
+// Pause one group (groups.ts pauseGroup): the owner's click; agents reach the API with the local token and can't.
+const groupOwnerOnly = (req: any, id: string) => {
+  if (req.headers[LOCAL_TOKEN_HEADER]) throw new HttpError(403, "Pausing a group is the owner's to do");
+  if (!getGroup(id)) throw new HttpError(404, "No such group");
+};
+app.post("/api/groups/:id/pause", async (req) => {
+  const id = (req.params as any).id;
+  groupOwnerOnly(req, id);
+  return pauseGroup(id, (req.body as any)?.stopRunning !== false);
+});
+app.post("/api/groups/:id/resume", async (req) => {
+  const id = (req.params as any).id;
+  groupOwnerOnly(req, id);
+  return resumeGroup(id);
 });
 
 // --- routines -------------------------------------------------------------------

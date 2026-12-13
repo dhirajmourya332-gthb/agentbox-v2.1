@@ -1,8 +1,9 @@
 import { attachmentsForAgent, displayWithAttachments } from "./uploads.ts";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
-import { getAgent, listAgents, spawnInstance, type Agent } from "./agents.ts";
-import { enqueueTask } from "./runner.ts";
+import { getAgent, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
+import { abortRunning, enqueueTask } from "./runner.ts";
+import { releaseGroup } from "./control.ts";
 import { quoteFor, replyMemberOf, withPreview } from "./replies.ts";
 
 /**
@@ -21,7 +22,7 @@ export const isNoReply = (text: string) => text.trim().replace(/[`*.]/g, "") ===
 
 export type Group = {
   id: string; name: string; purpose: string; lead_agent_id: string | null; members: string[];
-  paused: boolean; created_at: string;
+  paused: boolean; /** the owner paused the group: nothing in it runs until resume */ pausedAt: string | null; created_at: string;
 };
 
 export function getGroup(id: string): Group | undefined {
@@ -30,7 +31,7 @@ export function getGroup(id: string): Group | undefined {
   const members = all<{ agent_id: string }>(`SELECT agent_id FROM thread_members WHERE thread_id = ?`, id).map((r) => r.agent_id);
   return {
     id: t.id, name: t.name, purpose: t.purpose ?? "", lead_agent_id: t.lead_agent_id, members,
-    paused: !!t.paused_mentions, created_at: t.created_at,
+    paused: !!t.paused_mentions, pausedAt: t.paused_at ?? null, created_at: t.created_at,
   };
 }
 
@@ -130,6 +131,54 @@ function systemNote(groupId: string, content: string) {
     message.id, message.thread_id, message.author, message.task_id, message.content, message.created_at,
   );
   publish({ type: "message.created", message });
+}
+
+/**
+ * The group a turn belongs to: the group chat's or a workspace's instances (by their root's creator), else a turn on
+ * a group thread (a department request into it), else a routine's instance, by whoever created the routine. Null: none.
+ */
+export function groupIdOf(agentId: string, threadId?: string | null, depth = 0): string | null {
+  const a = getAgent(agentId);
+  const by = a ? rootOf(a).created_by ?? "" : "";
+  const gid = by.startsWith("group:") ? by.slice(6) : by.startsWith("glead:") ? by.slice(6) : null;
+  if (gid && getGroup(gid)) return gid;
+  if (threadId && get(`SELECT 1 FROM threads WHERE id = ? AND kind = 'group'`, threadId)) return threadId;
+  if (by.startsWith("routine:") && depth < 5) {
+    const maker = get<{ created_by: string }>(`SELECT created_by FROM routines WHERE id = ?`, by.slice(8))?.created_by;
+    if (maker && maker !== "owner") return groupIdOf(maker, null, depth + 1);
+  }
+  return null;
+}
+
+/** Every instance in the group's trees (chat, workspaces, their helpers, routines made there): what pausing stops. */
+const agentsOfGroup = (id: string) => new Set(listAgents().filter((a) => groupIdOf(a.id) === id).map((a) => a.id));
+
+/** Turns running right now in the group (its trees and its thread). */
+export function runningTurns(id: string): number {
+  const ids = agentsOfGroup(id);
+  return all<{ agent_id: string; thread_id: string }>(`SELECT agent_id, thread_id FROM tasks WHERE status = 'running'`)
+    .filter((t) => ids.has(t.agent_id) || t.thread_id === id).length;
+}
+
+/** Pause one group: its turns are held from now on (they run on resume), and running ones are stopped unless asked to keep them. */
+export function pauseGroup(id: string, stopRunning = true) {
+  if (!getGroup(id)) throw new Error("No such group");
+  run(`UPDATE threads SET paused_at = COALESCE(paused_at, ?) WHERE id = ?`, now(), id);
+  if (stopRunning) abortRunning(agentsOfGroup(id), id);
+  systemNote(id, `Paused by you${stopRunning ? "" : " (running turns finish first)"}. Nothing in this group runs until you resume it.`);
+  const g = getGroup(id)!;
+  publish({ type: "group.updated", group: g });
+  return g;
+}
+
+export function resumeGroup(id: string) {
+  if (!getGroup(id)) throw new Error("No such group");
+  run(`UPDATE threads SET paused_at = NULL WHERE id = ?`, id);
+  systemNote(id, "Resumed. Work held while paused starts now.");
+  const g = getGroup(id)!;
+  publish({ type: "group.updated", group: g });
+  releaseGroup(id);
+  return g;
 }
 
 /** The member agent's instance for this group's conversation (one per agent per group). */

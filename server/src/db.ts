@@ -144,6 +144,7 @@ for (const [col, type] of [
   ["purpose", "TEXT"],
   ["lead_agent_id", "TEXT REFERENCES agents(id) ON DELETE SET NULL"],
   ["paused_mentions", "TEXT"], // JSON agent ids waiting when a group hit its turn limit
+  ["paused_at", "TEXT"], // the owner paused this group: nothing in it runs until resume (control.ts whenGroupRunning)
 ] as const) {
   if (!columns("threads").includes(col)) db.exec(`ALTER TABLE threads ADD COLUMN ${col} ${type}`);
 }

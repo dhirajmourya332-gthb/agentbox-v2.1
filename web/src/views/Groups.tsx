@@ -1,3 +1,4 @@
+import { PauseControl, ResumeGroupButton } from "../components/Controls.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
 import { AttachButton, AttachmentStrip, useAttachments } from "../components/Attachments.tsx";
 import { MicButton, VoiceStatus, useVoice } from "../components/Voice.tsx";
@@ -59,6 +60,7 @@ export function GroupChat({ id }: { id: string }) {
     loadThread(id).catch(() => {});
   }, [id, loadThread]);
 
+  const running = thread?.tasks.filter((t) => t.status === "running") ?? [];
   const stoppable = !!thread?.tasks.some((t) => t.status === "running" || t.status === "queued");
   const stopGroup = () => { api.stopRoom(id).catch(() => {}); };
   useEscToStop(stoppable, stopGroup);
@@ -92,6 +94,7 @@ export function GroupChat({ id }: { id: string }) {
               </span>
             ))}
           </span>
+          <PauseControl group={group} />
           {stoppable && (
             <button className="btn sm danger" onClick={stopGroup} title="Stop (Esc)">
               <Icon name="stop" size={14} />Stop
@@ -133,7 +136,18 @@ export function GroupChat({ id }: { id: string }) {
         stepsOf={(tid) => thread?.steps.filter((s) => s.task_id === tid) ?? []}
       />
 
-      {group.paused && (
+      {group.pausedAt && (
+        <div className="paused-bar" role="status">
+          <span>
+            <Icon name="pause" size={14} />{" "}
+            {running.length > 0
+              ? `#${group.name} is paused. ${running.length} running turn${running.length > 1 ? "s are" : " is"} finishing; nothing new starts.`
+              : `#${group.name} is paused. Replies, workspace work, routines and wake-ups wait until you resume.`}
+          </span>
+          <ResumeGroupButton group={group} aria={`Resume #${group.name}`} />
+        </div>
+      )}
+      {group.paused && !group.pausedAt && (
         <div className="paused-bar" role="status">
           Paused after 12 agent replies since your last message, so agents can't loop without you.
           <button className="btn sm" onClick={() => api.continueGroup(id)}>Continue</button>
@@ -268,7 +282,7 @@ function GroupTimeline({ group, members, lead, data, live }: {
           const a = everyone.find((x) => x.id === t.agent_id);
           if (!a) return null;
           if (t.status === "queued") {
-            return <p key={t.id} className="system-note"><Avatar name={a.name} color={a.color} size={16} /> {a.name} is up next</p>;
+            return <p key={t.id} className="system-note"><Avatar name={a.name} color={a.color} size={16} />{group.pausedAt && <Icon name="pause" size={12} />} {a.name} {group.pausedAt ? "replies when you resume" : "is up next"}</p>;
           }
           const text = live[t.id];
           // A working member's status lives in the bar below; here only its reply as it's written.
@@ -374,7 +388,7 @@ function GroupComposer({ group, members, lead, reply, onReplyDone }: { group: Gr
       <AttachmentStrip a={att} />
       <VoiceStatus v={voice} />
       <div className={`composer${att.dragging ? " dropping" : ""}`} {...att.dropProps}>
-        <textarea ref={ref} rows={1} value={text} aria-describedby={reply ? "reply-bar-text" : undefined} placeholder={`Message #${group.name} — @ to mention`} aria-label={`Message #${group.name}`}
+        <textarea ref={ref} rows={1} value={text} aria-describedby={reply ? "reply-bar-text" : undefined} placeholder={group.pausedAt ? "Paused: agents reply when you resume" : `Message #${group.name} — @ to mention`} aria-label={`Message #${group.name}`}
           onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={att.onPaste} />
         <AttachButton a={att} />
         <MicButton v={voice} />

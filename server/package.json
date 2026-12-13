@@ -22,6 +22,8 @@
     "test:stop-room": "node --disable-warning=ExperimentalWarning --import tsx --test test/stop-room.test.ts",
     "test:group-workspaces": "node --disable-warning=ExperimentalWarning --import tsx --test test/group-workspaces.test.ts",
     "test:compact-group": "node --disable-warning=ExperimentalWarning --import tsx --test test/compact-group.test.ts",
+    "test:group-pause": "node --disable-warning=ExperimentalWarning --import tsx --test test/group-pause.test.ts",
+    "test:pause-slots": "node --disable-warning=ExperimentalWarning --import tsx --test test/pause-slots.test.ts",
     "test:replies": "node --disable-warning=ExperimentalWarning --import tsx --test test/replies.test.ts",
     "test:todos": "node --disable-warning=ExperimentalWarning --import tsx --test test/todos.test.ts",
     "test:timing": "node --disable-warning=ExperimentalWarning --import tsx --test test/timing.test.ts test/timing-phase3.test.ts",
