@@ -73,7 +73,7 @@ export function whenRunning(): Promise<void> {
 
 const groupWaiters = new Map<string, (() => void)[]>();
 
-export const isGroupPaused = (groupId: string) => !!get(`SELECT 1 FROM threads WHERE id = ? AND kind = 'group' AND paused_at IS NOT NULL`, groupId);
+export const isGroupPaused = (groupId: string | null) => !!groupId && !!get(`SELECT 1 FROM threads WHERE id = ? AND kind = 'group' AND paused_at IS NOT NULL`, groupId);
 
 /** Resolves immediately (no group, or not paused), or when the owner resumes that group. */
 export function whenGroupRunning(groupId: string | null): Promise<void> {

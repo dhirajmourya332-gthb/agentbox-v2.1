@@ -15,7 +15,7 @@ import { departmentNote } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
 import { afterAgentReply, groupIdOf, groupPrompt, isNoReply } from "./groups.ts";
 import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
-import { displayState, releaseDisplay, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
+import { displayState, releaseDisplay, isGroupPaused, isPaused, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
 import fs from "node:fs";
@@ -67,8 +67,19 @@ const chains = new Map<string, Promise<void>>();
 const MAX_RUNNING = Number(process.env.AGENTBOX_MAX_RUNNING ?? 6);
 let runningTurns = 0;
 const waitingForSlot: (() => void)[] = [];
-async function withSlot(fn: () => Promise<void>) {
-  while (runningTurns >= MAX_RUNNING) await new Promise<void>((r) => waitingForSlot.push(r));
+/**
+ * Wait for pause all and the turn's group pause to lift, then for a free slot, and check both again once the slot is
+ * ours: a pause that came while the turn waited for a slot holds it (the slot goes back to the next waiter).
+ */
+async function withSlot(agentId: string, threadId: string, fn: () => Promise<void>) {
+  const held = () => isPaused() || isGroupPaused(groupIdOf(agentId, threadId));
+  for (;;) {
+    await whenRunning();
+    await whenGroupRunning(groupIdOf(agentId, threadId));
+    while (runningTurns >= MAX_RUNNING) await new Promise<void>((r) => waitingForSlot.push(r));
+    if (!held()) break;
+    waitingForSlot.shift()?.();
+  }
   runningTurns++;
   try {
     await fn();
@@ -118,7 +129,7 @@ export function enqueueTask(t: NewTask) {
   }
   publish({ type: "task.updated", task: taskRow(task.id) });
 
-  const next = (chains.get(t.agentId) ?? Promise.resolve()).then(whenRunning).then(() => whenGroupRunning(groupIdOf(t.agentId, t.threadId))).then(() => withSlot(() => runTask(task.id))).catch((err) => {
+  const next = (chains.get(t.agentId) ?? Promise.resolve()).then(() => withSlot(t.agentId, t.threadId, () => runTask(task.id))).catch((err) => {
     console.error("task crashed", task.id, err);
   });
   chains.set(t.agentId, next);
