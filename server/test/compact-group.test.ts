@@ -173,3 +173,19 @@ test("a lead: instance inside a workspace is compacted", async () => {
   await until(() => compacts(wsLead.id).length === 1 && idle());
   assert.equal(compacts(wsLead.id)[0].thread_id, thread);
 });
+
+test("a compaction that leaves the session still large isn't repeated before a real turn", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "stubborn", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(inst.id)!;
+  tokens = 150_000;
+  RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => compacts(inst.id).length === 1 && idle());
+  // Pretend the compaction left 120k: the next turn must not compact first, but its own end (a real turn, still large) may.
+  run(`UPDATE agents SET context_tokens = 120000 WHERE id = ?`, inst.id);
+  tokens = 50_000;
+  prompts.length = 0;
+  RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t2", prompt: "again", input: null });
+  await until(() => idle());
+  assert.equal(compacts(inst.id).length, 1);
+  assert.ok(!prompts[0].startsWith("/compact"));
+});
