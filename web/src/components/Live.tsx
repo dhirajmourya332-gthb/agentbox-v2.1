@@ -77,7 +77,7 @@ function LiveRow({ p, task, steps, label, log }: { p: Progress; task?: Task; ste
       <Main className="live-main" {...(log ? { "aria-expanded": open, onClick: () => setOpen(!open), title: open ? "Hide the work log" : "Show the work log" } : {})}>
         <Avatar name={a?.name ?? "?"} color={a?.color ?? "var(--muted)"} size={20} />
         <span className="live-who">{a?.name ?? "Agent"}{label && <span className="live-task"> · {label}</span>}</span>
-        <span className="live-what" title={p.step ? `${p.step.name}: ${p.step.summary}` : undefined}>
+        <span className="live-what" title={p.step ? `${p.step.name}: ${p.step.summary}` : p.activity === "Compacting context" ? "Summarising the conversation so far to save tokens" : undefined}>
           {stalled && <Icon name="pause" size={12} />}
           {what}
           {!stalled && <span className="live-since"> · {duration(since)}</span>}
