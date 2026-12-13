@@ -23,10 +23,11 @@ Object.assign(process.env, {
   AGENTBOX_PROGRESS_TICK_MS: "3600000", NO_COLOR: "1",
 });
 
-const { all, get } = await import("../src/db.ts");
+const { all, get, run } = await import("../src/db.ts");
 const { setPaused } = await import("../src/control.ts");
 const A = await import("../src/agents.ts");
 const RU = await import("../src/runner.ts");
+const G = await import("../src/groups.ts");
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 /** A fake query: each call answers with the next scripted result. */
@@ -61,7 +62,7 @@ test("the step limit continues the turn in the same session, then finishes", asy
   const row = get<any>(`SELECT * FROM tasks WHERE id = ?`, task.id);
   assert.equal(row.status, "done", row.error);
   assert.equal(prompts.length, 3);
-  assert.equal(prompts[0], "run it");
+  assert.match(prompts[0], /^⏱ Now .*\n\nrun it$/s, "the clock line is put before the prompt");
   assert.match(prompts[1], /reached the step limit.*Carry on where you left off/s);
   assert.deepEqual(notes(thread).filter((n) => /step limit/.test(n)).length, 2);
 });
@@ -76,4 +77,62 @@ test("after 3 continuations it stops, with a reason that says what to do", async
   assert.equal(row.status, "failed");
   assert.equal(prompts.length, 4, "the first run plus 3 continuations");
   assert.match(row.error, /step limit 4 times in a row.*Split the work/);
+});
+
+// Group agent-reply cap: agents @mentioning each other can't loop forever.
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const lead = A.createAgent({ name: "boss", title: "Lead", summary: "leads", model: "sonnet", instructions: "# boss\n", interview: {} });
+const groupTasks = (id: string) => all<any>(`SELECT * FROM tasks WHERE thread_id = ? AND source = 'group'`, id);
+
+/** Each queued turn finishes with a reply that @mentions the other member, until the cap holds one back. */
+async function pingPong(group: any, maxRounds: number) {
+  for (let i = 0; i < maxRounds && !G.getGroup(group.id)!.paused; i++) {
+    const q = all<any>(`SELECT * FROM tasks WHERE thread_id = ? AND status = 'queued'`, group.id);
+    if (!q.length) break;
+    for (const t of q) {
+      await sleep(3);
+      run(`UPDATE tasks SET status = 'done' WHERE id = ?`, t.id);
+      const other = t.agent_id === G.groupInstance(group, coder.id).id ? "boss" : "coder";
+      G.afterAgentReply({ ...t, status: "done" }, `over to @${other}`);
+    }
+  }
+}
+
+test("the default is 20 agent replies since the owner's last message, then the group pauses; the owner's post resets it", async () => {
+  assert.equal(G.TURN_LIMIT, 20);
+  setPaused(true); // queued turns stay queued
+  const group = G.createGroup({ name: "loopy", purpose: "", members: [lead.id, coder.id], lead: lead.id });
+  assert.equal(group.turnLimit, 20);
+  await sleep(3);
+  G.postAsOwner(group.id, "@boss start");
+  await pingPong(group, 40);
+  const g = G.getGroup(group.id)!;
+  assert.equal(g.paused, true, "the 21st turn is held and paused_mentions set");
+  assert.equal(groupTasks(group.id).length, 20);
+  assert.ok(notes(group.id).some((n) => /Paused after 20 agent replies/.test(n)));
+  // the owner posting resets the budget, so agents may reply again
+  await sleep(3);
+  G.postAsOwner(group.id, "@coder carry on");
+  assert.equal(G.getGroup(group.id)!.paused, false);
+  assert.equal(groupTasks(group.id).length, 21);
+  assert.equal(all<any>(`SELECT 1 FROM tasks WHERE thread_id = ? AND status = 'queued'`, group.id).length, 1);
+});
+
+test("a group the owner paused shows pausedAt as well as the turn-limit pause (UIs show only the group-pause bar)", async () => {
+  const group = G.createGroup({ name: "both", purpose: "", members: [lead.id, coder.id], lead: lead.id });
+  await sleep(3);
+  G.postAsOwner(group.id, "@boss start");
+  await pingPong(group, 40);
+  G.pauseGroup(group.id, false);
+  const g = G.getGroup(group.id)!;
+  assert.ok(g.paused && g.pausedAt);
+});
+
+test("AGENTBOX_GROUP_TURN_LIMIT overrides the default; 0 means no cap", () => {
+  assert.equal(G.turnLimitFrom(undefined), 20);
+  assert.equal(G.turnLimitFrom(""), 20);
+  assert.equal(G.turnLimitFrom("abc"), 20);
+  assert.equal(G.turnLimitFrom("-3"), 20);
+  assert.equal(G.turnLimitFrom("5"), 5);
+  assert.equal(G.turnLimitFrom("0"), Infinity);
 });
