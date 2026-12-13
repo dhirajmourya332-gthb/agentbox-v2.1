@@ -13,16 +13,21 @@ import { quoteFor, replyMemberOf, withPreview } from "./replies.ts";
  * own session per group and is shown the messages it missed since its last reply.
  */
 
-// Agent turns per owner message before the group pauses for the owner: none by default (agents stop on
-// their own; nothing should wait on the owner). Set AGENTBOX_GROUP_TURN_LIMIT to bring a cap back.
-export const TURN_LIMIT = Number(process.env.AGENTBOX_GROUP_TURN_LIMIT) > 0 ? Number(process.env.AGENTBOX_GROUP_TURN_LIMIT) : Infinity;
+// Agent turns per owner message before the group pauses for the owner, so @mentions can't loop forever.
+// AGENTBOX_GROUP_TURN_LIMIT overrides the default of 20; 0 means no cap.
+export const DEFAULT_TURN_LIMIT = 20;
+export function turnLimitFrom(env: string | undefined) {
+  if (env === undefined || env.trim() === "" || !(Number(env) >= 0)) return DEFAULT_TURN_LIMIT;
+  return Number(env) > 0 ? Math.floor(Number(env)) || DEFAULT_TURN_LIMIT : Infinity;
+}
+export const TURN_LIMIT = turnLimitFrom(process.env.AGENTBOX_GROUP_TURN_LIMIT);
 /** What an agent replies when it has nothing to add; agentbox posts nothing. */
 export const NO_REPLY = "NO_REPLY";
 export const isNoReply = (text: string) => text.trim().replace(/[`*.]/g, "") === NO_REPLY;
 
 export type Group = {
   id: string; name: string; purpose: string; lead_agent_id: string | null; members: string[];
-  paused: boolean; /** the owner paused the group: nothing in it runs until resume */ pausedAt: string | null; created_at: string;
+  paused: boolean; /** the owner paused the group: nothing in it runs until resume */ pausedAt: string | null; /** agent replies per owner message before it pauses; null = no cap */ turnLimit: number | null; created_at: string;
 };
 
 export function getGroup(id: string): Group | undefined {
@@ -31,7 +36,7 @@ export function getGroup(id: string): Group | undefined {
   const members = all<{ agent_id: string }>(`SELECT agent_id FROM thread_members WHERE thread_id = ?`, id).map((r) => r.agent_id);
   return {
     id: t.id, name: t.name, purpose: t.purpose ?? "", lead_agent_id: t.lead_agent_id, members,
-    paused: !!t.paused_mentions, pausedAt: t.paused_at ?? null, created_at: t.created_at,
+    paused: !!t.paused_mentions, pausedAt: t.paused_at ?? null, turnLimit: Number.isFinite(TURN_LIMIT) ? TURN_LIMIT : null, created_at: t.created_at,
   };
 }
 

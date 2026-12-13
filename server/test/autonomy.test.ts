@@ -133,6 +133,6 @@ test("schedule_wakeup: a one-time wake-up fires once; set on a delegated task, t
   assert.match((await call("schedule_wakeup", { in_minutes: 99, note: "one too many" })).content[0].text, /already have 5/);
 });
 
-test("groups don't pause after a number of replies (no cap unless configured)", () => {
-  assert.equal(GR.TURN_LIMIT, Infinity);
+test("groups pause after 20 agent replies by default (see turn-limit.test.ts)", () => {
+  assert.equal(GR.TURN_LIMIT, 20);
 });

@@ -53,7 +53,7 @@ export type Step = {
   status: "running" | "done" | "error" | "stopped"; started_at: string; finished_at: string | null;
 };
 export type Group = {
-  id: string; name: string; purpose?: string; lead_agent_id?: string | null; members?: string[]; paused: boolean; pausedAt?: string | null; created_at?: string;
+  id: string; name: string; purpose?: string; lead_agent_id?: string | null; members?: string[]; paused: boolean; pausedAt?: string | null; turnLimit?: number | null; created_at?: string;
 };
 /** The latest run on a routine (GET /routines). Not contract G's RoutineRun. */
 export type RoutineLastRun = {

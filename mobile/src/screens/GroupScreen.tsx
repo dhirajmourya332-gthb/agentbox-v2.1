@@ -240,7 +240,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
           )}
           {group.paused && !group.pausedAt && (
             <View style={[st.paused, { backgroundColor: p.surface2 }]}>
-              <T size={13} muted>Paused after 12 agent replies since your last message, so agents can't loop without you. Send a message to continue.</T>
+              <T size={13} muted>Paused after {group.turnLimit} agent replies since your last message, so agents can't loop without you. Send a message to continue.</T>
             </View>
           )}
           <LiveBars entries={liveEntries} steps={data?.steps ?? []} />

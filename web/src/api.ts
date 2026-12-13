@@ -159,6 +159,7 @@ export type Task = {
   /** In a room's list, prompt and result are cut to a preview: the full lengths are here, the full text at GET /api/tasks/:id. */
   prompt_len?: number; result_len?: number;
   result?: string | null; error: string | null; cost_usd?: number | null;
+  input_tokens?: number | null; output_tokens?: number | null; cache_read_tokens?: number | null; cache_write_tokens?: number | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 };
 export type Step = {
@@ -167,7 +168,7 @@ export type Step = {
   started_at: string; finished_at: string | null;
 };
 export type Group = {
-  id: string; name: string; purpose: string; lead_agent_id: string | null; members: string[]; paused: boolean; pausedAt: string | null; created_at: string;
+  id: string; name: string; purpose: string; lead_agent_id: string | null; members: string[]; paused: boolean; pausedAt: string | null; turnLimit: number | null; created_at: string;
 };
 export type Thread = { id: string; kind: "dm" | "handoff" | "group" | "routine"; agent_id: string; peer_agent_id: string | null; name: string | null; last_at: string | null };
 /** A row of a routine's own run log (GET /api/routines/:id). */
