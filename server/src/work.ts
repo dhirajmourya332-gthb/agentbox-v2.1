@@ -4,6 +4,7 @@ import { publish } from "./bus.ts";
 import { KEEP_DONE_MS, dmThreadOf, getAgent, instanceTree, listAgents, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { agentStatus, openTasksOf, sendMessage } from "./runner.ts";
 import { bindRepo, deleteRoomWorktrees, getRepo, roleAllowed } from "./repos.ts";
+import { pauseRoutinesBy } from "./routines.ts";
 import { setGate } from "./plans.ts";
 import { documentsInFolder, documentsForWork } from "./documents.ts";
 import { normalizeTags, tagsOf } from "./tags.ts";
@@ -219,6 +220,7 @@ export function finishTree(rootId: string) {
   const tree = instanceTree(rootId).filter((a) => !a.retired_at);
   const busy = tree.filter((a) => openTasksOf(a.id).length);
   if (busy.length) throw new Error(`Still working: ${busy.map((a) => `${a.name} (${a.label})`).join(", ")}. Stop them first.`);
+  pauseRoutinesBy(tree.map((a) => a.id)); // its routines don't outlive it (the owner can re-enable them)
   for (const a of tree.reverse()) retireReplica(a.id);
   return { finished: tree.length, at: now() };
 }

@@ -162,14 +162,22 @@ export const openTasksOf = (agentId: string) =>
     `SELECT id, title, status FROM tasks WHERE agent_id = ? AND status IN ('running', 'queued') ORDER BY created_at`, agentId,
   );
 
-export function stopTask(taskId: string) {
+/** Turns being stopped by "stop this room": no "was stopped" report goes to their delegator; once they end, `after` runs. */
+const quietStops = new Map<string, (() => void) | undefined>();
+
+/** Stop one turn. `quiet` (a room-wide stop) sends no report to the delegator; `after` runs once an aborted turn has ended. */
+export function stopTask(taskId: string, opts: { quiet?: boolean; after?: () => void } = {}): "queued" | "running" | null {
   const t = taskRow(taskId);
   if (!t) throw new Error("No such task");
   if (t.status === "queued") {
-    finishTask(taskId, { status: "stopped" });
-  } else {
-    aborts.get(taskId)?.abort();
+    finishTask(taskId, { status: "stopped", quiet: opts.quiet });
+    return "queued";
   }
+  const a = aborts.get(taskId);
+  if (!a) return null;
+  if (opts.quiet) quietStops.set(taskId, opts.after);
+  a.abort();
+  return "running";
 }
 
 /** Turns agentbox is stopping because one call hung (interrupt.ts): task id → what to tell the agent in the follow-up turn. */
@@ -745,7 +753,11 @@ async function runTask(taskId: string) {
     if (partial.trim()) postAgentMessage(agent, task, partial);
     const interrupt = interruptions.get(taskId);
     interruptions.delete(taskId);
-    finishTask(taskId, { status: stopped ? "stopped" : "failed", error: stopped ? undefined : String(err?.message ?? err), quiet: !!interrupt });
+    const quiet = stopped && quietStops.has(taskId);
+    const afterStop = quietStops.get(taskId);
+    quietStops.delete(taskId);
+    finishTask(taskId, { status: stopped ? "stopped" : "failed", error: stopped ? undefined : String(err?.message ?? err), quiet: !!interrupt || quiet });
+    if (afterStop) { try { afterStop(); } catch (e) { console.error("stop: cleanup failed", taskId, e); } }
     if (interrupt) {
       try {
         const delegated = task.source === "agent" && task.from_agent_id;
@@ -762,6 +774,7 @@ async function runTask(taskId: string) {
     setStatus(agent.id, stopped ? "idle" : limited ? "limited" : "error");
   } finally {
     aborts.delete(taskId);
+    quietStops.delete(taskId);
     releaseDisplay(agent.id);
     if (setup) releaseSetupSudo(taskId);
   }
@@ -803,7 +816,7 @@ function screenGuard(agent: Agent, taskId: string) {
 
 export { displayState };
 
-function postSystemNote(threadId: string, content: string) {
+export function postSystemNote(threadId: string, content: string) {
   const message = { id: newId(), thread_id: threadId, author: "system", task_id: null, content, created_at: now() };
   run(
     `INSERT INTO messages (id, thread_id, author, task_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,

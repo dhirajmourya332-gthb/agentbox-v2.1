@@ -99,6 +99,7 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const merged = useMemo(() => ({ msgs: view?.messages ?? [], tasks: view?.tasks ?? [], steps: view?.steps ?? [] }), [view]);
   const taskById = useMemo(() => new Map(merged.tasks.map((t) => [t.id, t])), [merged]);
   const running = merged.tasks.filter((t) => t.status === "running");
+  const stoppable = merged.tasks.filter((t) => t.status === "running" || t.status === "queued").length;
 
   const memberIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
   const progressOf = useCallback(
@@ -149,11 +150,11 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
   const rmTab = useRoadmapsTab(root?.id);
 
   const stopAll = useCallback(() => {
-    showDialog("Stop?", `Stop ${running.length} running task${running.length === 1 ? "" : "s"} in this room?`, [
+    showDialog("Stop?", `Stop everything in this room (${running.length} running, ${stoppable - running.length} queued)?`, [
       { text: "Cancel", style: "cancel" },
-      { text: "Stop", style: "destructive", onPress: () => running.forEach((t) => { api.stop(t.id).catch((e: unknown) => showDialog("Couldn't stop", e instanceof Error ? e.message : "")); }) },
+      { text: "Stop", style: "destructive", onPress: () => { api.stopRoom(id).catch((e: unknown) => showDialog("Couldn't stop", e instanceof Error ? e.message : "")); } },
     ]);
-  }, [running]);
+  }, [running, stoppable]);
 
   const finish = useCallback((close: boolean) => {
     if (!root) return;
@@ -185,13 +186,13 @@ export function RoomScreen({ route, navigation }: Props<"Room">) {
       headerRight: () => (
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
           {memberRows.length > 0 && <MemberStack members={memberRows} onPress={() => setSheet(true)} />}
-          {running.length > 0 && <Button small variant="danger" label="Stop" onPress={stopAll} />}
+          {stoppable > 0 && <Button small variant="danger" label="Stop" onPress={stopAll} />}
           {root && !done && <Button small label="Done" onPress={markDone} />}
           {root && done && !root.closed_at && <Button small variant="danger" label="Close" onPress={closeNow} />}
         </View>
       ),
     });
-  }, [navigation, root, done, running.length, stopAll, markDone, closeNow, route.params.title, memberRows]);
+  }, [navigation, root, done, stoppable, stopAll, markDone, closeNow, route.params.title, memberRows]);
 
   if (error && !view) return <Screen style={{ padding: 16 }}><ErrorBox text={error} /></Screen>;
   if (!view || !root) return <Screen style={{ justifyContent: "center" }}><ActivityIndicator color={p.muted} /></Screen>;

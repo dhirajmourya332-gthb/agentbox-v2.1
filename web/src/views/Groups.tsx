@@ -59,8 +59,9 @@ export function GroupChat({ id }: { id: string }) {
     loadThread(id).catch(() => {});
   }, [id, loadThread]);
 
-  const running = thread?.tasks.filter((t) => t.status === "running") ?? [];
-  useEscToStop(running.length > 0, () => running.forEach((t) => api.stop(t.id)));
+  const stoppable = !!thread?.tasks.some((t) => t.status === "running" || t.status === "queued");
+  const stopGroup = () => { api.stopRoom(id).catch(() => {}); };
+  useEscToStop(stoppable, stopGroup);
   const [docs, setDocs] = useState(false);
   const todos = useTodos({ group: id });
   const [side, setSide] = useState<"todos" | "roadmaps" | "workspaces" | "documents" | "departments">("workspaces");
@@ -91,8 +92,8 @@ export function GroupChat({ id }: { id: string }) {
               </span>
             ))}
           </span>
-          {running.length > 0 && (
-            <button className="btn sm danger" onClick={() => running.forEach((t) => api.stop(t.id))} title="Stop (Esc)">
+          {stoppable && (
+            <button className="btn sm danger" onClick={stopGroup} title="Stop (Esc)">
               <Icon name="stop" size={14} />Stop
             </button>
           )}
