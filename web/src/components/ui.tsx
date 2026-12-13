@@ -218,14 +218,14 @@ export function Markdown({ text, streaming = false, home, base }: { text: string
     [text, home, base],
   );
   const ref = useRef<HTMLDivElement>(null);
-  // Mermaid blocks become diagrams once the text has settled (cached ones straight away, so a re-render doesn't flash).
+  // Mermaid blocks become diagrams once the text has settled (not while streaming) (cached ones straight away, so a re-render doesn't flash).
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || !hasMermaid(html)) return;
+    if (streaming || !el || !hasMermaid(html)) return;
     let alive = true;
     void renderDiagrams(el, portalTheme(), () => alive);
     return () => { alive = false; };
-  }, [html]);
+  }, [html, streaming]);
   // Images (e.g. attached screenshots) open full size in a new tab.
   const openImage = (e: React.MouseEvent) => {
     const img = (e.target as HTMLElement).closest("img");
