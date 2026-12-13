@@ -3,6 +3,7 @@ import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
 import { dmThreadOf, getAgent, instanceTree, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
 import { enqueueTask, openTasksOf, taskRow } from "./runner.ts";
+import { isGroupPaused } from "./control.ts";
 import { getGroup, groupInstance, type Group } from "./groups.ts";
 import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
 import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
@@ -547,10 +548,11 @@ function checkinBody(row: Row, root: Agent, nowMs: number) {
   const running = open.filter((t) => t.status === "running");
   const queued = open.filter((t) => t.status === "queued");
   const stalls: string[] = [];
-  for (const t of running) if (age(t.started_at ?? t.created_at) > RUNNING_STALL_MS) stalls.push(`${t.by.name}'s turn "${t.title}" has been running for ${mins(age(t.started_at ?? t.created_at))}, far longer than usual: it may be hung.`);
-  for (const t of queued) if (age(t.created_at) > QUEUED_STALL_MS && !running.some((r) => r.by.id === t.by.id)) stalls.push(`${t.by.name}'s task "${t.title}" has been queued for ${mins(age(t.created_at))} and ${t.by.name} is not running anything: it isn't starting.`);
+  const held = isGroupPaused(row.group_id); // paused: nothing is meant to run, so nothing is stalled
+  if (!held) for (const t of running) if (age(t.started_at ?? t.created_at) > RUNNING_STALL_MS) stalls.push(`${t.by.name}'s turn "${t.title}" has been running for ${mins(age(t.started_at ?? t.created_at))}, far longer than usual: it may be hung.`);
+  if (!held) for (const t of queued) if (age(t.created_at) > QUEUED_STALL_MS && !running.some((r) => r.by.id === t.by.id)) stalls.push(`${t.by.name}'s task "${t.title}" has been queued for ${mins(age(t.created_at))} and ${t.by.name} is not running anything: it isn't starting.`);
   const maps = roadmapsOf(root.id).map((m: any) => counts(itemsOf(m.id)));
-  if (!open.length && maps.some((m) => m.total > 0 && m.done < m.total)) stalls.push("Nothing is running or queued, but the workspace roadmap is not complete: its lead may be waiting for something nobody is doing.");
+  if (!held && !open.length && maps.some((m) => m.total > 0 && m.done < m.total)) stalls.push("Nothing is running or queued, but the workspace roadmap is not complete: its lead may be waiting for something nobody is doing.");
   const lines = [
     `Lead ${root.name}: ${s.status}${s.current ? `, on "${s.current}"` : ""}.`,
     running.length ? `Running: ${running.map((t) => `"${t.title}" (${t.by.name}, ${mins(age(t.started_at ?? t.created_at))})`).join("; ")}.` : "Nothing running.",
@@ -571,7 +573,7 @@ export function checkinWorkspaces(nowMs = Date.now(), intervalMs = CHECKIN_MS) {
       const root = getAgent(row.root_id);
       const to = launcherOf(row);
       const thread = to ? dmThreadOf(to.id) : null;
-      if (!root || root.retired_at || !to || !thread) continue;
+      if (!root || root.retired_at || !to || !thread || isGroupPaused(row.group_id)) continue;
       if (nowMs - new Date(lastContact(row, to)).getTime() < intervalMs) continue;
       run(`UPDATE group_workspaces SET last_checkin_at = ? WHERE id = ?`, new Date(nowMs).toISOString(), row.id);
       const b = checkinBody(row, root, nowMs);

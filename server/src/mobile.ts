@@ -94,7 +94,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
     // The owner's settings (read; the one a phone changes is show_group_workspaces).
     "settings"]
     .map((p) => ({ method: "GET" as const, re: new RegExp(`^${p}$`) })),
-  ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, "pause", "resume", `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
+  ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, "pause", "resume", `groups/${ID}/pause`, `groups/${ID}/resume`, `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
     `attention/${ID}/seen`, `attention/${ID}/answered`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
     // The screen: take and give back control, and tap / scroll / type while holding it.
     "display/take", "display/release", "screen/input",

@@ -13,9 +13,9 @@ import { linkedSection } from "./linkedWork.ts";
 import { groupLeadNote, workspaceNote } from "./groupWork.ts";
 import { departmentNote } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
-import { afterAgentReply, groupPrompt, isNoReply } from "./groups.ts";
+import { afterAgentReply, groupIdOf, groupPrompt, isNoReply } from "./groups.ts";
 import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
-import { displayState, releaseDisplay, setPaused, useDisplay, whenRunning } from "./control.ts";
+import { displayState, releaseDisplay, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
 import fs from "node:fs";
@@ -118,7 +118,7 @@ export function enqueueTask(t: NewTask) {
   }
   publish({ type: "task.updated", task: taskRow(task.id) });
 
-  const next = (chains.get(t.agentId) ?? Promise.resolve()).then(whenRunning).then(() => withSlot(() => runTask(task.id))).catch((err) => {
+  const next = (chains.get(t.agentId) ?? Promise.resolve()).then(whenRunning).then(() => whenGroupRunning(groupIdOf(t.agentId, t.threadId))).then(() => withSlot(() => runTask(task.id))).catch((err) => {
     console.error("task crashed", task.id, err);
   });
   chains.set(t.agentId, next);
@@ -152,6 +152,14 @@ export function sendToInstanceOrRoom(owner: Agent, threadId: string, text: strin
 export function pauseAll(stopRunning: boolean) {
   setPaused(true);
   if (stopRunning) for (const a of aborts.values()) a.abort();
+}
+
+/** Abort the running turns of these agents, or on this thread (pause one group). */
+export function abortRunning(agentIds: Set<string>, threadId: string) {
+  for (const [taskId, a] of aborts) {
+    const t = taskRow(taskId);
+    if (t && (agentIds.has(t.agent_id) || t.thread_id === threadId)) a.abort();
+  }
 }
 
 export const runningCount = () => aborts.size;

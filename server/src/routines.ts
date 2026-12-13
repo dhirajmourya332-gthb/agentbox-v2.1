@@ -4,7 +4,8 @@ import { publish } from "./bus.ts";
 import { normalizeRules, parseRules, summarizePerms, type RoutineRules } from "./rules.ts";
 import { ensureWorkspace, getAgent, instanceTree, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { currentUsage, enqueueTask, openTasksOf, resetSession } from "./runner.ts";
-import { isPaused } from "./control.ts";
+import { isGroupPaused, isPaused } from "./control.ts";
+import { groupIdOf } from "./groups.ts";
 import { runLogged } from "./routineRuns.ts";
 
 /**
@@ -322,6 +323,8 @@ export function runRoutine(id: string, trigger: "schedule" | "manual") {
     return logRun(id, trigger, "skipped", busy.id === agent.id ? "The previous run is still going" : `The previous cycle is still going (${busy.name}: ${busy.label})`, null);
   }
   if (isPaused()) return logRun(id, trigger, "skipped", "All agents are paused", null);
+  const gid = groupIdOf(agent.id);
+  if (gid && isGroupPaused(gid)) return logRun(id, trigger, "skipped", "Group paused", null);
   const usage = currentUsage();
   if (usage?.status === "rejected" && usage.resetsAt && usage.resetsAt * 1000 > Date.now()) {
     const until = new Date(usage.resetsAt * 1000).toISOString();

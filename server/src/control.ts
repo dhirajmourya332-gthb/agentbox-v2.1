@@ -67,3 +67,22 @@ export function setPaused(value: boolean) {
 export function whenRunning(): Promise<void> {
   return paused ? new Promise((resolve) => waiters.push(resolve)) : Promise.resolve();
 }
+
+// --- pause one group -------------------------------------------------------------
+// threads.paused_at is the state (it survives a restart); turns of the group wait here, held rather than dropped.
+
+const groupWaiters = new Map<string, (() => void)[]>();
+
+export const isGroupPaused = (groupId: string) => !!get(`SELECT 1 FROM threads WHERE id = ? AND kind = 'group' AND paused_at IS NOT NULL`, groupId);
+
+/** Resolves immediately (no group, or not paused), or when the owner resumes that group. */
+export function whenGroupRunning(groupId: string | null): Promise<void> {
+  if (!groupId || !isGroupPaused(groupId)) return Promise.resolve();
+  return new Promise((resolve) => groupWaiters.set(groupId, [...(groupWaiters.get(groupId) ?? []), resolve]));
+}
+
+export function releaseGroup(groupId: string) {
+  const ws = groupWaiters.get(groupId) ?? [];
+  groupWaiters.delete(groupId);
+  ws.forEach((w) => w());
+}
