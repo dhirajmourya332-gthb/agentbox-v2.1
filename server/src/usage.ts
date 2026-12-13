@@ -220,7 +220,9 @@ const zone = () => get<{ value: string }>(`SELECT value FROM meta WHERE key = 't
 function fmtWhen(iso: string, withWeekday = false) {
   const tz = zone();
   try {
-    const p = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date(iso));
+    // A forecast is approximate: round to 15 min (the Usage plan card does the same, so both show one time).
+    const at = withWeekday ? new Date(Math.round(Date.parse(iso) / 900_000) * 900_000) : new Date(iso);
+    const p = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(at);
     const g = (t: string) => p.find((x) => x.type === t)?.value ?? "";
     return withWeekday ? `${g("weekday")} ~${g("hour")}:${g("minute")}` : `${g("day")} ${g("month")} ${g("hour")}:${g("minute")}`;
   } catch { return iso; }
@@ -356,7 +358,7 @@ export function usageReport(range: RangeName, opts: { at?: Date; kind?: string }
 
   return {
     range, generated_at: at.toISOString(), from: bucketIso(startKey), bucket: hourly ? "hour" : "day",
-    since,
+    since, timezone: zone(),
     headline: {
       cost: r6(head.cost), tokens: head.total, turns: head.turns, detail: detail(head),
       prev: { cost: r6(prevHead.cost), tokens: prevHead.total, turns: prevHead.turns, complete_cost, complete_tokens },
@@ -424,8 +426,9 @@ function insightsFor(c: Ctx): Insight[] {
       if (d > 0 && (!best || d > best.d)) best = { it, list: list as keyof typeof label, d };
     }
     if (best && best.d >= T.growthMin && best.it.cur.cost >= best.it.prevCost * T.growthFactor) {
-      out.push({ kind: "growth", value_usd: r6(best.d), link: best.it.a.link, parts: parts(
-        `${label[best.list]} `, [nameOf(best.it)], " grew the most: ", [money(best.it.cur.cost)], ", up from ", [money(best.it.prevCost)], ".") });
+      out.push({ kind: "growth", value_usd: r6(best.d), link: best.it.a.link, parts: best.it.prevCost < 1
+        ? parts("New this period: ", `${label[best.list]} `, [nameOf(best.it)], " cost ", [money(best.it.cur.cost)], " (", [`${Math.round((best.it.cur.cost / spend) * 100)} %`], " of spend).")
+        : parts(`${label[best.list]} `, [nameOf(best.it)], " grew the most: ", [money(best.it.cur.cost)], ", up from ", [money(best.it.prevCost)], ".") });
     }
   }
 

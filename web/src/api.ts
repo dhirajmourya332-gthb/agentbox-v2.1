@@ -367,6 +367,8 @@ export type UsagePlanWindow = { key: string; label: string; used_pct: number; re
 export type UsageReport = {
   range: "24h" | "7d" | "30d"; generated_at: string; from: string; bucket: "hour" | "day";
   since: { tokens: string | null; cost: string | null };
+  /** The owner's timezone (IANA); times in the view follow it. */
+  timezone: string;
   headline: { cost: number; tokens: number; turns: number; detail: UsageDetail; prev: { cost: number; tokens: number; turns: number; complete_cost: boolean; complete_tokens: boolean } };
   series: { start: string; by: Record<UsageCat, { cost: number; tokens: number }> }[];
   top: Record<"workspaces" | "groups" | "routines" | "rooms", UsageItem[]>;

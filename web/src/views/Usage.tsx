@@ -45,10 +45,18 @@ const axisMoney = (v: number) => (v >= 1000 ? `$${Math.round(v / 1000)}k` : v >=
 const axisTok = (v: number) => (v === 0 ? "0" : tok(v));
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const hm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-const dateTime = (iso: string) => { const d = new Date(iso); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${hm(d)}`; };
-const dayTime = (iso: string) => { const d = new Date(iso); return `${DAYS[d.getDay()]} ${hm(d)}`; };
-const approx = (iso: string) => { const d = new Date(iso); return `${DAYS[d.getDay()]} ~${String(d.getHours()).padStart(2, "0")}:00`; };
+// Times follow the owner's timezone (data.timezone, set on each load), not the browser's, so the plan card matches the server's insight text.
+let TZ: string | undefined;
+const parts = (d: Date, o: Intl.DateTimeFormatOptions) => {
+  let p: Intl.DateTimeFormatPart[];
+  try { p = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour12: false, ...o }).formatToParts(d); } catch { p = new Intl.DateTimeFormat("en-GB", { hour12: false, ...o }).formatToParts(d); }
+  return (t: string) => p.find((x) => x.type === t)?.value ?? "";
+};
+const hm = (d: Date) => { const g = parts(d, { hour: "2-digit", minute: "2-digit" }); return `${g("hour")}:${g("minute")}`; };
+const dateTime = (iso: string | number) => { const d = new Date(iso); const g = parts(d, { day: "numeric", month: "short" }); return `${g("day")} ${g("month")} ${hm(d)}`; };
+const dayTime = (iso: string) => { const d = new Date(iso); return `${parts(d, { weekday: "short" })("weekday")} ${hm(d)}`; };
+/** "Mon ~03:15": rounded to 15 min, like the server's insight text. */
+const approx = (iso: string) => { const d = new Date(Math.round(Date.parse(iso) / 900_000) * 900_000); return `${parts(d, { weekday: "short" })("weekday")} ~${hm(d)}`; };
 const resetsIn = (iso: string | null) => {
   if (!iso) return "";
   const ms = new Date(iso).getTime() - Date.now();
@@ -100,7 +108,7 @@ export function Usage({ range: routeRange }: { range?: Range }) {
 
   const load = useCallback(() => {
     last.current = Date.now();
-    return api.usage(range).then((d) => { setData(d); setFailed(null); setFetchedAt(new Date()); }, (e) => setFailed(e.message));
+    return api.usage(range).then((d) => { TZ = d.timezone; setData(d); setFailed(null); setFetchedAt(new Date()); }, (e) => setFailed(e.message));
   }, [range]);
   useEffect(() => { setShowAll(false); if (on) load(); }, [on, load]);
   // Refresh every minute while the tab is visible, and when a turn finished (at most every 15 s).
@@ -367,11 +375,11 @@ function TopCard({ data, unit, fmt, val, tab, setTab, showAll, setShowAll, routi
           {tabs.map((t) => <button key={t.key} aria-pressed={t.key === cur.key} onClick={() => { setTab(t.key); setShowAll(false); }}>{t.label}</button>)}
         </div>
       </div>
-      <div className={`use-rows${isR ? " routines" : ""}`}>
+      <div className={`use-rows${isR ? " routines" : ""}${cur.key === "rooms" ? " rooms" : ""}`}>
         <div className="use-row use-row-head" aria-hidden="true">
           <span>Name</span>
           {isR ? <><span>Runs</span><span>Per run</span><span>A day</span></> : <span>Share</span>}
-          <span className="num">{unit === "cost" ? "Est. cost" : "Tokens"}</span><span>Trend</span><span>Change</span>
+          <span className="num">{unit === "cost" ? "Est. cost" : "Tokens"}</span><span>Trend</span>{cur.key !== "rooms" && <span>Change</span>}
         </div>
         {shown.map((it) => <TopRow key={it.id} it={it} cur={cur} total={total} unit={unit} fmt={fmt} val={val} complete={complete} routines={routines} />)}
       </div>
@@ -388,14 +396,16 @@ function TopRow({ it, cur, total, unit, fmt, val, complete, routines }: {
   const share = total > 0 ? Math.min(100, Math.round((v / total) * 100)) : 0;
   const isR = cur.key === "routines";
   let sub: string | null = it.sub;
-  if (cur.key === "groups" && it.chat_cost !== undefined) sub = `chat ${money(it.chat_cost)} · workspaces ${money(it.workspaces_cost ?? 0)}`;
+  if (cur.key === "groups" && it.chat_cost !== undefined) sub = [it.chat_cost > 0 && `chat ${money(it.chat_cost)}`, (it.workspaces_cost ?? 0) > 0 && `workspaces ${money(it.workspaces_cost ?? 0)}`].filter(Boolean).join(" · ") || null;
   if (isR) sub = [it.sub, routines.find((r) => r.id === it.id)?.describe ?? it.schedule].filter(Boolean).join(" · ") || null;
   const d = it.detail;
-  const title = `${it.turns.toLocaleString("en-US")} turns · input ${tok(d.input)} · output ${tok(d.output)} · cache read ${tok(d.cache_read)} · cache write ${tok(d.cache_write)}`;
+  const turns = `${it.turns.toLocaleString("en-US")} turns`;
+  // No token figures for turns from before token tracking (they would read as "used no tokens").
+  const title = it.tokens <= 0 ? turns : `${turns} · input ${tok(d.input)} · output ${tok(d.output)} · cache read ${tok(d.cache_read)} · cache write ${tok(d.cache_write)}`;
   const body = (
     <>
       <span className="use-name">
-        <span className="use-ell" title={it.name}>{it.name}{it.deleted && <span className="hint"> (deleted)</span>}</span>
+        <span className="use-ell" title={it.name}>{it.name}{it.deleted && !/^\(deleted/.test(it.name) && <span className="hint"> (deleted)</span>}</span>
         {sub && <span className="hint use-ell" title={sub}>{sub}</span>}
       </span>
       {isR ? (
@@ -409,7 +419,7 @@ function TopRow({ it, cur, total, unit, fmt, val, complete, routines }: {
       )}
       <span className="num"><b>{fmt(v)}</b></span>
       <Spark values={unit === "cost" ? it.spark : it.spark_tokens} color={cur.cat} />
-      <span><Change unit={unit} cur={v} prev={unit === "cost" ? it.prev_cost : it.prev_tokens} complete={complete} floor={unit === "cost" ? 1 : 1e6} /></span>
+      {cur.key !== "rooms" && <span><Change unit={unit} cur={v} prev={unit === "cost" ? it.prev_cost : it.prev_tokens} complete={complete} floor={unit === "cost" ? 1 : 1e6} /></span>}
     </>
   );
   return it.link && !it.deleted
@@ -504,7 +514,7 @@ function Turns({ rows, kind, label, clear, everyone }: { rows: UsageReport["outl
           <>
             <time dateTime={o.at}>{dateTime(o.at)}</time>
             <Avatar name={o.agent_name || "?"} color={who?.color ?? "var(--muted)"} size={20} />
-            <span className="feed-text"><span><strong>{o.agent_name}</strong> · <span title={o.title}>{o.item_name}</span></span><span className="feed-detail">{o.kind_label} · {tok(o.tokens)} tokens</span></span>
+            <span className="feed-text"><span><strong>{o.agent_name}</strong> · <span title={o.title}>{o.item_name}</span></span><span className="feed-detail">{o.kind_label}{o.tokens > 0 && ` · ${tok(o.tokens)} tokens`}</span></span>
             <b className="num">{money(o.cost)}</b>
           </>
         );

@@ -357,6 +357,17 @@ test("insight: biggest growth ≥ $5 and ≥ 50 % up, only with a complete previ
   void i;
 });
 
+test("insight: growth from under $1 reads as new this period, with the share of spend; the report carries the timezone", () => {
+  reset();
+  const r = room("Fresh");
+  turn(r.id, OLD, { turn: 0.01 });
+  spread(r.id, 20, 0.5);
+  const rep = U.usageReport("7d", { at: AT });
+  const g = rep.insights.find((x) => x.kind === "growth")!;
+  assert.match(g.parts.map((p) => p.text).join(""), /^New this period: Task room Fresh cost \$10 \(\d+ % of spend\)\.$/);
+  assert.equal(typeof rep.timezone, "string");
+});
+
 test("insight: one turn ≥ 5 % of spend", () => {
   for (const [big, fires] of [[5, true], [4.9, false]] as const) {
     reset();
