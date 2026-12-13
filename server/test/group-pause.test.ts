@@ -140,7 +140,7 @@ test("keep running: the running turn is left alone, new ones are held", async ()
   await until(() => status(next.id) === "done");
 });
 
-test("a routine made by a group instance is skipped while paused, and not when outside", () => {
+test("a routine made by a group instance is skipped while paused and runs after resume; an outside agent's routine on a member role is held too (the role is a member)", () => {
   const input = { agent_id: coder.id, name: "daily", cron: "0 9 * * *", timezone: "UTC", prompt: "x", enabled: false };
   const mine = R.createRoutine(input, inGroup.id);
   const theirs = R.createRoutine({ ...input, name: "other" }, outside.id);
@@ -149,8 +149,11 @@ test("a routine made by a group instance is skipped while paused, and not when o
   R.runRoutine(mine.id, "manual");
   assert.deepEqual(runsOf(mine.id).map((r) => [r.outcome, r.reason]), [["skipped", "Group paused (#alpha)"]]);
   R.runRoutine(theirs.id, "manual");
-  assert.ok(runsOf(theirs.id).every((r) => r.reason !== "Group paused"));
+  assert.deepEqual(runsOf(theirs.id).map((r) => r.reason), ["Group paused (#alpha)"], "coder is a member of alpha, so its routine is held whoever made it");
   G.resumeGroup(group.id);
+  R.runRoutine(mine.id, "manual");
+  R.runRoutine(theirs.id, "manual");
+  for (const id of [mine.id, theirs.id]) assert.ok(runsOf(id).slice(1).every((r) => !/^Group paused/.test(r.reason ?? "")) && runsOf(id).length === 2, "runs (or is busy) once resumed, never skipped for the group");
 });
 
 test("paused_at is stored on the thread and survives reading the group again", () => {

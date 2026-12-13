@@ -167,17 +167,16 @@ const membershipsOf = (role: string) => all<{ thread_id: string }>(`SELECT threa
 /** The paused group holding a routine, before it has an instance: its maker's group, or one its role is a member of. */
 export function holdingGroupOfRoutine(r: { created_by: string; agent_id: string }): string | null {
   const maker = r.created_by !== "owner" ? groupIdOf(r.created_by) : null;
-  return maker ?? membershipsOf(r.agent_id).find((g) => isGroupPaused(g)) ?? null;
+  return [...(maker ? [maker] : []), ...membershipsOf(r.agent_id)].find((g) => isGroupPaused(g)) ?? null;
 }
 
 /**
- * The group whose pause holds this turn: its group (groupIdOf), else, for a routine's instance, a paused group the
- * routine's role is a member of (also when the owner made the routine). Null: nothing holds it.
+ * The PAUSED group holding this turn: its group (groupIdOf), else, for a routine's instance, a group the routine's
+ * role is a member of (also when the owner made the routine). Null: no paused group holds it.
  */
 export function holdingGroupOf(agentId: string, threadId?: string | null): string | null {
   const gid = groupIdOf(agentId, threadId);
-  if (gid) return gid;
-  return roleGroupsOf(agentId).find((g) => isGroupPaused(g)) ?? null;
+  return [...(gid ? [gid] : []), ...roleGroupsOf(agentId)].find((g) => isGroupPaused(g)) ?? null;
 }
 
 /** In this group's trees, or a routine instance running as one of its members (what pausing it holds). */

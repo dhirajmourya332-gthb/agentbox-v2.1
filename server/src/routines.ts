@@ -5,7 +5,7 @@ import { publish } from "./bus.ts";
 import { normalizeRules, parseRules, summarizePerms, type RoutineRules } from "./rules.ts";
 import { ensureWorkspace, getAgent, instanceTree, retireReplica, spawnInstance, type Agent } from "./agents.ts";
 import { currentUsage, enqueueTask, openTasksOf, resetSession } from "./runner.ts";
-import { isGroupPaused, isPaused } from "./control.ts";
+import { isPaused } from "./control.ts";
 import { getGroup, holdingGroupOf, holdingGroupOfRoutine } from "./groups.ts";
 import { runLogged } from "./routineRuns.ts";
 
@@ -115,7 +115,7 @@ export function describeCron(cron: string): string {
 /** The paused group holding this routine (its maker's group, or one its role is a member of): shown beside its toggle. */
 function pausedByOf(r: any): { id: string; name: string } | null {
   const gid = holdingGroupOfRoutine(r);
-  const g = gid && isGroupPaused(gid) ? getGroup(gid) : null;
+  const g = gid ? getGroup(gid) : null;
   return g ? { id: g.id, name: g.name } : null;
 }
 
