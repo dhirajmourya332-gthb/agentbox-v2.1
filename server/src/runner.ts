@@ -895,6 +895,8 @@ function compactIfLarge(agentId: string, threadId: string, tokens: number | null
     if (!agent || (tokens ?? 0) < COMPACT_AT_TOKENS || !compactsBySize(agent)) return;
     if (!get(`SELECT 1 FROM agent_sessions WHERE agent_id = ? AND thread_id = ?`, agentId, threadId)) return;
     if (get(`SELECT 1 FROM tasks WHERE agent_id = ? AND thread_id = ? AND source = 'compact' AND status IN ('queued','running')`, agentId, threadId)) return;
+    // At most one compaction between two real turns: one that left the session still large mustn't repeat on every turn.
+    if (get<any>(`SELECT source FROM tasks WHERE agent_id = ? AND thread_id = ? AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1`, agentId, threadId)?.source === "compact") return;
     enqueueTask({ agentId, threadId, source: "compact", title: "Compact context", prompt: `/compact ${WORK_COMPACT_INSTRUCTIONS}`, input: null });
   } catch (e) { console.error("compact: queue failed", agentId, e); }
 }
