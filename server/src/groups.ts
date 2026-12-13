@@ -153,11 +153,11 @@ export function groupIdOf(agentId: string, threadId?: string | null, depth = 0):
 /** Every instance in the group's trees (chat, workspaces, their helpers, routines made there): what pausing stops. */
 const agentsOfGroup = (id: string) => new Set(listAgents().filter((a) => groupIdOf(a.id) === id).map((a) => a.id));
 
-/** Turns running right now in the group (its trees and its thread). */
-export function runningTurns(id: string): number {
-  const ids = agentsOfGroup(id);
-  return all<{ agent_id: string; thread_id: string }>(`SELECT agent_id, thread_id FROM tasks WHERE status = 'running'`)
-    .filter((t) => ids.has(t.agent_id) || t.thread_id === id).length;
+/** Turns in the group (its trees and its thread), one pass over the few open tasks: what Stop would stop, and how many of those run. */
+export function turnCounts(id: string): { runningTurns: number; openTurns: number } {
+  const mine = all<{ agent_id: string; thread_id: string; status: string }>(`SELECT agent_id, thread_id, status FROM tasks WHERE status IN ('running', 'queued')`)
+    .filter((t) => groupIdOf(t.agent_id, t.thread_id) === id);
+  return { runningTurns: mine.filter((t) => t.status === "running").length, openTurns: mine.length };
 }
 
 /** Pause one group: its turns are held from now on (they run on resume), and running ones are stopped unless asked to keep them. */

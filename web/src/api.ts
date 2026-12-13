@@ -500,7 +500,7 @@ export const api = {
   updateGroup: (id: string, b: { name: string; purpose: string; members: string[]; lead: string | null }) => call<Group>("PUT", `/api/groups/${id}`, b),
   deleteGroup: (id: string) => call("DELETE", `/api/groups/${id}`),
   /** One group, with the turns running in it (its chat and its workspace trees). */
-  group: (id: string) => call<Group & { runningTurns: number }>("GET", `/api/groups/${id}`),
+  group: (id: string) => call<Group & { runningTurns: number; openTurns: number }>("GET", `/api/groups/${id}`),
   pauseGroup: (id: string, stopRunning: boolean) => call<Group>("POST", `/api/groups/${id}/pause`, { stopRunning }),
   resumeGroup: (id: string) => call<Group>("POST", `/api/groups/${id}/resume`),
   continueGroup: (id: string) => call("POST", `/api/groups/${id}/continue`),

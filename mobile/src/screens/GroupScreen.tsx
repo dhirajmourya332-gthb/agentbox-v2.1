@@ -88,7 +88,18 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   const lead = members.find((a) => a.id === group?.lead_agent_id) ?? members[0];
   const tasks = useMemo(() => new Map((data?.tasks ?? []).map((t) => [t.id, t])), [data]);
   const running = (data?.tasks ?? []).filter((t) => t.status === "running");
-  const stoppable = (data?.tasks ?? []).filter((t) => t.status === "running" || t.status === "queued").length;
+  // Stop covers the whole group (its workspaces too): the server counts what's open there; the chat's own tasks count at once.
+  const [openTurns, setOpenTurns] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.group(id).then((g) => alive && setOpenTurns(g.openTurns)).catch(() => {});
+    load();
+    // A burst of task events makes one request, a second after the last.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = subscribe((e) => { if (e.type === "task.updated") { clearTimeout(timer); timer = setTimeout(load, 1000); } });
+    return () => { alive = false; clearTimeout(timer); off(); };
+  }, [id, subscribe]);
+  const stoppable = Math.max(openTurns, (data?.tasks ?? []).filter((t) => t.status === "running" || t.status === "queued").length);
   const groupProgress = useMemo(() => Object.values(progress ?? {}).filter((x) => x.group_id === id || x.root_id === id), [progress, id]);
 
   const memberRows: MemberRow[] = useMemo(() => members.map((a) => {
@@ -120,7 +131,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   }, [data, filter]);
 
   const stopAll = useCallback(() => {
-    showDialog("Stop?", `Stop everything in this group (${running.length} running, ${stoppable - running.length} queued)?`, [
+    showDialog("Stop?", `Stop everything in this group (${stoppable} running or queued)?`, [
       { text: "Cancel", style: "cancel" },
       { text: "Stop", style: "destructive", onPress: () => { api.stopRoom(id).catch((e: unknown) => showDialog("Couldn't stop", e instanceof Error ? e.message : "")); } },
     ]);
