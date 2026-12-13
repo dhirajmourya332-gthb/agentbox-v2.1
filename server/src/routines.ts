@@ -1,4 +1,5 @@
 import { Cron } from "croner";
+import { COMPACT_AT_TOKENS, ROUTINE_COMPACT_INSTRUCTIONS } from "./compaction.ts";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { normalizeRules, parseRules, summarizePerms, type RoutineRules } from "./rules.ts";
@@ -132,12 +133,8 @@ function view(r: any): Routine {
 /** Compact at whichever comes first: this many runs, this long, or a conversation this large. */
 export const COMPACT_EVERY_RUNS = 5;
 export const COMPACT_EVERY_MS = 24 * 3600_000;
-export const COMPACT_AT_TOKENS = 100_000; // about half a 200k context window
-
-const COMPACT_INSTRUCTIONS = `Keep what this routine needs next run: open PRs and issues and their state; alerts or items
-already fixed or deliberately skipped, and why; decisions taken and anything waiting on the owner;
-how the repo and its tests are run (commands, paths) as discovered; scripts saved in the shared
-folder and what they do. Drop step-by-step tool output and anything already finished and recorded.`;
+export { COMPACT_AT_TOKENS };
+const COMPACT_INSTRUCTIONS = ROUTINE_COMPACT_INSTRUCTIONS;
 
 /** The routine's agent and its lead: the members whose conversations carry across runs. */
 function carriers(group: Agent[]) {
