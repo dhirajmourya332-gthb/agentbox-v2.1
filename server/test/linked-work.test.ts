@@ -87,7 +87,7 @@ test("the owner links work (by any task in it); the root's whole work sees it, t
   assert.equal((await req("POST", `/api/work/${swe.id}/links`, { work_id: sweCoder.id })).status, 400, "not to itself");
   assert.equal((await req("POST", `/api/work/${swe.id}/links`, { work_id: "nope" })).status, 404);
   assert.equal((await req("GET", `/api/work/${robo.id}/links`)).body.linked_from[0].work.id, swe.id);
-  for (const a of [swe, sweCoder]) assert.match(L.linkedSection(a), /"YT stream events" \(Robotics crew/);
+  for (const a of [swe, sweCoder]) { assert.match(L.linkedList(a), /"YT stream events" \(Robotics crew/); assert.match(L.linkedSection(a), /Linked work \(read-only\)/); }
 });
 
 test("tasks in the linking work read progress, conversation, documents and services", async () => {

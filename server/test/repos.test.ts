@@ -212,7 +212,8 @@ test("worktrees: created per task off origin/<default>, reused for rework, layer
   assert.match(layer, /\*\*web\*\*.*default branch `main`/);
   assert.match(layer, /\*\*api\*\*.*default branch `trunk`/);
   assert.match(layer, /read-only/);
-  assert.ok(layer.includes(wt.path!), "its own worktree");
+  assert.ok(RU.stateBlock(fix).includes(wt.path!), "its own worktree, in the turn's state");
+  assert.ok(!layer.includes(wt.path!), "not in the system prompt");
   assert.match(layer, /no pushes to main; the work.s lead merges routine PRs/);
   assert.ok(!layer.includes("nope"), "only ready repos");
   const order = RU.instructionLayers(fix).map((l) => l.id);

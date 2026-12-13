@@ -325,24 +325,35 @@ export const onStrip = (r: { status: string; hidden: boolean }) => r.status === 
 
 const MARK: Record<ItemStatus, string> = { todo: " ", doing: ">", done: "x", blocked: "!", skipped: "-" };
 
-/** The work layer's section: every roadmap of this work, compactly, so agents keep them current. */
-export function roadmapNote(agent: Agent): string {
-  if (!agent.base_agent_id || isSetupAgent(agent)) return "";
-  const list = roadmapsOf(rootOf(agent).id);
-  if (!list.length) return "";
-  const body = list.map((r) => {
-    const items = itemsOf(r.id);
-    const c = counts(items);
-    const lines = items.map((i) => `  [${MARK[i.status]}] ${i.id}: ${i.title}${i.owner ? ` (${i.owner})` : ""}${i.status === "blocked" && i.note ? ` — blocked: ${i.note}` : ""}`);
-    return `- **${r.title}** (id ${r.id}${r.status === "done" ? ", done" : ""}): ${c.done}/${c.total} done${c.doing ? `, ${c.doing} in progress` : ""}${c.blocked ? `, ${c.blocked} blocked` : ""}\n${lines.join("\n")}`;
-  }).join("\n");
+/** The roadmaps of this work that agents are told about. */
+function roadmapsFor(agent: Agent) {
+  if (!agent.base_agent_id || isSetupAgent(agent)) return [];
+  return roadmapsOf(rootOf(agent).id);
+}
+
+/** The work layer's roadmap rules (stable text: the roadmaps themselves are in roadmapNote, in the turn's state). */
+export function roadmapRules(agent: Agent): string {
+  if (!roadmapsFor(agent).length) return "";
   return `## Roadmaps of this work
 The owner follows progress here instead of reading the chat. When you start a step, finish one (add its PR/issue as the
 link), get blocked (say why in the note) or the plan changes, update it right away with \`mcp__team__roadmap_update\`.
 Blocked on the owner? Put the decision itself in the note ("Delete, archive or keep the 7 undeployed projects?") and
 ask it, with the facts they need, in your reply in the same turn: clicking the step takes the owner to that reply.
-[x] done, [>] in progress, [!] blocked, [-] skipped, [ ] to do.
-${body}`;
+[x] done, [>] in progress, [!] blocked, [-] skipped, [ ] to do. The current roadmaps are listed in the Current state at the start of each turn:
+only the open steps; finished ones are counted.`;
+}
+
+/** Every roadmap of this work, compactly (open steps only, the rest counted), for the turn's Current state. */
+export function roadmapNote(agent: Agent): string {
+  const list = roadmapsFor(agent);
+  if (!list.length) return "";
+  const body = list.map((r) => {
+    const items = itemsOf(r.id);
+    const c = counts(items);
+    const lines = items.filter((i) => i.status !== "done" && i.status !== "skipped").map((i) => `  [${MARK[i.status]}] ${i.id}: ${i.title}${i.owner ? ` (${i.owner})` : ""}${i.status === "blocked" && i.note ? ` — blocked: ${i.note}` : ""}`);
+    return `- **${r.title}** (id ${r.id}${r.status === "done" ? ", done" : ""}): ${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ""}${c.doing ? `, ${c.doing} in progress` : ""}${c.blocked ? `, ${c.blocked} blocked` : ""}${lines.length ? `\n${lines.join("\n")}` : ""}`;
+  }).join("\n");
+  return `## Roadmaps of this work\n${body}`;
 }
 
 /** Live roadmaps of a task's whole tree, for the portal. */

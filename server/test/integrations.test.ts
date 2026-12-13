@@ -516,8 +516,9 @@ test("sudo: drop-in exists only while a setup turn holds it; cleaned at start an
   assert.equal(fs.existsSync(f), true, "the sweep leaves a held grant");
   SU.releaseSetupSudo("t3");
   // The platform layer tells the setup agent what it has.
-  assert.match(R.instructionLayers(setupTask, { ok: true }).find((l) => l.id === "platform")!.text, /temporary\*\* passwordless sudo/);
-  assert.match(R.instructionLayers(setupTask, { ok: false, error: "no helper" }).find((l) => l.id === "platform")!.text, /couldn't be granted \(no helper\)/);
+  assert.match(R.instructionLayers(setupTask).find((l) => l.id === "platform")!.text, /temporary\*\* passwordless sudo/);
+  assert.equal(R.stateBlock(setupTask, { ok: true }), "");
+  assert.match(R.stateBlock(setupTask, { ok: false, error: "no helper" }), /couldn't be granted \(no helper\)/);
 });
 
 // --- the MCP tools with the fake CLI ------------------------------------------------------------

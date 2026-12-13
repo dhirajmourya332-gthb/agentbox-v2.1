@@ -240,18 +240,18 @@ test("plan gate: edits in worktrees and commits wait for an approved plan; the w
   assert.ok(denied(await bash("git add -A && git commit -m wip")));
   assert.ok(denied(await bash("git push origin HEAD")));
   assert.ok(!denied(await bash("git status && git diff")), "reading is fine");
-  let layer = RU.instructionLayers(t).find((l) => l.id === "work")!.text;
+  let layer = RU.stateBlock(t);
   assert.match(layer, /## Plan first/);
   assert.match(layer, /call `mcp__team__submit_plan`/);
 
   const tools = TM.teamTools(t, fakeTask(t.id));
   await call(tools, "submit_plan", LOGGER);
-  assert.match(RU.instructionLayers(t).find((l) => l.id === "work")!.text, /waiting for the owner/);
+  assert.match(RU.stateBlock(t), /waiting for the owner/);
   assert.ok(denied(await edit(path.join(wt.path!, "README.md"))), "still closed while pending");
   P.decidePlan(P.plansOf(t.id)[0].id, "approve", "");
   assert.ok(!denied(await edit(path.join(wt.path!, "README.md"))));
   assert.ok(!denied(await bash("git commit -m done")));
-  layer = RU.instructionLayers(t).find((l) => l.id === "work")!.text;
+  layer = RU.stateBlock(t);
   assert.match(layer, /## Approved plan \(v1\): Add a logger service/);
   assert.match(layer, /Stay within it/);
   // A task without the gate is never blocked, and a delegated instance follows its root's gate.

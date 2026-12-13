@@ -1049,14 +1049,18 @@ ${repos.map((r) => {
     cached = { version, text };
     layerCache.set(role.id, cached);
   }
+  return cached.text;
+}
+
+/** This task's own worktrees (they change as the task calls use_repo), for the turn's Current state. */
+export function worktreesNote(agent: Agent): string {
   const mine = worktreesFor(agent.id).flatMap((w) => {
     const r = getRepoById(w.repo_id);
     if (!r || r.status === "archived" || !["active", "pending", "kept"].includes(w.status)) return [];
     const p = w.path ?? inside(worktreesRoot(), r.name, shortId(agent.id));
     return [`- ${r.name}: ${p}${w.branch ? ` (branch \`${w.branch}\`)` : ""}`];
   });
-  const own = mine.length ? `\n\nThis task's worktrees (work here; commit and push your branch, open a PR):\n${mine.join("\n")}` : "";
-  return cached.text ? cached.text + own : own.trim() ? `## Repos${own}` : "";
+  return mine.length ? `## Repos\nThis task's worktrees (work here; commit and push your branch, open a PR):\n${mine.join("\n")}` : "";
 }
 
 /** Folders the turn may work in (additional directories for Claude). */

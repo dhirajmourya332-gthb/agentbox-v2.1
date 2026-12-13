@@ -58,7 +58,8 @@ test("connecting departments: owner only, both ways, no duplicates", () => {
   D.connect(software.id, robotics.id); // the same connection
   const v = D.departmentsView(software.id);
   assert.deepEqual(v.connections.map((c: any) => c.group.name), ["robotics"]);
-  assert.match(D.departmentNote(rLead), /#software — the apps \(lead tech-lead\)/);
+  assert.match(D.departmentState(rLead), /#software — the apps \(lead tech-lead\)/);
+  assert.match(D.departmentNote(rLead), /Connected departments/);
   assert.equal(D.departmentNote(A.spawnInstance(rl.id, { label: "x", createdBy: "owner" })), "", "only the lead in its group");
 });
 
@@ -84,7 +85,7 @@ test("delegate: acknowledged, then the result reported back; reading their work"
   const handler = get<any>(`SELECT handler_task FROM dept_requests WHERE id = ?`, r.id).handler_task;
   finish(handler, "On it: a workspace led by coder");
   assert.equal(get<any>(`SELECT status FROM dept_requests WHERE id = ?`, r.id).status, "accepted");
-  assert.match(D.departmentNote(tLead), /from #robotics: work "Dashboard for the arm" — accepted/);
+  assert.match(D.departmentState(tLead), /from #robotics: work "Dashboard for the arm" — accepted/);
   // software's workspace for it: robotics' lead can read it (via the department connection)
   const ws = A.spawnInstance(tl.id, { label: "Arm dashboard", createdBy: `glead:${software.id}` });
   run(`INSERT INTO group_workspaces (id, group_id, root_id, item_id, title, created_at) VALUES (?, ?, ?, 'i1', 'Arm dashboard', ?)`, newId(), software.id, ws.id, now());
