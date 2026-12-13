@@ -605,11 +605,33 @@ function resultText(content: unknown): string {
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more chars)` : s);
 
+/**
+ * A report starting its turn takes in the other reports already queued for the same agent and thread, so a lead reads
+ * them in one turn rather than one turn (and one re-read of its session) each. The others are marked done, quietly (no
+ * report, no card); only a turn that is actually starting absorbs, so a held turn absorbs nothing.
+ */
+function absorbQueuedReports(task: any) {
+  if (task.source !== "result") return task;
+  const others = all<any>(
+    `SELECT * FROM tasks WHERE agent_id = ? AND thread_id = ? AND source = 'result' AND status = 'queued' AND id <> ? AND created_at <= ?
+     ORDER BY created_at, rowid`,
+    task.agent_id, task.thread_id, task.id, now(),
+  );
+  if (!others.length) return task;
+  const reports = [task, ...others].sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+  const title = `Reports: ${reports[0].title.replace(/^Report: /, "")} (+${reports.length - 1} more)`.slice(0, 200);
+  const prompt = `${reports.length} reports arrived:\n\n` + reports.map((r, i) => `## Report ${i + 1} of ${reports.length}: ${r.title}\n\n${r.prompt}`).join("\n\n");
+  run(`UPDATE tasks SET title = ?, prompt = ? WHERE id = ?`, title, prompt, task.id);
+  for (const o of others) finishTask(o.id, { status: "done", result: `Delivered together with ${title}`, quiet: true });
+  return taskRow(task.id);
+}
+
 async function runTask(taskId: string) {
-  const task = taskRow(taskId);
-  if (!task || task.status !== "queued") return;
-  const agent = getAgent(task.agent_id);
+  const queued = taskRow(taskId);
+  if (!queued || queued.status !== "queued") return;
+  const agent = getAgent(queued.agent_id);
   if (!agent) return finishTask(taskId, { status: "failed", error: "Agent was deleted" });
+  const task = absorbQueuedReports(queued);
 
   run(`UPDATE tasks SET status = 'running', started_at = ? WHERE id = ?`, now(), taskId);
   publish({ type: "task.updated", task: taskRow(taskId) });
