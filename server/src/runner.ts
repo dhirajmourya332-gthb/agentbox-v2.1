@@ -215,10 +215,14 @@ export function interruptTask(taskId: string, followUp: string, queued?: (taskId
   return true;
 }
 
-function finishTask(taskId: string, f: { status: string; result?: string; error?: string; cost?: number; quiet?: boolean }) {
+/** Token usage of a turn (the SDK's result message), summed over its continuations. */
+export type TurnUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };
+
+function finishTask(taskId: string, f: { status: string; result?: string; error?: string; cost?: number; usage?: TurnUsage; quiet?: boolean }) {
   run(
-    `UPDATE tasks SET status = ?, result = ?, error = ?, cost_usd = ?, finished_at = ? WHERE id = ?`,
-    f.status, f.result ?? null, f.error ?? null, f.cost ?? null, now(), taskId,
+    `UPDATE tasks SET status = ?, result = ?, error = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, finished_at = ? WHERE id = ?`,
+    f.status, f.result ?? null, f.error ?? null, f.cost ?? null,
+    f.usage?.input ?? null, f.usage?.output ?? null, f.usage?.cacheRead ?? null, f.usage?.cacheWrite ?? null, now(), taskId,
   );
   const task = taskRow(taskId);
   publish({ type: "task.updated", task });
@@ -676,6 +680,7 @@ async function runTask(taskId: string) {
     return line ? `${line}\n\n` : "";
   };
 
+  let turnUsage: TurnUsage | undefined;
   const runOnce = async (resume: string | undefined, promptOverride?: string) => {
     const q = queryImpl({
       prompt: clockFor() + (promptOverride ?? (task.source === "group" ? groupPrompt(task, agent) : task.prompt)),
@@ -707,7 +712,17 @@ async function runTask(taskId: string) {
       },
     });
     let result: any;
-    for await (const m of q) result = handle(m) ?? result;
+    for await (const m of q) {
+      result = handle(m) ?? result;
+      const u = (m as any)?.type === "result" ? (m as any).usage : undefined;
+      if (u) {
+        turnUsage ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        turnUsage.input += Number(u.input_tokens) || 0;
+        turnUsage.output += Number(u.output_tokens) || 0;
+        turnUsage.cacheRead += Number(u.cache_read_input_tokens) || 0;
+        turnUsage.cacheWrite += Number(u.cache_creation_input_tokens) || 0;
+      }
+    }
     return result;
   };
 
@@ -762,6 +777,7 @@ async function runTask(taskId: string) {
       result: content,
       error: result?.subtype === "success" ? undefined : String(result?.subtype ?? "unknown"),
       cost: result?.total_cost_usd,
+      usage: turnUsage,
     });
     setStatus(agent.id, "idle");
     afterAgentReply(taskRow(taskId), content);

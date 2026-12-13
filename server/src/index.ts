@@ -456,6 +456,7 @@ app.get("/api/tasks", async (req) => {
   const limit = Math.min(Number(q.limit ?? 200), 500);
   return all(
     `SELECT id, agent_id, thread_id, source, title, status, from_agent_id, parent_task_id, depth, error, cost_usd,
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
             created_at, started_at, finished_at,
             (SELECT COUNT(*) FROM tasks c WHERE c.parent_task_id = tasks.id AND c.source = 'agent') AS children
      FROM tasks WHERE source != 'result' OR ? = '1'
