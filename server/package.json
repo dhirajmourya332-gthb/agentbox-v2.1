@@ -26,6 +26,7 @@
     "test:pause-slots": "node --disable-warning=ExperimentalWarning --import tsx --test test/pause-slots.test.ts",
     "test:replies": "node --disable-warning=ExperimentalWarning --import tsx --test test/replies.test.ts",
     "test:token-usage": "node --disable-warning=ExperimentalWarning --import tsx --test test/token-usage.test.ts",
+    "test:usage": "node --disable-warning=ExperimentalWarning --import tsx --test test/usage.test.ts",
     "test:todos": "node --disable-warning=ExperimentalWarning --import tsx --test test/todos.test.ts",
     "test:timing": "node --disable-warning=ExperimentalWarning --import tsx --test test/timing.test.ts test/timing-phase3.test.ts",
     "test:restart-requeue": "node --disable-warning=ExperimentalWarning --import tsx --test test/restart-requeue.test.ts",

@@ -32,7 +32,7 @@ export type InstanceSummary = {
 };
 export type WorkRoom = { root: InstanceSummary; members: InstanceSummary[]; last_activity: string | null; hides_at?: string | null };
 /** The owner's settings (server/src/settings.ts). */
-export type Settings = { show_group_workspaces: boolean; max_live_tasks: number; live_tasks: number };
+export type Settings = { show_group_workspaces: boolean; usage_tracking?: boolean; usage_plan_alert?: { key: string; label: string; used_pct: number } | null; max_live_tasks: number; live_tasks: number };
 export type RoomView = {
   root: InstanceSummary; members: InstanceSummary[]; workspace: string | null; threads: { id: string; agent_id: string; kind: string }[];
   /** The newest page of the room's messages; `has_more` + `cursor` load older ones (api.roomMessages). */

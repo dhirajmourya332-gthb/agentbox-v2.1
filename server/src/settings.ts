@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { get, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { LOCAL_TOKEN_HEADER } from "./access.ts";
+import { alertOf } from "./planWindows.ts";
 
 /**
  * The owner's settings (portal → Settings). For now one: how many tasks (unfinished instances) may
@@ -42,9 +43,20 @@ export class LiveLimitError extends Error {
 /** Whether the Work list shows the workspaces groups launched (default: yes). */
 export const showGroupWorkspaces = () => read("show_group_workspaces") !== "0";
 
+/** Whether the Usage module is on (default: off): the /api/usage routes answer 404 and plan usage isn't polled until it is. */
+export const usageTracking = () => read("usage_tracking") === "1";
+
+/** The plan window at or over 90 % in the latest snapshot (the rail's warn dot), while tracking is on. */
+export function usagePlanAlert() {
+  if (!usageTracking()) return null;
+  const w = alertOf(get<{ raw_json: string }>(`SELECT raw_json FROM usage_snapshots ORDER BY at DESC LIMIT 1`)?.raw_json);
+  return w ? { key: w.key, label: w.label, used_pct: w.used_pct } : null;
+}
+
 export function settingsView() {
   return {
     show_group_workspaces: showGroupWorkspaces(),
+    usage_tracking: usageTracking(), usage_plan_alert: usagePlanAlert(),
     max_live_tasks: liveTaskLimit(), default_max_live_tasks: DEFAULT_LIVE_TASKS, min_live_tasks: MIN_LIVE_TASKS, limit_live_tasks: MAX_LIVE_TASKS,
     live_tasks: liveTaskCount(),
   };
@@ -60,6 +72,10 @@ export function updateSettings(body: any) {
   if (body?.show_group_workspaces !== undefined) {
     if (typeof body.show_group_workspaces !== "boolean") throw httpError("show_group_workspaces must be true or false");
     write("show_group_workspaces", body.show_group_workspaces ? "1" : "0");
+  }
+  if (body?.usage_tracking !== undefined) {
+    if (typeof body.usage_tracking !== "boolean") throw httpError("usage_tracking must be true or false");
+    write("usage_tracking", body.usage_tracking ? "1" : "0");
   }
   const view = settingsView();
   publish({ type: "settings.updated", settings: view } as any);
