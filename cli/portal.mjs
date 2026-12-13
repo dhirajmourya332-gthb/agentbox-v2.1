@@ -945,14 +945,14 @@ cmd("wakeups", "wakeups [--json] | wakeups cancel <id>     one-time wake-ups age
 cmd("groups", "groups [--json]                            group chats", async (api, argv) => {
   const w = await world(api);
   if (argv.includes("--json")) return json(w.groups);
-  table(w.groups.map((g) => [`#${g.name}`, dim(g.members.map((m) => w.byId.get(m)?.name).join(", ")), dim(`lead ${w.byId.get(g.lead_agent_id)?.name ?? "?"}`), g.paused ? yellow("paused") : "", dim(cut(g.purpose, 50))]));
+  table(w.groups.map((g) => [`#${g.name}`, dim(g.members.map((m) => w.byId.get(m)?.name).join(", ")), dim(`lead ${w.byId.get(g.lead_agent_id)?.name ?? "?"}`), g.paused || g.pausedAt ? yellow("paused") : "", dim(cut(g.purpose, 50))]));
   if (!w.groups.length) out(dim("No groups: agentbox group new …"));
 });
 cmd("group", `group new <name> --members a,b [--lead a] [--purpose text] · group edit <#g> [--name] [--members] [--lead] [--purpose]
-  group rm <#g> · group post <#g> <text> · group continue <#g> · group workspaces <#g> [--json]
+  group rm <#g> · group post <#g> <text> · group continue <#g> · group pause <#g> [--keep-running] · group resume <#g> · group workspaces <#g> [--json]
   group connect <#g> <#other> · group disconnect <#g> <#other> · group departments [<#g>] [--json]   departments: connected groups`, async (api, argv) => {
   const [sub, ...rest] = argv;
-  const a = args(rest, { bool: ["json", "yes"] });
+  const a = args(rest, { bool: ["json", "yes", "keep-running"] });
   const w = await world(api);
   const members = (v) => list(v).map((m) => findRole(w, m).id);
   switch (sub) {
@@ -972,6 +972,12 @@ cmd("group", `group new <name> --members a,b [--lead a] [--purpose text] · grou
     }
     case "post": return H["send"](api, [`#${findGroup(w, a._[0]).name}`, ...a._.slice(1)]);
     case "continue": { await api.post(`/api/groups/${findGroup(w, a._[0]).id}/continue`); out("Continued."); return; }
+    case "pause": {
+      const g = findGroup(w, a._[0]);
+      await api.post(`/api/groups/${g.id}/pause`, { stopRunning: !a.flags["keep-running"] });
+      out(`#${g.name} paused${a.flags["keep-running"] ? " (running turns finish)" : ""}. Nothing in it runs until: agentbox group resume #${g.name}`); return;
+    }
+    case "resume": { const g = findGroup(w, a._[0]); await api.post(`/api/groups/${g.id}/resume`); out(`#${g.name} resumed.`); return; }
     case "connect": {
       const g = findGroup(w, a._[0]), o = findGroup(w, a._[1]);
       await api.post(`/api/groups/${g.id}/departments`, { group_id: o.id });

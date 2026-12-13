@@ -44,7 +44,7 @@ export function GroupsScreen({ navigation }: Props<"Groups">) {
                   </View>
                   <T muted size={12}>
                     {members.length} member{members.length === 1 ? "" : "s"}
-                    {working ? ` · ${working} working` : ""}{g.paused ? " · paused" : ""}
+                    {working ? ` · ${working} working` : ""}{g.pausedAt ? " · paused" : g.paused ? " · waiting for you" : ""}
                   </T>
                 </View>
               </View>

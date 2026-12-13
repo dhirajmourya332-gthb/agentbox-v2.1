@@ -1,7 +1,8 @@
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
 import { getAgent, rootOf } from "./agents.ts";
-import { getGroup, isNoReply, mentions } from "./groups.ts";
+import { getGroup, groupIdOf, isNoReply, mentions } from "./groups.ts";
+import { isGroupPaused } from "./control.ts";
 import { onProgressState } from "./progress.ts";
 
 /**
@@ -166,6 +167,8 @@ export function leadFor(task: any) {
 const toldLead = new Map<string, number>();
 const RETELL_MS = 30 * 60_000;
 function tellLead(lead: any, task: any, activity: string) {
+  const gid = groupIdOf(task.agent_id, task.thread_id);
+  if (gid && isGroupPaused(gid)) return; // paused: held on purpose
   const at = toldLead.get(task.id);
   if (at && Date.now() - at < RETELL_MS) return;
   toldLead.set(task.id, Date.now());
@@ -198,6 +201,8 @@ export function onTaskState({ task_id, agent_id, state, progress }: Parameters<P
   if (state === "stalled" && progress) {
     const task = get<any>(`SELECT * FROM tasks WHERE id = ?`, task_id);
     const lead = task ? leadFor(task) : null;
+    const gid = task ? groupIdOf(task.agent_id, task.thread_id) : null;
+    if (gid && isGroupPaused(gid)) return;
     if (lead) { tellLead(lead, task, progress.activity); return; }
     if (get(`SELECT 1 FROM attention WHERE kind = 'stalled' AND task_id = ? AND seen_at IS NULL`, task_id)) return;
     const name = getAgent(agent_id)?.name ?? "An agent";

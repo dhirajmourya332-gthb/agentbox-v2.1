@@ -85,7 +85,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
     // Plans (v2.1): the card, so a plan can be decided from the phone. Diff review stays on the web.
     `plans/${ID}`, `agents/${ID}/plans`,
     // Roadmaps (v2.1): progress at a glance.
-    `roadmaps/${ID}`, `agents/${ID}/roadmaps`, `groups/${ID}/workspaces`,
+    `roadmaps/${ID}`, `agents/${ID}/roadmaps`, `groups/${ID}/workspaces`, `groups/${ID}`,
     // Web parity (v2.1): the shared screen as snapshots, System (services, resources, tools),
     // Activity, every document, an agent's conversations and documents, a task's notes, hosted
     // services, and status-only views of integrations, repos and skills.
@@ -94,7 +94,7 @@ const ALLOW: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; re: RegExp }
     // The owner's settings (read; the one a phone changes is show_group_workspaces).
     "settings"]
     .map((p) => ({ method: "GET" as const, re: new RegExp(`^${p}$`) })),
-  ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, `rooms/${ID}/stop`, "pause", "resume", `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
+  ...["work", `threads/${ID}/messages`, `tasks/${ID}/stop`, `rooms/${ID}/stop`, "pause", "resume", `groups/${ID}/pause`, `groups/${ID}/resume`, `routines/${ID}/run`, `agents/${ID}/done`, "uploads", "voice/transcribe", "voice/clean",
     `attention/${ID}/seen`, `attention/${ID}/answered`, "attention/seen-all", `attention/seen-room/${ID}`, `setup-requests/${ID}/start`, `setup-requests/${ID}/reject`, `plans/${ID}/decide`,
     // The screen: take and give back control, and tap / scroll / type while holding it.
     "display/take", "display/release", "screen/input",
