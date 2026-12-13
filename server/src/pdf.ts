@@ -59,7 +59,7 @@ export function printPage(title: string, body: string) {
   pre { background: #f6f7f9; border: 1px solid #e2e4e8; border-radius: 4px; padding: 8pt 10pt; white-space: pre-wrap; overflow-wrap: anywhere; page-break-inside: avoid; break-inside: avoid; }
   pre code { background: none; padding: 0; }
   .mermaid-box { margin: 0 0 .8em; text-align: center; page-break-inside: avoid; break-inside: avoid; }
-  .mermaid-box svg { max-width: 100%; max-height: 235mm; height: auto; }
+  .mermaid-box svg { max-width: 100%; max-height: 200mm; height: auto; }
   .mermaid-error { font-size: 9pt; color: #8a5a00; }
   blockquote { border-left: 3px solid #cdd1d8; margin-left: 0; padding-left: 10pt; color: #5b6474; }
   table { border-collapse: collapse; width: 100%; font-size: 9.5pt; page-break-inside: auto; }

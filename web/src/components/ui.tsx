@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import { hasMermaid, portalTheme, renderDiagrams } from "./mermaid.ts";
+import { hasMermaid, renderDiagrams, useTheme } from "./mermaid.ts";
 import type { AgentStatus } from "../api.ts";
 
 // Stroke icons, 16px grid (docs/UI-DESIGN.md: inline SVG, never emoji).
@@ -211,6 +211,8 @@ export const markdownHtml = (text: string, base?: string) => resolveRelative(DOM
 /** Sanitized HTML of an HTML document, for printing (no scripts, forms or remote frames). */
 export const sanitizeHtml = (html: string) => DOMPurify.sanitize(html, { FORBID_TAGS: ["form", "iframe", "object", "embed"] });
 
+const DiagramFull = lazy(() => import("./DiagramFull.tsx"));
+
 /** `base`: the folder of the document being shown, for its relative images and links. */
 export function Markdown({ text, streaming = false, home, base }: { text: string; streaming?: boolean; home?: string; base?: string }) {
   const html = useMemo(
@@ -218,20 +220,39 @@ export function Markdown({ text, streaming = false, home, base }: { text: string
     [text, home, base],
   );
   const ref = useRef<HTMLDivElement>(null);
+  const theme = useTheme();
+  const [expanded, setExpanded] = useState<{ svg: string; opener: HTMLElement | null } | null>(null);
   // Mermaid blocks become diagrams once the text has settled (not while streaming) (cached ones straight away, so a re-render doesn't flash).
   useLayoutEffect(() => {
     const el = ref.current;
     if (streaming || !el || !hasMermaid(html)) return;
+    if (el.querySelector(".mermaid-box")) el.innerHTML = html; // theme switch: back to the code blocks, then re-render (cached svgs are synchronous)
     let alive = true;
-    void renderDiagrams(el, portalTheme(), () => alive);
+    void renderDiagrams(el, theme, () => alive);
     return () => { alive = false; };
-  }, [html, streaming]);
+  }, [html, streaming, theme]);
   // Images (e.g. attached screenshots) open full size in a new tab.
   const openImage = (e: React.MouseEvent) => {
+    const box = (e.target as HTMLElement).closest<HTMLElement>(".mermaid-box");
+    const svg = box?.querySelector("svg");
+    if (box && svg) {
+      setExpanded({ svg: svg.outerHTML, opener: box.querySelector<HTMLElement>(".mermaid-expand") });
+      return;
+    }
     const img = (e.target as HTMLElement).closest("img");
     if (img) window.open(img.src, "_blank", "noopener");
   };
-  return <div ref={ref} className={`prose${streaming ? " cursor" : ""}`} onClick={openImage} dangerouslySetInnerHTML={{ __html: html }} />;
+  const close = () => {
+    const opener = expanded?.opener;
+    setExpanded(null);
+    setTimeout(() => { if (opener?.isConnected) opener.focus(); });
+  };
+  return (
+    <>
+      <div ref={ref} className={`prose${streaming ? " cursor" : ""}`} onClick={openImage} dangerouslySetInnerHTML={{ __html: html }} />
+      {expanded && <Suspense fallback={null}><DiagramFull svg={expanded.svg} onClose={close} /></Suspense>}
+    </>
+  );
 }
 
 /**

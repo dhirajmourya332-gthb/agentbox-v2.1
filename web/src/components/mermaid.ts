@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import DOMPurify from "dompurify";
 
 /**
@@ -17,6 +18,20 @@ let seq = 0;
 export function portalTheme(): DiagramTheme {
   const t = document.documentElement.dataset.theme;
   return t === "light" || t === "dark" ? t : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+/** The portal theme as state: follows the theme switch (data-theme) and the OS setting. */
+export function useTheme(): DiagramTheme {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = matchMedia("(prefers-color-scheme: light)");
+      const mo = new MutationObserver(cb);
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      mq.addEventListener("change", cb);
+      return () => { mo.disconnect(); mq.removeEventListener("change", cb); };
+    },
+    portalTheme,
+  );
 }
 
 export const hasMermaid = (html: string) => html.includes("language-mermaid");
@@ -59,11 +74,22 @@ function place(code: HTMLElement, svg: string | null, fit: boolean) {
     const box = document.createElement("div");
     box.className = "mermaid-box";
     box.innerHTML = svg;
-    // On screen: natural size, so a diagram wider than the box scrolls instead of shrinking to unreadable text (the PDF fits the page).
+    pre.replaceWith(box);
     const el = box.querySelector("svg");
     const w = el?.viewBox.baseVal?.width;
-    if (el && w && !fit) { el.style.width = `${Math.round(w)}px`; el.style.maxWidth = "none"; }
-    pre.replaceWith(box);
+    if (el && w && !fit) {
+      // On screen: a diagram about the box's width keeps its natural size; a larger one is fitted to the width
+      // (height capped in CSS) and can be opened full size with Expand. The PDF (`fit`) is sized by its print CSS.
+      const avail = box.clientWidth - 24;
+      if (avail > 0 && w <= avail * 1.1) { el.style.width = `${Math.round(w)}px`; el.style.maxWidth = "100%"; }
+      else { box.classList.add("fitted"); el.style.width = "100%"; }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn sm ghost mermaid-expand";
+      btn.textContent = "Expand";
+      btn.title = "Open the diagram full size";
+      box.append(btn);
+    }
   } else if (!pre.nextElementSibling?.classList.contains("mermaid-error")) {
     const note = document.createElement("p");
     note.className = "mermaid-error hint";
