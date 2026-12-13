@@ -101,13 +101,46 @@ test("a workspace helper is compacted on its own thread", async () => {
   assert.equal(all<any>(`SELECT id FROM tasks WHERE source = 'result'`).length, 0);
 });
 
-test("an instance outside groups and workspaces gets no compaction from this path", async () => {
+test("a task-room lead and helper started by the owner are compacted after the turn; a base role agent is not", async () => {
   tokens = 150_000;
   const own = A.spawnInstance(coder.id, { label: "solo", createdBy: "owner", asLead: true });
-  assert.equal(C.compactsBySize(own), false);
-  RU.enqueueTask({ agentId: own.id, threadId: A.dmThreadOf(own.id)!, source: "user", title: "t", prompt: "go", input: null });
-  await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, own.id));
-  assert.equal(compacts(own.id).length, 0);
+  const helper = A.spawnInstance(coder.id, { label: "solo helper", createdBy: own.id, parentInstanceId: own.id });
+  assert.ok(C.compactsBySize(own) && C.compactsBySize(helper));
+  assert.equal(C.compactsBySize(coder), false);
+  for (const a of [own, helper]) RU.enqueueTask({ agentId: a.id, threadId: A.dmThreadOf(a.id)!, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => compacts(own.id).length === 1 && compacts(helper.id).length === 1 && idle());
+  tokens = 150_000;
+  RU.enqueueTask({ agentId: coder.id, threadId: A.dmThreadOf(coder.id)!, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => idle()); // (a base role agent's turn may fail in this harness; only its compactions matter)
+  assert.equal(compacts(coder.id).length, 0);
+});
+
+test("a session already at 100k+ is compacted before the next turn, which runs after it; no duplicates; a compaction never queues another", async () => {
+  tokens = 150_000;
+  const inst = A.spawnInstance(coder.id, { label: "revived", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(inst.id)!;
+  run(`INSERT INTO agent_sessions (agent_id, thread_id, session_id, updated_at) VALUES (?, ?, 'old', ?)`, inst.id, thread, now());
+  run(`UPDATE agents SET context_tokens = 845000 WHERE id = ?`, inst.id);
+  tokens = 40_000; // what a turn reads after the compaction: below the threshold
+  prompts.length = 0;
+  const real = RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "real", prompt: "go", input: null });
+  RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "real 2", prompt: "go again", input: null });
+  await until(() => idle());
+  const cs = compacts(inst.id);
+  assert.equal(cs.length, 1);
+  assert.ok(cs[0].created_at <= real.created_at);
+  assert.deepEqual(prompts.map((p) => (p.startsWith("/compact") ? "compact" : p.includes("again") ? "second" : "first")), ["compact", "first", "second"]);
+  // The compaction itself (at 845k before) queued nothing further.
+  assert.equal(all<any>(`SELECT id FROM tasks WHERE agent_id = ? AND source = 'compact'`, inst.id).length, 1);
+});
+
+test("no pre-turn compaction without a session or below the threshold", async () => {
+  tokens = 40_000;
+  const inst = A.spawnInstance(coder.id, { label: "fresh", createdBy: "owner", asLead: true });
+  run(`UPDATE agents SET context_tokens = 845000 WHERE id = ?`, inst.id);
+  RU.enqueueTask({ agentId: inst.id, threadId: A.dmThreadOf(inst.id)!, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => idle());
+  assert.equal(compacts(inst.id).length, 0);
 });
 
 test("routine carriers are left to their routine", async () => {
@@ -139,4 +172,20 @@ test("a lead: instance inside a workspace is compacted", async () => {
   RU.enqueueTask({ agentId: wsLead.id, threadId: thread, source: "user", title: "t", prompt: "go", input: null });
   await until(() => compacts(wsLead.id).length === 1 && idle());
   assert.equal(compacts(wsLead.id)[0].thread_id, thread);
+});
+
+test("a compaction that leaves the session still large isn't repeated before a real turn", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "stubborn", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(inst.id)!;
+  tokens = 150_000;
+  RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => compacts(inst.id).length === 1 && idle());
+  // Pretend the compaction left 120k: the next turn must not compact first, but its own end (a real turn, still large) may.
+  run(`UPDATE agents SET context_tokens = 120000 WHERE id = ?`, inst.id);
+  tokens = 50_000;
+  prompts.length = 0;
+  RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t2", prompt: "again", input: null });
+  await until(() => idle());
+  assert.equal(compacts(inst.id).length, 1);
+  assert.ok(!prompts[0].startsWith("/compact"));
 });
