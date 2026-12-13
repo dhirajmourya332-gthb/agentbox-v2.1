@@ -1,6 +1,7 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { hasMermaid, portalTheme, renderDiagrams } from "./mermaid.ts";
 import type { AgentStatus } from "../api.ts";
 
 // Stroke icons, 16px grid (docs/UI-DESIGN.md: inline SVG, never emoji).
@@ -216,12 +217,21 @@ export function Markdown({ text, streaming = false, home, base }: { text: string
     () => markFileLinks(linkPaths(resolveRelative(DOMPurify.sanitize(marked.parse(text, { async: false }) as string), base), home)),
     [text, home, base],
   );
+  const ref = useRef<HTMLDivElement>(null);
+  // Mermaid blocks become diagrams once the text has settled (cached ones straight away, so a re-render doesn't flash).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !hasMermaid(html)) return;
+    let alive = true;
+    void renderDiagrams(el, portalTheme(), () => alive);
+    return () => { alive = false; };
+  }, [html]);
   // Images (e.g. attached screenshots) open full size in a new tab.
   const openImage = (e: React.MouseEvent) => {
     const img = (e.target as HTMLElement).closest("img");
     if (img) window.open(img.src, "_blank", "noopener");
   };
-  return <div className={`prose${streaming ? " cursor" : ""}`} onClick={openImage} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div ref={ref} className={`prose${streaming ? " cursor" : ""}`} onClick={openImage} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /**
