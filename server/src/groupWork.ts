@@ -431,6 +431,8 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Workspaces whose retirement the launcher itself just caused (finish_workspace): it needs no report. */
 const quiet = new Set<string>();
 export const pendingReports = () => timers.size;
+/** Workspaces the owner just stopped along with their group: their stopped turns aren't reported to the launcher (it was stopped too). */
+export const muted = new Set<string>();
 
 type T = { id: string; agent_id: string; source: string; from_agent_id: string | null; status: string; result: string | null; error: string | null; title: string };
 const TERMINAL = ["done", "failed", "stopped"];
@@ -491,6 +493,7 @@ export function settleWorkspace(rootId: string) {
   else if (!tree.some((id) => openTasksOf(id).length)) { kind = "idle"; key = lastTask(tree); }
   if (!kind || !key || key.id === row.last_notified_task) return;
   run(`UPDATE group_workspaces SET last_notified_task = ? WHERE id = ?`, key.id, row.id);
+  if (muted.has(rootId)) { if (key.status === "stopped") return; muted.delete(rootId); }
   if (launcherTurn(key, row)) return;
   const outcome = key.status === "done" ? "" : `\nLast turn ${key.status === "stopped" ? "was stopped" : "failed"}: "${key.title}"${key.error ? ` (${clip(key.error, 500)})` : ""}.\n`;
   const reply = kind === "failed" ? `${outcome}${(key.result ?? "").trim() ? `\nIts partial reply:\n\n${clip(key.result!.trim())}\n` : ""}`

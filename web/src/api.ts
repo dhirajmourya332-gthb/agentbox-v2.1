@@ -545,6 +545,8 @@ export const api = {
   },
   upload: (name: string, type: string, data: string) => call<{ path: string; name: string; size: number }>("POST", "/api/uploads", { name, type, data }),
   stop: (taskId: string) => call("POST", `/api/tasks/${taskId}/stop`),
+  /** Stop everything in a task room or group: running and queued turns, deadlines, wake-ups, routines. */
+  stopRoom: (roomId: string) => call("POST", `/api/rooms/${roomId}/stop`),
   progress: () => call<Progress[]>("GET", "/api/progress"),
   todos: (scope: TodoScope = {}) => call<{ todos: Todo[] }>("GET", `/api/todos${todoQuery(scope)}`),
   todoCounts: () => call<TodoCounts>("GET", "/api/todos/counts"),

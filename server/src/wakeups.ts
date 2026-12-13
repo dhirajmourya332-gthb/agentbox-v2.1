@@ -81,6 +81,14 @@ export function cancelWakeup(id: string, by?: Agent) {
   return announce(id)!;
 }
 
+/** Cancel every pending wake-up of these instances (a room-wide stop). */
+export function cancelWakeupsOf(agentIds: string[]): number {
+  if (!agentIds.length) return 0;
+  const rows = all<{ id: string }>(`SELECT id FROM wakeups WHERE status = 'pending' AND agent_id IN (${agentIds.map(() => "?").join(",")})`, ...agentIds);
+  for (const { id } of rows) cancelWakeup(id);
+  return rows.length;
+}
+
 function arm(id: string) {
   const w = get<Wakeup>(`SELECT * FROM wakeups WHERE id = ?`, id);
   if (!w || w.status !== "pending") return;

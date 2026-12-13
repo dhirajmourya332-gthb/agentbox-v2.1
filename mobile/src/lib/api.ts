@@ -216,6 +216,7 @@ export const api = {
   send: (threadId: string, text: string, images?: string[], replyTo?: string) =>
     json<unknown>("POST", `/m/v1/threads/${seg(threadId)}/messages`, { text, images, reply_to: replyTo }),
   stop: (taskId: string) => json<unknown>("POST", `/m/v1/tasks/${seg(taskId)}/stop`),
+  stopRoom: (roomId: string) => json<unknown>("POST", `/m/v1/rooms/${seg(roomId)}/stop`),
   finishTask: (instanceId: string, opts?: { close?: boolean }) => json<{ finished: number }>("POST", `/m/v1/agents/${seg(instanceId)}/done`, opts?.close ? { close: true } : undefined),
   pauseAll: (stopRunning: boolean) => json<unknown>("POST", "/m/v1/pause", { stopRunning }),
   group: (id: string) => json<{ runningTurns: number }>("GET", `/m/v1/groups/${id}`),
