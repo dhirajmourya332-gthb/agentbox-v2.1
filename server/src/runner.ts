@@ -8,7 +8,7 @@ import { capStep } from "./work.ts";
 import { attachmentsForAgent, displayWithAttachments } from "./uploads.ts";
 import { baseOf, DEFAULT_PER_CREATOR, dmThreadOf, ensureWorkspace, getAgent, homeOf, rootOf, WORK_ROOT, type Agent } from "./agents.ts";
 import { skillExists, skillsOf, syncLinks } from "./skills.ts";
-import { COMPACT_AT_TOKENS, compactsBySize, GROUP_COMPACT_INSTRUCTIONS } from "./compaction.ts";
+import { COMPACT_AT_TOKENS, compactsBySize, WORK_COMPACT_INSTRUCTIONS } from "./compaction.ts";
 import { LIMITS, returnResult, rosterFor, teamServer } from "./team.ts";
 import { linkedList, linkedSection } from "./linkedWork.ts";
 import { groupLeadNote, groupLeadState, workspaceNote } from "./groupWork.ts";
@@ -109,6 +109,8 @@ export type NewTask = {
 /** Queue a turn for an agent. Turns for one agent run one at a time, in order. */
 export function enqueueTask(t: NewTask) {
   if (!getAgent(t.agentId)) throw new Error("No such agent");
+  // A revived session already at COMPACT_AT_TOKENS is compacted before this turn uses it (queued ahead of it).
+  if (t.source !== "compact") compactIfLarge(t.agentId, t.threadId, get<any>(`SELECT context_tokens FROM agents WHERE id = ?`, t.agentId)?.context_tokens ?? null);
   const task = {
     id: newId(), agent_id: t.agentId, thread_id: t.threadId, source: t.source, title: t.title.slice(0, 200),
     prompt: t.prompt, from_agent_id: t.fromAgentId ?? null, parent_task_id: t.parentTaskId ?? null,
@@ -836,14 +838,14 @@ async function runTask(taskId: string) {
   }
 }
 
-/** A group or workspace conversation that has grown to COMPACT_AT_TOKENS is compacted next (once; it queues like any turn). */
+/** A task conversation that has grown to COMPACT_AT_TOKENS is compacted next, after a turn and before one (once; it queues like any turn). */
 function compactIfLarge(agentId: string, threadId: string, tokens: number | null) {
   try {
     const agent = getAgent(agentId);
     if (!agent || (tokens ?? 0) < COMPACT_AT_TOKENS || !compactsBySize(agent)) return;
     if (!get(`SELECT 1 FROM agent_sessions WHERE agent_id = ? AND thread_id = ?`, agentId, threadId)) return;
-    if (get(`SELECT 1 FROM tasks WHERE agent_id = ? AND thread_id = ? AND source = 'compact' AND status = 'queued'`, agentId, threadId)) return;
-    enqueueTask({ agentId, threadId, source: "compact", title: "Compact context", prompt: `/compact ${GROUP_COMPACT_INSTRUCTIONS}`, input: null });
+    if (get(`SELECT 1 FROM tasks WHERE agent_id = ? AND thread_id = ? AND source = 'compact' AND status IN ('queued','running')`, agentId, threadId)) return;
+    enqueueTask({ agentId, threadId, source: "compact", title: "Compact context", prompt: `/compact ${WORK_COMPACT_INSTRUCTIONS}`, input: null });
   } catch (e) { console.error("compact: queue failed", agentId, e); }
 }
 

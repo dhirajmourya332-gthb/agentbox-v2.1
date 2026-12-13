@@ -9,17 +9,17 @@ already fixed or deliberately skipped, and why; decisions taken and anything wai
 how the repo and its tests are run (commands, paths) as discovered; scripts saved in the shared
 folder and what they do. Drop step-by-step tool output and anything already finished and recorded.`;
 
-export const GROUP_COMPACT_INSTRUCTIONS = `Keep what this work needs next: the goal and its acceptance criteria; open tasks, PRs and issues
+export const WORK_COMPACT_INSTRUCTIONS = `Keep what this work needs next: the goal and its acceptance criteria; open tasks, PRs and issues
 and their state; decisions taken and why; who is doing what; anything waiting on the owner or on
 another agent; commands and paths as discovered. Drop step-by-step tool output and anything already
 finished and recorded.`;
 
 /**
- * Instances whose conversation is compacted once a turn leaves it this large: those in a group chat (a group:
- * instance is its own root) and in a workspace tree (root created_by glead:), leads and helpers alike. Routine
- * instances and their lead: carriers have a routine: root, so their routine compacts them instead. Widen the scope here.
+ * Instances whose conversation is compacted once a turn leaves it this large (and before a turn that finds it so):
+ * every task instance (group:, glead:, owner-started, lead: and helpers alike) except those in a routine's tree,
+ * whose routine compacts them (routines.ts). Base role agents (no base_agent_id) are not compacted here.
  */
 export function compactsBySize(agent: Agent): boolean {
-  const by = rootOf(agent).created_by ?? "";
-  return by.startsWith("group:") || by.startsWith("glead:");
+  if (!agent.base_agent_id) return false;
+  return !(rootOf(agent).created_by ?? "").startsWith("routine:");
 }
