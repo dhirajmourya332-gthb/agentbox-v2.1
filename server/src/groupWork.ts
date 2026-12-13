@@ -377,14 +377,13 @@ export function groupLeadNote(agent: Agent): string {
   const group = memberGroup(agent);
   if (!group) return "";
   const isLead = ledGroup(agent) !== undefined;
-  const ws = rowsOf(group.id).filter(isLive).length;
   return `## ${isLead ? `You lead #${group.name}` : `You're a crew lead in #${group.name}`}
 **You own every workspace you launch until it's finished.** You're accountable for it reaching done: keep it moving (check in when there's
 no news, nudge, unblock, re-plan, escalate in the group). Handing the work off doesn't end your job; finishing it does.
 The owner sets the direction in #${group.name}; ${isLead ? "you turn it into work and run it" : "you, as a crew lead, can turn it into work and run it"}. When the owner asks for items or
 areas to be worked on, give each independent one its own **workspace**: \`mcp__team__launch_workspace\` (a short
 title, a complete brief, who leads it from your crew, repos). Each is a step on the group's roadmap, which agentbox
-keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live at once for the whole group (now ${ws}).
+keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live at once for the whole group (the Current state says how many are live now).
 - Follow them: \`mcp__team__list_workspaces\`, and \`mcp__team__read_linked_work\` for one's progress or conversation.
 - Steer the ones you launched: \`mcp__team__message_workspace\` (their reply comes back to you). Close one that's done with
   \`mcp__team__finish_workspace\`.${isLead ? " As the group's lead you can steer and finish any member's workspace too." : " Other crew leads' workspaces are theirs (and the lead's) to steer."}
@@ -405,6 +404,13 @@ keeps current. Only launch what the owner asked for; at most ${LIMITS.live} live
 - Reports and questions reach you outside the group. Tell the group what the owner should know with
   \`mcp__team__post_to_group\` (a short status, a finished item, a decision you need): not every step.
 `;
+}
+
+/** How many workspaces the group has live, for the turn's Current state (the group's lead and crew leads). */
+export function groupLeadState(agent: Agent): string {
+  const group = memberGroup(agent);
+  if (!group) return "";
+  return `## Live workspaces in #${group.name}\nAt most ${LIMITS.live} live at once for the whole group (now ${rowsOf(group.id).filter(isLive).length}).\n`;
 }
 
 /** For everyone working in a workspace a group launched. */

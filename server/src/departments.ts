@@ -240,6 +240,23 @@ export function readDepartment(agent: Agent, ref: string, part: "overview" | "co
 
 export function departmentNote(agent: Agent): string {
   const mine = ledGroup(agent);
+  if (!mine || !connectionsOf(mine.id).length) return "";
+  return `## Connected departments
+#${mine.name} is a department; you lead it. The owner connected it to other departments (listed, with their work and open requests,
+in the Current state), so you know each other's work and can work together:
+- **Know their work** before you plan or duplicate it: mcp__team__read_department (overview or conversation), and
+  mcp__team__read_linked_work for one of their workspaces' progress, conversation and documents.
+- **Ask** them when you need an answer only they have: mcp__team__ask_department. Their lead's answer comes back to you here.
+- **Hand them work** that's theirs (their expertise, their crew): mcp__team__delegate_to_department with a complete brief.
+  They acknowledge at once and report the result when done; don't do their part yourselves.
+- **Work they hand you**: plan it like the owner's (a workspace), and report the result with mcp__team__report_to_department.
+- Don't send them chatter or status they didn't ask for, and don't pass them the owner's decisions to make.
+`;
+}
+
+/** The connected departments, their live work and the open requests, for a department lead's Current state. */
+export function departmentState(agent: Agent): string {
+  const mine = ledGroup(agent);
   if (!mine) return "";
   const conns = connectionsOf(mine.id);
   if (!conns.length) return "";
@@ -253,18 +270,7 @@ export function departmentNote(agent: Agent): string {
   const reqs = open.map((r) => r.to_group === mine.id
     ? `- ${short(r.id)} from #${getGroup(r.from_group)?.name}: ${r.kind} "${r.title}" — ${r.status}${r.kind === "work" ? " (send the result with report_to_department when done)" : ""}`
     : `- ${short(r.id)} to #${getGroup(r.to_group)?.name}: ${r.kind} "${r.title}" — ${r.status}`);
-  return `## Connected departments
-#${mine.name} is a department; you lead it. The owner connected it to these departments, so you know each other's work and can
-work together:
-${lines.join("\n")}
-- **Know their work** before you plan or duplicate it: mcp__team__read_department (overview or conversation), and
-  mcp__team__read_linked_work for one of their workspaces' progress, conversation and documents.
-- **Ask** them when you need an answer only they have: mcp__team__ask_department. Their lead's answer comes back to you here.
-- **Hand them work** that's theirs (their expertise, their crew): mcp__team__delegate_to_department with a complete brief.
-  They acknowledge at once and report the result when done; don't do their part yourselves.
-- **Work they hand you**: plan it like the owner's (a workspace), and report the result with mcp__team__report_to_department.
-- Don't send them chatter or status they didn't ask for, and don't pass them the owner's decisions to make.
-${reqs.length ? `Open requests:\n${reqs.join("\n")}\n` : ""}`;
+  return `## Connected departments\n${lines.join("\n")}\n${reqs.length ? `Open requests:\n${reqs.join("\n")}\n` : ""}`;
 }
 
 // --- keeping requests current --------------------------------------------------------------------------

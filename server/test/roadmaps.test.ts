@@ -86,9 +86,9 @@ test("create: validates ids, dependencies and cycles; posts one card; the work l
   assert.ok(events.some((e) => e.type === "roadmap.updated" && e.roadmap.id === rm.id && e.roadmap.counts.total === 5));
   const dup = await call(tools, "roadmap_create", { title: "partner api keys", items: STEPS });
   assert.match(dup.content[0].text, /already has a roadmap/);
-  const layer = RU.instructionLayers(t).find((l) => l.id === "work")!.text;
-  assert.match(layer, /## Roadmaps of this work/);
-  assert.match(layer, new RegExp(`\\*\\*Partner API keys\\*\\* \\(id ${rm.id}\\): 0/5 done`));
+  assert.match(RU.instructionLayers(t).find((l) => l.id === "work")!.text, /## Roadmaps of this work/);
+  const layer = RU.stateBlock(t);
+  assert.match(layer, new RegExp(`\\*\\*Partner API keys\\*\\* \\(id ${rm.id}\\): 0 of 5 done`));
   assert.match(layer, /\[ \] api: API endpoints \(coder#1\)/);
   assert.match(RU.instructionLayers(t).find((l) => l.id === "platform")!.text, /roadmap_create/);
 });

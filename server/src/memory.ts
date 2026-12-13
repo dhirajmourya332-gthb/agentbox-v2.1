@@ -669,27 +669,16 @@ function closeWhenIdle(id: string, tries = 0) {
 
 // --- the instruction layer --------------------------------------------------------------------------------
 
-/** Repo memory, for a task: where each repo's tree is, its own draft folders, and how the tree works. */
+const memoryRepos = (agent: Agent) => listRepos({ archived: false }).filter((r) => r.status === "ready" && roleAllowed(r, agent));
+
+/** Repo memory, for a task: where each repo's tree is, its own draft folders (memoryState), and how the tree works. */
 export function memoryLayer(agent: Agent): string {
-  if (!agent.base_agent_id) return "";
-  const repos = listRepos({ archived: false }).filter((r) => r.status === "ready" && roleAllowed(r, agent));
-  if (!repos.length) return "";
-  const drafts = ensureDrafts(agent).filter((d) => d.status === "open" || d.status === "promoting");
-  const trees = repos.map((r) => {
-    const dir = repoMemoryDir(r.name);
-    const n = listNotes(dir).length;
-    const stale = get<{ stale: number }>(`SELECT stale FROM memory_scans WHERE repo_id = ?`, r.id)?.stale ?? 0;
-    return `- **${r.name}**: ${dir}/ ${n ? `(${n} note${n === 1 ? "" : "s"}${stale ? `, ${stale} marked stale` : ""}; start with INDEX.md)` : "(empty so far)"} · your drafts for it: ${draftDir(r.name, agent.id)}/`;
-  });
-  const mine = drafts.map((d) => {
-    const r = getRepoById(d.repo_id)!;
-    return `- ${r.name}: ${draftDir(r.name, agent.id)}/${d.status === "promoting" ? " (merged: fold these in now)" : ""}`;
-  });
+  if (!agent.base_agent_id || !memoryRepos(agent).length) return "";
   return `## Repo memory
 What agents learned about each repo, as a tree of short notes that you and the other agents organise (you
 choose the folders, names and layout). Look before you explore: read INDEX.md, then only the folders and
-notes your task needs. You can read it any time, at the start or in the middle of a task.
-${trees.join("\n")}
+notes your task needs. You can read it any time, at the start or in the middle of a task. Each repo's tree
+(its folder, size, and your draft folder for it) is listed under Repo memory in the Current state.
 
 - **Trust, but verify what you act on:** before you rely on a claim from a note (to plan, delegate or change code),
   check that one claim in the code; the note's anchors point to where. A few targeted reads, not a fresh
@@ -704,7 +693,7 @@ ${trees.join("\n")}
   mean, and ask whoever gave you the task when it's ambiguous which one they mean.
 - **New knowledge lands when work merges** to the default branch, or, for a task that changes no code (e.g.
   learning how something works), when the task is closed. While you work, write what you learn as notes in
-  this task's draft folder for the repo (listed above; plain files, yours; mirror the tree's paths where you can). When your PR merges you'll
+  this task's draft folder for the repo (listed in the Current state; plain files, yours; mirror the tree's paths where you can). When your PR merges you'll
   be asked to fold them in. Only what the code can't tell quickly: decisions and why, gotchas, where things live,
   conventions, dead code to avoid. Not restatements of code.
 - **Anchors:** a note that describes code lists it in its frontmatter (\`anchors:\` with \`path/in/repo\`,
@@ -714,7 +703,26 @@ ${trees.join("\n")}
 - **Writing the tree:** it's read-only to file tools and shell writes. Use mcp__team__memory_write (an existing note
   needs the \`rev\` from its header), memory_confirm, memory_move and memory_delete; every change is kept in the
   tree's own git history (\`git -C <tree> log -p -- <note>\` shows earlier versions). Reuse existing folders and names before making
-  new ones, and keep each folder's INDEX.md current (one line per note or subfolder).${mine.length ? `\n\nThis task's draft folders:\n${mine.join("\n")}` : ""}`;
+  new ones, and keep each folder's INDEX.md current (one line per note or subfolder).`;
+}
+
+/** Where each repo's memory tree is (note counts change as work merges) and this task's draft folders, for the turn's Current state. */
+export function memoryState(agent: Agent): string {
+  if (!agent.base_agent_id) return "";
+  const repos = memoryRepos(agent);
+  if (!repos.length) return "";
+  const drafts = ensureDrafts(agent).filter((d) => d.status === "open" || d.status === "promoting");
+  const trees = repos.map((r) => {
+    const dir = repoMemoryDir(r.name);
+    const n = listNotes(dir).length;
+    const stale = get<{ stale: number }>(`SELECT stale FROM memory_scans WHERE repo_id = ?`, r.id)?.stale ?? 0;
+    return `- **${r.name}**: ${dir}/ ${n ? `(${n} note${n === 1 ? "" : "s"}${stale ? `, ${stale} marked stale` : ""}; start with INDEX.md)` : "(empty so far)"} · your drafts for it: ${draftDir(r.name, agent.id)}/`;
+  });
+  const mine = drafts.map((d) => {
+    const r = getRepoById(d.repo_id)!;
+    return `- ${r.name}: ${draftDir(r.name, agent.id)}/${d.status === "promoting" ? " (merged: fold these in now)" : ""}`;
+  });
+  return `## Repo memory\n${trees.join("\n")}${mine.length ? `\n\nThis task's draft folders:\n${mine.join("\n")}` : ""}`;
 }
 
 // --- background ---------------------------------------------------------------------------------------------

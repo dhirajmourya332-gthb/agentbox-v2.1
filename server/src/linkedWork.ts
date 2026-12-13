@@ -126,22 +126,31 @@ export function removeLink(id: string) {
 
 // --- what agents see -------------------------------------------------------------------------------
 
-/** The linked work an agent may read, in its instructions (empty when there's none). */
+function visibleLinks(agent: Agent) {
+  if (!agent.base_agent_id) return [];
+  try { return linksOf(agent.id).links.filter((l) => !l.via_department); } catch { return []; }
+}
+
+/** The rules for the linked work an agent may read, in its instructions (empty when there's none); the list is linkedList. */
 export function linkedSection(agent: Agent): string {
-  if (!agent.base_agent_id) return "";
-  let links: ReturnType<typeof linksOf>["links"];
-  try { links = linksOf(agent.id).links.filter((l) => !l.via_department); } catch { return ""; }
+  const links = visibleLinks(agent);
   if (!links.length) return "";
   const group = links.find((l) => l.via_group)?.via_group;
   const groupName = group ? getGroup(group)?.name : null;
   return `## Linked work (read-only)
 The owner linked this other work to yours${groupName ? ` (or to the group #${groupName}, for all its members)` : ""} so you can follow it: its progress, roadmap,
 conversation, documents and hosted links. Read it with \`mcp__team__read_linked_work\` (work = the
-title or id below) whenever it matters to your task, e.g. before planning or when it may have moved on.
+title or id in the Linked work list of the Current state) whenever it matters to your task, e.g. before planning or when it may have moved on.
 It's for reading only: you can't hand work to or message its agents (other crews are separate teams).
 If you need something from it, tell the owner in your reply.
-${links.map((l) => `- "${l.work.label}" (${l.work.crew_name} crew, led by ${l.work.name}; ${l.work.status}) — id ${l.work.id}`).join("\n")}
 `;
+}
+
+/** The linked work (with its status), for the turn's Current state. */
+export function linkedList(agent: Agent): string {
+  const links = visibleLinks(agent);
+  if (!links.length) return "";
+  return `## Linked work\n${links.map((l) => `- "${l.work.label}" (${l.work.crew_name} crew, led by ${l.work.name}; ${l.work.status}) — id ${l.work.id}`).join("\n")}\n`;
 }
 
 function mustLinked(agent: Agent, ref: string) {

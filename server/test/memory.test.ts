@@ -139,7 +139,7 @@ let fix: any, draftsDir: string;
 test("layer: every task sees the trees it may use and its own draft folder; how memory works", async () => {
   fix = task(coder.id, "Fix portal-a token refresh");
   await R.ensureWorktree(fix, repo.name);
-  const layer = RU.instructionLayers(fix).find((l) => l.id === "repos")!.text;
+  const layer = RU.instructionLayers(fix).find((l) => l.id === "repos")!.text + "\n" + RU.stateBlock(fix);
   assert.match(layer, /## Repo memory/);
   assert.ok(layer.includes(tree), "the tree's path");
   assert.match(layer, /empty so far/);
@@ -154,7 +154,7 @@ test("layer: every task sees the trees it may use and its own draft folder; how 
   assert.equal(draftRow(fix.id).status, "open");
   // A task that hasn't picked a repo yet still knows where its drafts for each repo go.
   const fresh = task(coder.id, "Not bound yet");
-  assert.ok(RU.instructionLayers(fresh).find((l) => l.id === "repos")!.text.includes(M.draftDir(repo.name, fresh.id)));
+  assert.ok(RU.stateBlock(fresh).includes(M.draftDir(repo.name, fresh.id)));
   // use_repo mid-turn: the result names the tree and the draft folder, and the draft is tracked right away.
   const r = await call(fresh, "use_repo", { name: repo.name });
   assert.ok(out(r).includes(M.draftDir(repo.name, fresh.id)) && out(r).includes(tree), out(r));
@@ -289,7 +289,7 @@ test("staleness: no tokens; an edit elsewhere in the file or reformatting doesn'
   // Same head again: nothing to do.
   assert.equal(await M.scanRepo(R.getRepo(repo.name)!), null);
   // The layer counts it.
-  assert.match(RU.instructionLayers(fix).find((l) => l.id === "repos")!.text, /1 marked stale/);
+  assert.match(RU.stateBlock(fix), /1 marked stale/);
   // Reverted: cleared.
   commit("portal-a/auth.ts", before, "revert ttl");
   s = await scan();
@@ -391,7 +391,7 @@ test("epics: merged into an epic waits; when the epic reaches main (GitHub), the
   run(`UPDATE repos SET provider = 'github', url = 'https://github.com/acme/portals.git' WHERE id = ?`, repo.id);
   const t = task(coder.id, "Portal-b billing piece");
   const wt = await R.ensureWorktree(t, repo.name);
-  RU.instructionLayers(t); // creates its draft row
+  RU.stateBlock(t); // creates its draft row
   const dd = M.draftDir(repo.name, t.id);
   fs.mkdirSync(dd, { recursive: true });
   fs.writeFileSync(path.join(dd, "billing.md"), "Stripe webhooks are idempotent by event id.\n");
@@ -412,7 +412,7 @@ test("closed unmerged: drafts discarded once the task is closed; a closed task's
   // Closed without merging.
   const t = task(coder.id, "Abandoned idea");
   await R.ensureWorktree(t, repo.name);
-  RU.instructionLayers(t);
+  RU.stateBlock(t);
   const dd = M.draftDir(repo.name, t.id);
   fs.mkdirSync(dd, { recursive: true });
   fs.writeFileSync(path.join(dd, "idea.md"), "x\n");
@@ -425,7 +425,7 @@ test("closed unmerged: drafts discarded once the task is closed; a closed task's
   // Merged after the task was closed: it's revived to fold its notes in.
   const u = task(coder.id, "Done earlier");
   await R.ensureWorktree(u, repo.name);
-  RU.instructionLayers(u);
+  RU.stateBlock(u);
   const ud = M.draftDir(repo.name, u.id);
   fs.mkdirSync(ud, { recursive: true });
   fs.writeFileSync(path.join(ud, "n.md"), "x\n");
@@ -436,7 +436,7 @@ test("closed unmerged: drafts discarded once the task is closed; a closed task's
   // Merged with no notes: nothing to fold in, nobody woken.
   const v = task(coder.id, "No notes");
   await R.ensureWorktree(v, repo.name);
-  RU.instructionLayers(v);
+  RU.stateBlock(v);
   assert.equal((await M.checkDraft(draftRow(v.id))).status, "empty");
   assert.equal(all<any>(`SELECT * FROM tasks WHERE agent_id = ?`, v.id).length, 0);
 });
@@ -447,7 +447,7 @@ test("read-only tasks: closed with no code changes, what they learned is folded 
   run(`UPDATE agents SET retired_at = ? WHERE base_agent_id IS NOT NULL AND retired_at IS NULL`, new Date().toISOString());
   const t = task(coder.id, "Learn how the scraper works");
   await R.ensureWorktree(t, repo.name);
-  RU.instructionLayers(t);
+  RU.stateBlock(t);
   const dd = M.draftDir(repo.name, t.id);
   fs.mkdirSync(path.join(dd, "scraper"), { recursive: true });
   fs.writeFileSync(path.join(dd, "scraper", "overview.md"), "Five deployments on one image.\n");
@@ -467,7 +467,7 @@ test("read-only tasks: closed with no code changes, what they learned is folded 
   // A task with commits of its own isn't read-only: closed unmerged, its drafts are discarded.
   const c = task(coder.id, "Unmerged change");
   const wt = await R.ensureWorktree(c, repo.name);
-  RU.instructionLayers(c);
+  RU.stateBlock(c);
   const cd = M.draftDir(repo.name, c.id);
   fs.mkdirSync(cd, { recursive: true });
   fs.writeFileSync(path.join(cd, "n.md"), "x\n");

@@ -10,9 +10,9 @@ import { baseOf, DEFAULT_PER_CREATOR, dmThreadOf, ensureWorkspace, getAgent, hom
 import { skillExists, skillsOf, syncLinks } from "./skills.ts";
 import { COMPACT_AT_TOKENS, compactsBySize, GROUP_COMPACT_INSTRUCTIONS } from "./compaction.ts";
 import { LIMITS, returnResult, rosterFor, teamServer } from "./team.ts";
-import { linkedSection } from "./linkedWork.ts";
-import { groupLeadNote, workspaceNote } from "./groupWork.ts";
-import { departmentNote } from "./departments.ts";
+import { linkedList, linkedSection } from "./linkedWork.ts";
+import { groupLeadNote, groupLeadState, workspaceNote } from "./groupWork.ts";
+import { departmentNote, departmentState } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
 import { afterAgentReply, groupIdOf, groupPrompt, isNoReply } from "./groups.ts";
 import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
@@ -24,11 +24,11 @@ import { effectiveSkills, integrationsForTurn, integrationsLayer } from "./integ
 import { HELPER_SKILL, isSetupAgent } from "./setup.ts";
 import { setupServer } from "./setupTools.ts";
 import { grantSetupSudo, releaseSetupSudo, sudoActive } from "./sudo.ts";
-import { prepareWorktrees, reposLayer, setSender, worktreeDirs, worktreesFor } from "./repos.ts";
+import { prepareWorktrees, reposLayer, setSender, worktreeDirs, worktreesFor, worktreesNote } from "./repos.ts";
 import { repoGuard } from "./repoGuard.ts";
-import { memoryLayer } from "./memory.ts";
+import { memoryLayer, memoryState } from "./memory.ts";
 import { planGuard, planNote } from "./plans.ts";
-import { roadmapNote } from "./roadmaps.ts";
+import { roadmapNote, roadmapRules } from "./roadmaps.ts";
 import { clockLine, createTiming } from "./timing.ts";
 import { typicalTimes } from "./durations.ts";
 import { helperGuard, integrationGuard, orchestratorGuard } from "./roleGuards.ts";
@@ -299,29 +299,43 @@ type SudoGrant = { ok: boolean; error?: string };
 /**
  * The instruction layers, in order (docs/V2-ARCHITECTURE.md §10.3): platform rules (fixed, by
  * agentbox), integrations (connected AND mapped to the role), repos (ready and allowed for the role,
- * plus this task's worktrees; Changes (repos)), team rules (/team), the role's own
+ * their worktrees are in the turn's state), team rules (/team), the role's own
  * CLAUDE.md (loaded by Claude from the agent's home; built-in roles add the owner's notes), then
  * task / routine rules.
  */
-export function instructionLayers(agent: Agent, sudo?: SudoGrant, repoProblems: string[] = []): Layer[] {
-  const repoNote = repoProblems.length ? `\n\nCouldn't prepare a worktree this turn (say so if it blocks you):\n${repoProblems.map((p) => `- ${p}`).join("\n")}` : "";
+export function instructionLayers(agent: Agent): Layer[] {
   return [
-    { id: "platform", text: platformLayer(agent, sudo) },
+    { id: "platform", text: platformLayer(agent) },
     { id: "integrations", text: integrationsLayer(agent) },
-    { id: "repos", text: [`${reposLayer(agent)}${repoNote}`.trim(), memoryLayer(agent)].filter(Boolean).join("\n\n") },
+    { id: "repos", text: [reposLayer(agent), memoryLayer(agent)].filter(Boolean).join("\n\n") },
     { id: "team", text: teamLayer() },
     { id: "role", text: roleLayer(agent) },
-    { id: "work", text: [`${workNote(agent)}${rulesNote(agent)}`.trim(), planNote(agent), roadmapNote(agent)].filter(Boolean).join("\n\n") },
+    { id: "work", text: [`${workNote(agent)}${rulesNote(agent)}`.trim(), roadmapRules(agent)].filter(Boolean).join("\n\n") },
   ];
 }
 
-function systemAppend(agent: Agent, sudo?: SudoGrant, repoProblems: string[] = []) {
-  return instructionLayers(agent, sudo, repoProblems).map((l) => l.text).filter(Boolean).join("\n\n");
+function systemAppend(agent: Agent) {
+  return instructionLayers(agent).map((l) => l.text).filter(Boolean).join("\n\n");
 }
 
-function privileges(agent: Agent, sudo?: SudoGrant) {
+/**
+ * What changes from one turn to the next, as a block at the start of the turn's prompt (after the ⏱ line). It is kept out of
+ * the system prompt on purpose: the system prompt must stay byte-identical between turns so the prompt cache (tools → system →
+ * messages) holds for a resumed session. Nothing volatile (statuses, counts, times, lists of live work) belongs in a layer.
+ */
+export function stateBlock(agent: Agent, sudo?: SudoGrant, repoProblems: string[] = []): string {
+  const repoNote = repoProblems.length ? `Couldn't prepare a worktree this turn (say so if it blocks you):\n${repoProblems.map((p) => `- ${p}`).join("\n")}` : "";
+  const sudoNote = isSetupAgent(agent) && sudo && !sudo.ok
+    ? `- Sudo: temporary sudo for this turn couldn't be granted (${sudo.error ?? "unknown error"}). Say so, and give the owner the exact commands to run in the terminal instead.` : "";
+  const parts = [
+    sudoNote, typicalTimes(), worktreesNote(agent), repoNote, memoryState(agent),
+    linkedList(agent), groupLeadState(agent), departmentState(agent), planNote(agent), roadmapNote(agent),
+  ].filter(Boolean);
+  return parts.length ? `# Current state (agentbox, this turn)\n\n${parts.join("\n\n")}` : "";
+}
+
+function privileges(agent: Agent) {
   if (isSetupAgent(agent)) {
-    if (sudo && !sudo.ok) return `- Sudo: temporary sudo for this turn couldn't be granted (${sudo.error ?? "unknown error"}). Say so, and give the owner the exact commands to run in the terminal instead.`;
     return "- Sudo: you have **temporary** passwordless sudo while this turn runs (agentbox removes it when the turn ends). Use it only to install and configure integrations and base modules.";
   }
   return config.agent_sudo
@@ -329,10 +343,7 @@ function privileges(agent: Agent, sudo?: SudoGrant) {
     : "- No sudo. If you need a package or system change, say so: the owner has the setup agent install it.";
 }
 
-/** Learned typical durations, as part of the time section (nothing until enough history). */
-const typicalTimesNote = () => { const t = typicalTimes(); return t ? `\n${t.split("\n").map((l) => `  ${l}`).join("\n")}` : ""; };
-
-function platformLayer(agent: Agent, sudo?: SudoGrant) {
+function platformLayer(agent: Agent) {
   return `
 # agentbox
 
@@ -370,7 +381,7 @@ your final report; whoever started this task will close it.` : ""}${scaleNote(ag
 - Each turn starts with a ⏱ line (the time, how long this work has run). agentbox adds a ⏱ note after a slow call
   or a long turn. Shell commands get a timeout (2–10 min, from how long such commands usually take here, unless you set one); open-ended waits
   (\`--watch\`, \`tail -f\`, \`sleep\` loops) are refused. For a long job, run it in the background and check back, or
-  end your turn and call \`mcp__team__schedule_wakeup\`. Never sit idle on a blind wait.${typicalTimesNote()}
+  end your turn and call \`mcp__team__schedule_wakeup\`. Never sit idle on a blind wait.
 - When something blocks you:
   1. **Retry once**, only if it looks temporary (network, rate limit, lock), after a short wait.
   2. **Change approach** if it fails the same way again: another command, an API instead of the UI, a smaller step.
@@ -382,7 +393,7 @@ your final report; whoever started this task will close it.` : ""}${scaleNote(ag
 - Home: ${homeOf(agent)} (yours alone). Shared work area: ${WORK_ROOT}. Registered repos have read-only
   canonical clones in ${WORK_ROOT}/repos/ and a worktree per task (see Repos); for anything else, use a
   separate git worktree for each piece of work so you don't disturb other agents.
-${privileges(agent, sudo)}
+${privileges(agent)}
 ${enabled("display") ? `- Shared screen: X display :99, watched live by the owner. A shared Chromium runs on it with
   the owner's web logins. Drive it with the \`browser\` tools.
   Other agents use this browser too: open your own tab for your work and close it when done.
@@ -680,10 +691,17 @@ async function runTask(taskId: string) {
     return line ? `${line}\n\n` : "";
   };
 
+  // What changes from turn to turn goes in front of the prompt, not into the system prompt (see stateBlock).
+  const stateFor = () => {
+    if (task.source === "compact") return "";
+    const state = stateBlock(agent, sudo, repoPrep.problems);
+    return state ? `${state}\n\n` : "";
+  };
+
   let turnUsage: TurnUsage | undefined;
   const runOnce = async (resume: string | undefined, promptOverride?: string) => {
     const q = queryImpl({
-      prompt: clockFor() + (promptOverride ?? (task.source === "group" ? groupPrompt(task, agent) : task.prompt)),
+      prompt: clockFor() + stateFor() + (promptOverride ?? (task.source === "group" ? groupPrompt(task, agent) : task.prompt)),
       // (A compaction task's prompt is the /compact command itself.)
       options: {
         cwd: homeOf(agent),
@@ -706,7 +724,7 @@ async function runTask(taskId: string) {
           // The setup agent's tools exist only for the setup role (§10.4).
           ...(setup ? { setup: setupServer(agent, taskId) } : {}),
         },
-        systemPrompt: { type: "preset", preset: "claude_code", append: systemAppend(agent, sudo, repoPrep.problems) },
+        systemPrompt: { type: "preset", preset: "claude_code", append: systemAppend(agent) },
         env: { ...process.env, DISPLAY: ":99", BROWSER: "/usr/local/bin/agentbox-open" },
         hooks: { PostToolUse: [{ hooks: [timing.notes] }], PostToolUseFailure: [{ hooks: [timing.failures] }], PreToolUse: [{ hooks: [timing.guard, rulesGuard(agent), helperGuard(agent), integrationGuard(agent), orchestratorGuard(agent), repoGuard(agent), planGuard(agent), sudoGuard(agent), ...(enabled("display") ? [screenGuard(agent, taskId)] : [])] }] },
       },
