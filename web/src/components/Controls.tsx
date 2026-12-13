@@ -65,7 +65,7 @@ export function PauseControl({ group }: { group?: Group }) {
   const [error, setError] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const first = useRef<HTMLButtonElement>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement>(null); // the Pause and the Resume button (one is shown at a time)
   const isPaused = group ? !!group.pausedAt : paused;
   const what = group ? "the group" : "all agents";
 
@@ -80,6 +80,9 @@ export function PauseControl({ group }: { group?: Group }) {
   }, [confirm, group?.id]);
   useEffect(() => { if (confirm) first.current?.focus(); }, [confirm, running]);
 
+  // Pausing or resuming swaps the button: keep the focus there rather than on the page.
+  useEffect(() => { if (document.activeElement === document.body) opener.current?.focus(); }, [isPaused]);
+
   const act = async (f: () => Promise<unknown>, failed: string) => {
     setBusy(true); setError("");
     try { await f(); setConfirm(false); } catch { setError(failed); } finally { setBusy(false); }
@@ -89,7 +92,7 @@ export function PauseControl({ group }: { group?: Group }) {
   if (isPaused) {
     return (
       <>
-        <button className="btn sm" disabled={busy} aria-label={group ? `Resume #${group.name}` : undefined}
+        <button ref={opener} className="btn sm" disabled={busy} aria-label={group ? `Resume #${group.name}` : undefined}
           onClick={() => act(() => (group ? api.resumeGroup(group.id) : api.resumeAll()), `Couldn't resume ${what}. Try again.`)}>
           <Icon name="play" size={14} />Resume
         </button>
@@ -124,6 +127,22 @@ export function PauseControl({ group }: { group?: Group }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** The Resume button of a paused group's bar: disabled while it runs, says so when it fails. */
+export function ResumeGroupButton({ group, label = "Resume", aria }: { group: Group; label?: string; aria?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const resume = async () => {
+    setBusy(true); setError(false);
+    try { await api.resumeGroup(group.id); } catch { setError(true); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <button className="btn sm" disabled={busy} aria-label={aria} onClick={resume}>{label}</button>
+      {error && <span className="hint" role="alert">Couldn't resume the group. Try again.</span>}
+    </>
   );
 }
 

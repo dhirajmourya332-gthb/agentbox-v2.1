@@ -303,6 +303,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
         </Section>
 
         <Section id="groups" label="Groups" defaultOpen={groups.length > 0}
+          badge={groups.some((g) => g.pausedAt) ? <span className="rail-sub" title="Paused by you">{groups.filter((g) => g.pausedAt).length} paused</span> : undefined}
           action={<a className="icon-btn" href="#/groups/new" aria-label="New group" title="New group"><Icon name="plus" /></a>}>
           {groups.map((g) => (
             <RailLink key={g.id} to={{ name: "group", id: g.id }} current={route} icon={<span className="hash" aria-hidden="true">#</span>}>

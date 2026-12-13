@@ -60,6 +60,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   leadRef.current = leadId;
   const rmTab = useRoadmapsTab(leadId);
   const [sheet, setSheet] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);
   const chat = useRef<ChatListHandle>(null);
   const [reply, setReply] = useReplyTarget(id);
@@ -219,7 +220,10 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
             <View style={[st.paused, { backgroundColor: p.surface2, borderWidth: 1, borderColor: p.warn, gap: 6 }]} accessibilityRole="summary">
               <T size={13} weight="600" style={{ color: p.warn }}>#{group.name} is paused.</T>
               <T size={13} muted>Replies, workspace work, routines and wake-ups wait until you resume.</T>
-              <Button small label="Resume" onPress={() => api.resumeGroup(group.id).catch((e: unknown) => showDialog("Couldn't do that", e instanceof Error ? e.message : ""))} />
+              <Button label="Resume" busy={resuming} onPress={() => {
+                setResuming(true);
+                api.resumeGroup(group.id).catch((e: unknown) => showDialog("Couldn't do that", e instanceof Error ? e.message : "")).finally(() => setResuming(false));
+              }} />
             </View>
           )}
           {group.paused && !group.pausedAt && (
@@ -335,7 +339,7 @@ function GroupComposer({ group, members, lead, onSent, reply, onReplyDone, onSho
 
   return (
     <Composer text={text} setText={setText} att={att} voice={voice} onSend={send} busy={busy} error={error} above={mentions}
-      placeholder={group.pausedAt ? "Paused: your message is saved and answered when you resume" : `Message #${group.name} — @ to mention`} inputLabel={`Message #${group.name}. Type @ to mention a member`}
+      placeholder={group.pausedAt ? "Paused: agents reply when you resume" : `Message #${group.name} — @ to mention`} inputLabel={`Message #${group.name}. Type @ to mention a member`}
       sendLabel={`Send to #${group.name}`}
       reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id, reply.author) } : null} />
   );

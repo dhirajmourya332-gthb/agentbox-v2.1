@@ -1,4 +1,4 @@
-import { PauseControl } from "../components/Controls.tsx";
+import { PauseControl, ResumeGroupButton } from "../components/Controls.tsx";
 import { ScrollToBottom } from "../components/ScrollToBottom.tsx";
 import { AttachButton, AttachmentStrip, useAttachments } from "../components/Attachments.tsx";
 import { MicButton, VoiceStatus, useVoice } from "../components/Voice.tsx";
@@ -136,11 +136,13 @@ export function GroupChat({ id }: { id: string }) {
 
       {group.pausedAt && (
         <div className="paused-bar" role="status">
-          <Icon name="pause" size={14} />
-          {running.length > 0
-            ? `#${group.name} is paused. ${running.length} running turn${running.length > 1 ? "s are" : " is"} finishing; nothing new starts.`
-            : `#${group.name} is paused. Replies, workspace work, routines and wake-ups wait until you resume.`}
-          <button className="btn sm" aria-label={`Resume #${group.name}`} onClick={() => api.resumeGroup(id).catch(() => {})}>Resume</button>
+          <span>
+            <Icon name="pause" size={14} />{" "}
+            {running.length > 0
+              ? `#${group.name} is paused. ${running.length} running turn${running.length > 1 ? "s are" : " is"} finishing; nothing new starts.`
+              : `#${group.name} is paused. Replies, workspace work, routines and wake-ups wait until you resume.`}
+          </span>
+          <ResumeGroupButton group={group} aria={`Resume #${group.name}`} />
         </div>
       )}
       {group.paused && !group.pausedAt && (
@@ -384,7 +386,7 @@ function GroupComposer({ group, members, lead, reply, onReplyDone }: { group: Gr
       <AttachmentStrip a={att} />
       <VoiceStatus v={voice} />
       <div className={`composer${att.dragging ? " dropping" : ""}`} {...att.dropProps}>
-        <textarea ref={ref} rows={1} value={text} aria-describedby={reply ? "reply-bar-text" : undefined} placeholder={group.pausedAt ? "Paused: your message is saved and answered when you resume" : `Message #${group.name} — @ to mention`} aria-label={`Message #${group.name}`}
+        <textarea ref={ref} rows={1} value={text} aria-describedby={reply ? "reply-bar-text" : undefined} placeholder={group.pausedAt ? "Paused: agents reply when you resume" : `Message #${group.name} — @ to mention`} aria-label={`Message #${group.name}`}
           onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={att.onPaste} />
         <AttachButton a={att} />
         <MicButton v={voice} />

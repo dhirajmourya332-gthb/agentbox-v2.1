@@ -11,6 +11,7 @@ import { MicButton, VoiceStatus, useVoice } from "../components/Voice.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type DocumentInfo, type InstanceSummary, type Message, type RoomView, type Step, type Task } from "../api.ts";
 import { useStore } from "../store.tsx";
+import { ResumeGroupButton } from "../components/Controls.tsx";
 import { Avatar, Icon, Markdown, Spinner, StatusGlyph, relTime, useEscToStop } from "../components/ui.tsx";
 import { WorkLog } from "./AgentChat.tsx";
 import { DocumentReader } from "./Documents.tsx";
@@ -181,9 +182,9 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
         </header>
         {pausedGroup && (
           <div className="paused-bar" role="status">
-            <Icon name="pause" size={14} />Its group #{pausedGroup.name} is paused, so nothing here runs until you resume it.
-            <button className="btn sm" onClick={() => api.resumeGroup(pausedGroup.id).catch(() => {})}>Resume group</button>
-            <a href={`#/groups/${pausedGroup.id}`}>Open #{pausedGroup.name}</a>
+            <span><Icon name="pause" size={14} /> Its group #{pausedGroup.name} is paused, so nothing here runs until you resume it.</span>
+            <ResumeGroupButton group={pausedGroup} label="Resume group" />
+            <a className="link-button" href={`#/groups/${pausedGroup.id}`}>Open #{pausedGroup.name}</a>
           </div>
         )}
         <RoadmapStrip instanceId={root.id} onOpenRoadmaps={() => { setPanelTab("roadmaps"); setPanel(true); }} />
