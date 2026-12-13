@@ -270,7 +270,7 @@ export function interruptTask(taskId: string, followUp: string, queued?: (taskId
 /**
  * What this turn cost. The SDK's total_cost_usd is cumulative over the session, a resumed one included (sdk.d.ts: "a resumed
  * or forked session continues from the total its transcript saved"), so tasks.cost_usd stores the difference from the total
- * recorded after the session's previous turn (kept on agent_sessions, zeroed when the session id changes). A total that
+ * recorded after the session's previous turn (kept on agent_sessions, keyed by (agent, thread) so a new session id that continues the total isn't double-counted). A total that
  * went down (/clear reset it) counts whole.
  */
 function turnCost(agentId: string, threadId: string, total: number | undefined): number | undefined {
@@ -648,7 +648,6 @@ async function runTask(taskId: string) {
     run(
       `INSERT INTO agent_sessions (agent_id, thread_id, session_id, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (agent_id, thread_id) DO UPDATE SET
-         cost_total = CASE WHEN session_id = excluded.session_id THEN cost_total ELSE 0 END,
          session_id = excluded.session_id, updated_at = excluded.updated_at`,
       agent.id, task.thread_id, id, now(),
     );
