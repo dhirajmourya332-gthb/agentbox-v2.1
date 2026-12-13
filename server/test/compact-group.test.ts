@@ -113,7 +113,7 @@ test("an instance outside groups and workspaces gets no compaction from this pat
 test("routine carriers are left to their routine", async () => {
   tokens = 150_000;
   const carrier = A.spawnInstance(coder.id, { label: "routine run", createdBy: "routine:r1", asLead: true });
-  const rlead = A.spawnInstance(lead.id, { label: "routine lead", createdBy: "lead:r1", asLead: true });
+  const rlead = A.spawnInstance(lead.id, { label: "routine lead", createdBy: `lead:${carrier.id}`, parentInstanceId: carrier.id });
   assert.equal(C.compactsBySize(carrier) || C.compactsBySize(rlead), false);
   for (const a of [carrier, rlead]) RU.enqueueTask({ agentId: a.id, threadId: A.dmThreadOf(a.id)!, source: "user", title: "t", prompt: "go", input: null });
   await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, rlead.id) && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, carrier.id));
@@ -128,4 +128,15 @@ test("no second compaction while one is queued", async () => {
   for (const t of ["one", "two"]) RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: t, prompt: "go", input: null });
   await until(() => idle() && all<any>(`SELECT 1 FROM tasks WHERE agent_id = ? AND source = 'user' AND status = 'done'`, inst.id).length === 2);
   assert.equal(compacts(inst.id).length, 1);
+});
+
+test("a lead: instance inside a workspace is compacted", async () => {
+  tokens = 150_000;
+  const root = A.spawnInstance(lead.id, { label: "ws2", createdBy: `glead:${group.id}`, asLead: true });
+  const wsLead = A.spawnInstance(lead.id, { label: "joined lead", createdBy: `lead:${root.id}`, parentInstanceId: root.id });
+  assert.ok(C.compactsBySize(wsLead));
+  const thread = A.dmThreadOf(wsLead.id)!;
+  RU.enqueueTask({ agentId: wsLead.id, threadId: thread, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => compacts(wsLead.id).length === 1 && idle());
+  assert.equal(compacts(wsLead.id)[0].thread_id, thread);
 });

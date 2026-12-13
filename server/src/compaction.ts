@@ -15,13 +15,11 @@ another agent; commands and paths as discovered. Drop step-by-step tool output a
 finished and recorded.`;
 
 /**
- * Instances whose conversation is compacted once a turn leaves it this large: those in a group chat
- * (created_by group:) and in a workspace tree (root created_by glead:). Routine carriers (routine:, lead:)
- * are compacted by their routine instead. Widen the scope here.
+ * Instances whose conversation is compacted once a turn leaves it this large: those in a group chat (a group:
+ * instance is its own root) and in a workspace tree (root created_by glead:), leads and helpers alike. Routine
+ * instances and their lead: carriers have a routine: root, so their routine compacts them instead. Widen the scope here.
  */
 export function compactsBySize(agent: Agent): boolean {
-  const by = agent.created_by ?? "";
-  if (by.startsWith("routine:") || by.startsWith("lead:")) return false;
-  if (by.startsWith("group:")) return true;
-  return !!agent.base_agent_id && (rootOf(agent).created_by ?? "").startsWith("glead:");
+  const by = rootOf(agent).created_by ?? "";
+  return by.startsWith("group:") || by.startsWith("glead:");
 }
