@@ -51,6 +51,7 @@ import { registerSetupRoutes, startSetupWorkspace } from "./setupRoutes.ts";
 import { registerRepoRoutes } from "./repoRoutes.ts";
 import { registerReviewRoutes } from "./reviewRoutes.ts";
 import { registerPdfRoutes } from "./pdf.ts";
+import { stopRoom } from "./stopRoom.ts";
 import { registerWakeupRoutes, startWakeups } from "./wakeups.ts";
 import { registerMemoryRoutes, startMemory } from "./memory.ts";
 import { registerNoteRoutes } from "./notes.ts";
@@ -443,6 +444,10 @@ app.post("/api/threads/:id/messages", async (req) => {
 app.post("/api/tasks/:id/stop", async (req) => {
   stopTask((req.params as any).id);
   return { ok: true };
+});
+
+app.post("/api/rooms/:id/stop", async (req) => {
+  try { return { ok: true, ...stopRoom((req.params as any).id) }; } catch (e: any) { throw new HttpError(404, e.message); }
 });
 
 // --- tasks (the board) -------------------------------------------------------

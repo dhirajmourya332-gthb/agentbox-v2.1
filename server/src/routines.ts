@@ -388,3 +388,16 @@ export function forgetAgentRoutines(agentId: string) {
   }
   void agentId;
 }
+
+/** Pause (enabled = 0, still listed so the owner can re-enable) every enabled routine created by one of these instances, and stop its cron job. */
+export function pauseRoutinesBy(creatorIds: string[]): number {
+  if (!creatorIds.length) return 0;
+  const rows = all<{ id: string }>(`SELECT id FROM routines WHERE enabled = 1 AND created_by IN (${creatorIds.map(() => "?").join(",")})`, ...creatorIds);
+  for (const { id } of rows) {
+    run(`UPDATE routines SET enabled = 0 WHERE id = ?`, id);
+    schedule(id);
+    const v = getRoutine(id);
+    if (v) publish({ type: "routine.updated", routine: v });
+  }
+  return rows.length;
+}

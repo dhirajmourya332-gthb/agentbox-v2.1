@@ -137,7 +137,9 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
   const merged = useMemo(() => ({ msgs: view?.messages ?? [], tasks: view?.tasks ?? [], steps: view?.steps ?? [] }), [view]);
   const taskById = useMemo(() => new Map(merged.tasks.map((t) => [t.id, t])), [merged]);
   const running = merged.tasks.filter((t) => t.status === "running");
-  useEscToStop(running.length > 0, () => running.forEach((t) => api.stop(t.id)));
+  const stoppable = merged.tasks.some((t) => t.status === "running" || t.status === "queued");
+  const stopRoom = () => { api.stopRoom(id).catch(() => {}); };
+  useEscToStop(stoppable, stopRoom);
   const listedTags = useWorkTags(view?.root.id);
 
   if (error) return <div className="page"><div className="page-inner"><div className="error-box">{error}</div></div></div>;
@@ -161,8 +163,8 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
             <TagEditor workId={root.id} tags={listedTags ?? root.tags ?? []} />
           </div>
           <div className="actions">
-            {running.length > 0 && (
-              <button className="btn sm danger" onClick={() => running.forEach((t) => api.stop(t.id))} title="Stop everything running here (Esc)">
+            {stoppable && (
+              <button className="btn sm danger" onClick={stopRoom} title="Stop everything running here (Esc)">
                 <Icon name="stop" size={14} />Stop
               </button>
             )}

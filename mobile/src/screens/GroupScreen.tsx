@@ -86,6 +86,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   const lead = members.find((a) => a.id === group?.lead_agent_id) ?? members[0];
   const tasks = useMemo(() => new Map((data?.tasks ?? []).map((t) => [t.id, t])), [data]);
   const running = (data?.tasks ?? []).filter((t) => t.status === "running");
+  const stoppable = (data?.tasks ?? []).filter((t) => t.status === "running" || t.status === "queued").length;
   const groupProgress = useMemo(() => Object.values(progress ?? {}).filter((x) => x.group_id === id || x.root_id === id), [progress, id]);
 
   const memberRows: MemberRow[] = useMemo(() => members.map((a) => {
@@ -117,11 +118,11 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
   }, [data, filter]);
 
   const stopAll = useCallback(() => {
-    showDialog("Stop?", `Stop ${running.length} running repl${running.length === 1 ? "y" : "ies"} in this group?`, [
+    showDialog("Stop?", `Stop everything in this group (${running.length} running, ${stoppable - running.length} queued)?`, [
       { text: "Cancel", style: "cancel" },
-      { text: "Stop", style: "destructive", onPress: () => running.forEach((t) => { api.stop(t.id).catch((e: unknown) => showDialog("Couldn't stop", e instanceof Error ? e.message : "")); }) },
+      { text: "Stop", style: "destructive", onPress: () => { api.stopRoom(id).catch((e: unknown) => showDialog("Couldn't stop", e instanceof Error ? e.message : "")); } },
     ]);
-  }, [running]);
+  }, [running, stoppable]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -129,11 +130,11 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
       headerRight: () => (
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
           {memberRows.length > 0 && <MemberStack members={memberRows} onPress={() => setSheet(true)} />}
-          {running.length > 0 && <Button small variant="danger" label="Stop" onPress={stopAll} />}
+          {stoppable > 0 && <Button small variant="danger" label="Stop" onPress={stopAll} />}
         </View>
       ),
     });
-  }, [navigation, group, route.params.title, memberRows, running.length, stopAll]);
+  }, [navigation, group, route.params.title, memberRows, stoppable, stopAll]);
 
   if (loaded && !group) return <Screen style={{ padding: 16 }}><ErrorBox text="This group doesn't exist any more." /></Screen>;
   if (!group) return <Screen style={{ justifyContent: "center" }}><ActivityIndicator color={p.muted} /></Screen>;
