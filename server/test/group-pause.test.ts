@@ -112,6 +112,7 @@ test("pause with stopRunning aborts a running turn in the group, not outside it"
   const inside = queue(helper.id);
   const out = queue(outside.id);
   await until(() => status(inside.id) === "running" && status(out.id) === "running");
+  assert.equal(G.runningTurns(group.id), 1, "counts the group's tree, not outside work");
   G.pauseGroup(group.id);
   await until(() => status(inside.id) === "stopped");
   assert.equal(status(out.id), "running");

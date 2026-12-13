@@ -27,7 +27,7 @@ import { applyRoomEvent, prependOlder, refetched } from "../roomLive.ts";
  * belongs to; chips filter by task. The composer talks to the room's lead task.
  */
 export function Room({ id, msg }: { id: string; msg?: string }) {
-  const { work, onEvent, progress, connected } = useStore();
+  const { work, onEvent, progress, connected, groups } = useStore();
   useSeenRoom(id);
   const [view, setView] = useState<RoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -144,6 +144,7 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
   if (!view) return <div className="page"><div className="page-inner"><Spinner /></div></div>;
   const root = { ...view.root, ...workMembers.get(view.root.id) };
   const done = !!root.retired_at;
+  const pausedGroup = groups.find((g) => g.pausedAt && root.created_by === `glead:${g.id}`);
   const rootThread = view.threads.find((t) => t.agent_id === root.id && t.kind === "dm")?.id;
   const replied = new Set(merged.msgs.map((m) => m.task_id).filter(Boolean));
   const pending = merged.tasks.filter((t) => (t.status === "running" || t.status === "queued") && !replied.has(t.id));
@@ -178,6 +179,13 @@ export function Room({ id, msg }: { id: string; msg?: string }) {
             <button className="icon-btn" aria-pressed={panel} aria-label="Room details" onClick={() => setPanel(!panel)}><Icon name="panel" /></button>
           </div>
         </header>
+        {pausedGroup && (
+          <div className="paused-bar" role="status">
+            <Icon name="pause" size={14} />Its group #{pausedGroup.name} is paused, so nothing here runs until you resume it.
+            <button className="btn sm" onClick={() => api.resumeGroup(pausedGroup.id).catch(() => {})}>Resume group</button>
+            <a href={`#/groups/${pausedGroup.id}`}>Open #{pausedGroup.name}</a>
+          </div>
+        )}
         <RoadmapStrip instanceId={root.id} onOpenRoadmaps={() => { setPanelTab("roadmaps"); setPanel(true); }} />
         <HostedStrip roomId={root.id} />
 

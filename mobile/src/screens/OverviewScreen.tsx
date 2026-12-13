@@ -87,7 +87,7 @@ export function OverviewScreen({ navigation }: Props<"Overview">) {
       return {
         id: g.id, title: `#${g.name}`, group: true,
         state: stalled ? "stalled" : list.length ? "working" : "idle",
-        sub: top ? `${s.nameOf(top.agent_id) ?? "agent"}: ${top.activity || "working"}` : g.paused ? "Paused: waiting for your message" : g.purpose || "Group",
+        sub: top ? `${s.nameOf(top.agent_id) ?? "agent"}: ${top.activity || "working"}` : g.pausedAt ? "Paused" : g.paused ? "Paused: waiting for your message" : g.purpose || "Group",
         needs: a.filter((x) => x.kind !== "reply").length, unread: a.some((x) => x.kind === "reply"),
         since: top?.started_at ?? null,
       };

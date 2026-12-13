@@ -9,6 +9,7 @@ import { RoadmapPanel, useRoadmapsTab } from "../ui/Roadmap";
 import { useAttachments } from "../ui/Attachments";
 import { ChatList, type ChatListHandle } from "../ui/ChatList";
 import { Composer } from "../ui/Composer";
+import { PauseControl } from "../ui/PauseControl";
 import { showDialog } from "../ui/dialog";
 import { Avatar, Button, ErrorBox, Screen, Segmented, T } from "../ui/kit";
 import {
@@ -129,6 +130,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
       headerRight: () => (
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
           {memberRows.length > 0 && <MemberStack members={memberRows} onPress={() => setSheet(true)} />}
+          {group && <PauseControl group={group} />}
           {running.length > 0 && <Button small variant="danger" label="Stop" onPress={stopAll} />}
         </View>
       ),
@@ -174,7 +176,7 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
                   const steps = (data?.steps ?? []).filter((s) => s.task_id === t.id);
                   const last = steps[steps.length - 1];
                   const name = nameOf(t.agent_id) ?? "agent";
-                  if (t.status === "queued") return <T muted size={13} style={{ textAlign: "center" }}>{name} is up next</T>;
+                  if (t.status === "queued") return <T muted size={13} style={{ textAlign: "center" }}>{name} {group?.pausedAt ? "replies when you resume" : "is up next"}</T>;
                   return (
                     <View style={st.msg}>
                       <Meta name={name} color={colorOf(t.agent_id)} note="replying…" />
@@ -213,7 +215,14 @@ export function GroupScreen({ route, navigation }: Props<"Group">) {
               }}
             />
           )}
-          {group.paused && (
+          {group.pausedAt && (
+            <View style={[st.paused, { backgroundColor: p.surface2, borderWidth: 1, borderColor: p.warn, gap: 6 }]} accessibilityRole="summary">
+              <T size={13} weight="600" style={{ color: p.warn }}>#{group.name} is paused.</T>
+              <T size={13} muted>Replies, workspace work, routines and wake-ups wait until you resume.</T>
+              <Button small label="Resume" onPress={() => api.resumeGroup(group.id).catch((e: unknown) => showDialog("Couldn't do that", e instanceof Error ? e.message : ""))} />
+            </View>
+          )}
+          {group.paused && !group.pausedAt && (
             <View style={[st.paused, { backgroundColor: p.surface2 }]}>
               <T size={13} muted>Paused after 12 agent replies since your last message, so agents can't loop without you. Send a message to continue.</T>
             </View>
@@ -326,7 +335,7 @@ function GroupComposer({ group, members, lead, onSent, reply, onReplyDone, onSho
 
   return (
     <Composer text={text} setText={setText} att={att} voice={voice} onSend={send} busy={busy} error={error} above={mentions}
-      placeholder={`Message #${group.name} — @ to mention`} inputLabel={`Message #${group.name}. Type @ to mention a member`}
+      placeholder={group.pausedAt ? "Paused: your message is saved and answered when you resume" : `Message #${group.name} — @ to mention`} inputLabel={`Message #${group.name}. Type @ to mention a member`}
       sendLabel={`Send to #${group.name}`}
       reply={reply ? { target: reply, onCancel: onReplyDone, onPress: () => onShowReply(reply.id, reply.author) } : null} />
   );

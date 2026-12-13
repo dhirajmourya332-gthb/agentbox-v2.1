@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type React from "react";
 import { api } from "../api.ts";
 import { useStore } from "../store.tsx";
+import type { Group } from "../api.ts";
 import { Avatar, Icon, relTime } from "./ui.tsx";
 
 // The screen (noVNC) and terminal (ttyd) are served through the portal's /screen and /term proxies,
@@ -55,43 +56,69 @@ export function TakeControl() {
   );
 }
 
-export function PauseControl() {
+/** Pause all, or (with `group`) pause one group: the same popover, scoped. Resume needs no confirmation. */
+export function PauseControl({ group }: { group?: Group }) {
   const { paused } = useStore();
   const [confirm, setConfirm] = useState(false);
   const [running, setRunning] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const ref = useRef<HTMLDivElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const isPaused = group ? !!group.pausedAt : paused;
+  const what = group ? "the group" : "all agents";
 
   useEffect(() => {
     if (!confirm) return;
-    api.control().then((c) => setRunning(c.running)).catch(() => {});
+    (group ? api.group(group.id).then((g) => g.runningTurns) : api.control().then((c) => c.running)).then(setRunning).catch(() => {});
     const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setConfirm(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setConfirm(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { setConfirm(false); opener.current?.focus(); } };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
-  }, [confirm]);
+  }, [confirm, group?.id]);
+  useEffect(() => { if (confirm) first.current?.focus(); }, [confirm, running]);
 
-  if (paused) {
-    return <button className="btn sm" onClick={() => api.resumeAll()}><Icon name="play" size={14} />Resume</button>;
+  const act = async (f: () => Promise<unknown>, failed: string) => {
+    setBusy(true); setError("");
+    try { await f(); setConfirm(false); } catch { setError(failed); } finally { setBusy(false); }
+  };
+  const pause = (stop: boolean) => act(() => (group ? api.pauseGroup(group.id, stop) : api.pauseAll(stop)), `Couldn't pause ${what}. Try again.`);
+
+  if (isPaused) {
+    return (
+      <>
+        <button className="btn sm" disabled={busy} aria-label={group ? `Resume #${group.name}` : undefined}
+          onClick={() => act(() => (group ? api.resumeGroup(group.id) : api.resumeAll()), `Couldn't resume ${what}. Try again.`)}>
+          <Icon name="play" size={14} />Resume
+        </button>
+        {error && <span className="hint" role="alert">{error}</span>}
+      </>
+    );
   }
+  const n = `${running} turn${running > 1 ? "s are" : " is"} running right now.`;
   return (
     <div className="popover-anchor" ref={ref}>
-      <button className="btn sm danger" aria-expanded={confirm} onClick={() => setConfirm(!confirm)}>
-        <Icon name="pause" size={14} />Pause<span className="long">&nbsp;all</span>
+      <button ref={opener} className={`btn sm${group ? "" : " danger"}`} aria-expanded={confirm} onClick={() => setConfirm(!confirm)}>
+        <Icon name="pause" size={14} />Pause{!group && <span className="long">&nbsp;all</span>}
       </button>
+      {error && <span className="hint" role="alert">{error}</span>}
       {confirm && (
-        <div className="popover" role="dialog" aria-label="Pause all agents">
-          <strong>Pause every agent?</strong>
+        <div className="popover" role="dialog" aria-label={group ? `Pause #${group.name}` : "Pause all agents"}>
+          <strong>{group ? `Pause #${group.name}?` : "Pause every agent?"}</strong>
           <p className="hint">
-            Nothing new starts until you resume: queued work waits and routines skip.
-            {running > 0 ? ` ${running} turn${running > 1 ? "s are" : " is"} running right now.` : " Nothing is running right now."}
+            {group
+              ? "Nothing in this group runs until you resume: no replies, workspace work, routines or wake-ups. Messages you send are kept and answered after you resume."
+              : "Nothing new starts until you resume: queued work waits and routines skip."}
+            {running > 0 ? ` ${n}` : " Nothing is running right now."}
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="btn sm danger" onClick={() => { api.pauseAll(true); setConfirm(false); }}>
+            <button ref={first} className="btn sm danger" disabled={busy} onClick={() => pause(true)}>
               {running > 0 ? "Stop running turns and pause" : "Pause"}
             </button>
             {running > 0 && (
-              <button className="btn sm" onClick={() => { api.pauseAll(false); setConfirm(false); }}>Let them finish, then pause</button>
+              <button className="btn sm" disabled={busy} onClick={() => pause(false)}>Let them finish, then pause</button>
             )}
           </div>
         </div>
