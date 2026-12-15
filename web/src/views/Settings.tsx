@@ -133,20 +133,20 @@ export function Settings() {
 
         <div className="field">
           <label htmlFor="s-compact" style={{ fontWeight: 500 }}>Compact context at</label>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
             <input id="s-compact" className="text" type="number" inputMode="numeric" style={{ width: 120 }}
               min={s ? s.min_compact_at_tokens / 1000 : undefined} max={s ? s.limit_compact_at_tokens / 1000 : undefined} value={compact}
               onChange={(e) => { setCompact(e.target.value); setCompactSaved(false); }}
               onKeyDown={(e) => { if (e.key === "Enter") saveCompact(); }} disabled={!s} />
-            <span className="hint">k tokens</span>
+            <span className="hint" style={{ whiteSpace: "nowrap" }}>k tokens</span>
             <button className="btn primary" onClick={saveCompact} disabled={!compactChanged || compactBusy}>{compactBusy ? "Saving…" : "Save"}</button>
             {compactSaved && <span className="hint" role="status">Saved. It applies from the next turn.</span>}
           </div>
           {s && (
             <span className="hint">
-              Agents' conversations are compacted (summarised) once they reach this size, after a turn and before the next. Higher keeps more detail
-              but each turn costs more tokens. Claude also compacts on its own near the model's context window (200k on most models), so values
-              above about 160k only matter on 1M-context models. Default {s.default_compact_at_tokens / 1000}k; from {s.min_compact_at_tokens / 1000}k to {s.limit_compact_at_tokens / 1000}k.
+              Once an agent's conversation reaches this size, agentbox summarises it between turns. Higher keeps more detail but makes every turn
+              cost more. Claude also compacts on its own near the model's limit (200k on most models), so values above about 160k only matter
+              on 1M-context models. Default {s.default_compact_at_tokens / 1000}k; from {s.min_compact_at_tokens / 1000}k to {s.limit_compact_at_tokens / 1000}k.
               {!compactValid && compact !== "" ? ` Enter a whole number from ${s.min_compact_at_tokens / 1000} to ${s.limit_compact_at_tokens / 1000}.` : ""}
             </span>
           )}
