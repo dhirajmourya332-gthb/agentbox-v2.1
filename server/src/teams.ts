@@ -107,6 +107,8 @@ function notify() {
 }
 
 const lc = (s: unknown) => String(s ?? "").trim().toLowerCase();
+/** A display name for comparing: lowercase, non-breaking spaces as spaces, whitespace collapsed. */
+const nm = (s: unknown) => String(s ?? "").replace(/[\u00a0\u2007\u202f]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 const str = (v: unknown, max = 500) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const kinds = ["chat", "channel", "dm"];
 const parseNames = (s: string): string[] => { try { const v = JSON.parse(s); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
@@ -156,8 +158,8 @@ export const knownChats = () => all<{ chat_id: string; chat_title: string; chat_
 const ownerNames = () => {
   const names = new Set<string>();
   const me = getState("owner_name");
-  if (me) names.add(lc(me));
-  for (const r of all<{ sender: string }>(`SELECT DISTINCT sender FROM teams_messages WHERE from_bridge = 1 LIMIT 5`)) if (r.sender) names.add(lc(r.sender));
+  if (me) names.add(nm(me));
+  for (const r of all<{ sender: string }>(`SELECT DISTINCT sender FROM teams_messages WHERE from_bridge = 1 LIMIT 5`)) if (r.sender) names.add(nm(r.sender));
   return [...names];
 };
 
@@ -345,8 +347,8 @@ function matches(s: any, m: TeamsMessage): boolean {
   if (s.from_sender && !lc(m.sender).includes(lc(s.from_sender))) return false;
   if (s.contains_text && !lc(m.text).includes(lc(s.contains_text))) return false;
   if (s.mentions) {
-    const want = lc(s.mentions) === "owner" ? ownerNames() : [lc(s.mentions)];
-    if (!m.mentions.some((x) => want.some((w) => lc(x) === w || lc(x).includes(w)))) return false;
+    const want = nm(s.mentions) === "owner" ? ownerNames() : [nm(s.mentions)];
+    if (!m.mentions.some((x) => want.some((w) => nm(x) === w || nm(x).includes(w)))) return false;
   }
   return true;
 }
