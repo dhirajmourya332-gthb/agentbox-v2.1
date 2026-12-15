@@ -175,6 +175,7 @@ for (const [col, type] of [
   ["label", "TEXT"],
   ["kept", "INTEGER NOT NULL DEFAULT 0"],
   ["workspace", "TEXT"],           // task rooms: the shared folder (on the room's root instance)
+  ["compact_at_tokens", "INTEGER"], // roles: compact their conversations at this size (null: the default, compaction.ts)
   ["context_tokens", "INTEGER"],   // instances: size of the conversation after its last turn
   ["crew_id", "TEXT"],             // agents (roles): the crew it's in (crews.ts); instances follow their role
   ["tags", "TEXT"],                // work roots: the owner's tags, a JSON array (tags.ts)

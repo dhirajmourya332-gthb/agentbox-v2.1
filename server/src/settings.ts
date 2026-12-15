@@ -18,10 +18,6 @@ export const DEFAULT_LIVE_TASKS = 40;
 export const MIN_LIVE_TASKS = 5;
 export const MAX_LIVE_TASKS = 1000;
 
-export const DEFAULT_COMPACT_AT_TOKENS = 100_000;
-export const MIN_COMPACT_AT_TOKENS = 20_000;
-export const MAX_COMPACT_AT_TOKENS = 900_000;
-
 const read = (key: string) => get<{ value: string }>(`SELECT value FROM settings WHERE key = ?`, key)?.value ?? null;
 const write = (key: string, value: string) =>
   run(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, value, now());
@@ -30,12 +26,6 @@ const write = (key: string, value: string) =>
 export function liveTaskLimit(): number {
   const n = Number(read("max_live_tasks"));
   return Number.isInteger(n) && n >= MIN_LIVE_TASKS && n <= MAX_LIVE_TASKS ? n : DEFAULT_LIVE_TASKS;
-}
-
-/** Compact a conversation once it is this many tokens (default: about half a 200k context window). Read on every check. */
-export function compactAtTokens(): number {
-  const n = Number(read("compact_at_tokens"));
-  return Number.isInteger(n) && n >= MIN_COMPACT_AT_TOKENS && n <= MAX_COMPACT_AT_TOKENS ? n : DEFAULT_COMPACT_AT_TOKENS;
 }
 
 export const liveTaskCount = () =>
@@ -69,7 +59,6 @@ export function settingsView() {
     usage_tracking: usageTracking(), usage_plan_alert: usagePlanAlert(),
     max_live_tasks: liveTaskLimit(), default_max_live_tasks: DEFAULT_LIVE_TASKS, min_live_tasks: MIN_LIVE_TASKS, limit_live_tasks: MAX_LIVE_TASKS,
     live_tasks: liveTaskCount(),
-    compact_at_tokens: compactAtTokens(), default_compact_at_tokens: DEFAULT_COMPACT_AT_TOKENS, min_compact_at_tokens: MIN_COMPACT_AT_TOKENS, limit_compact_at_tokens: MAX_COMPACT_AT_TOKENS,
   };
 }
 
@@ -79,12 +68,6 @@ export function updateSettings(body: any) {
     const n = Number(body.max_live_tasks);
     if (!Number.isInteger(n) || n < MIN_LIVE_TASKS || n > MAX_LIVE_TASKS) throw httpError(`The live task limit must be a whole number from ${MIN_LIVE_TASKS} to ${MAX_LIVE_TASKS}`);
     write("max_live_tasks", String(n));
-  }
-  if (body?.compact_at_tokens !== undefined) {
-    const n = Number(body.compact_at_tokens);
-    if (typeof body.compact_at_tokens === "boolean" || body.compact_at_tokens === null || body.compact_at_tokens === "" || !Number.isInteger(n) || n < MIN_COMPACT_AT_TOKENS || n > MAX_COMPACT_AT_TOKENS)
-      throw httpError(`The compaction size must be a whole number of tokens from ${MIN_COMPACT_AT_TOKENS} to ${MAX_COMPACT_AT_TOKENS}`);
-    write("compact_at_tokens", String(n));
   }
   if (body?.show_group_workspaces !== undefined) {
     if (typeof body.show_group_workspaces !== "boolean") throw httpError("show_group_workspaces must be true or false");

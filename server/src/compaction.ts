@@ -1,7 +1,14 @@
 // What compacts a conversation, shared by routines (routines.ts) and group / workspace sessions (runner.ts).
-import { rootOf, type Agent } from "./agents.ts";
+import { getAgent, rootOf, validCompactAt, MIN_COMPACT_AT_TOKENS, MAX_COMPACT_AT_TOKENS, DEFAULT_COMPACT_AT_TOKENS, type Agent } from "./agents.ts";
 
-// The size that triggers compaction is the owner's setting: compactAtTokens() in settings.ts.
+export { MIN_COMPACT_AT_TOKENS, MAX_COMPACT_AT_TOKENS, DEFAULT_COMPACT_AT_TOKENS };
+
+/** The size that triggers compaction is the owner's per-role setting (agents.compact_at_tokens), read from the role on every check. */
+export function compactAtTokensFor(agent: Agent): number {
+  const role = agent.base_agent_id ? getAgent(agent.base_agent_id) : agent;
+  const n = role?.compact_at_tokens;
+  return validCompactAt(n) ? n : DEFAULT_COMPACT_AT_TOKENS;
+}
 
 export const ROUTINE_COMPACT_INSTRUCTIONS = `Keep what this routine needs next run: open PRs and issues and their state; alerts or items
 already fixed or deliberately skipped, and why; decisions taken and anything waiting on the owner;
