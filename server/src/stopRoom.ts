@@ -4,6 +4,7 @@ import { postSystemNote, stopTask } from "./runner.ts";
 import { cancelWakeupsOf } from "./wakeups.ts";
 import { muted } from "./groupWork.ts";
 import { pauseRoutinesBy } from "./routines.ts";
+import { endSubscriptionsOf } from "./teams.ts";
 
 /**
  * "Stop this room" (the Stop button, Esc): ends everything in one press, so nothing restarts it.
@@ -86,6 +87,7 @@ export function stopRoom(rootId: string): StopSummary {
     run(`UPDATE deadlines SET status = 'done' WHERE status = 'pending' AND (delegator_id IN (${ph}) OR assignee_id IN (${ph}))`, ...sc.agents, ...sc.agents);
     cancelWakeupsOf(sc.agents);
   }
+  for (const id of sc.agents) endSubscriptionsOf(id, "stopped"); // Teams subscriptions end with the work
   summary.routines = pauseRoutinesBy(sc.agents);
   for (const t of tasks.filter((x) => x.status === "running")) {
     const outside = t.source === "agent" && t.from_agent_id && !inside.has(t.from_agent_id);

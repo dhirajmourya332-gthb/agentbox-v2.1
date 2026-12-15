@@ -32,3 +32,5 @@ and you should end them yourself with `teams_unsubscribe` as soon as you're done
 group? `to_group: true` posts matches into that group instead of waking you.
 
 When woken, read the message(s) in the prompt, act, reply with `teams_send` if a reply is due, and unsubscribe if the conversation is over.
+
+Subscriptions end when your work ends (retired, done, stopped, or its group deleted) and are silent while agentbox or your group is paused: messages are stored but nothing wakes you, and nothing is queued for resume. Re-subscribe if the work resumes after a stop.

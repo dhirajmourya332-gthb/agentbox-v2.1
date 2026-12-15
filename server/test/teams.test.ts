@@ -407,16 +407,88 @@ test("a subscription made inside a group can post into the group as 'Teams: <sen
   assert.equal(r.isError, true);
 });
 
-test("a retired instance's subscription that is still live is revived to wake it (like a wake-up)", async () => {
-  const inst = A.spawnInstance(coder.id, { label: "revive", createdBy: "owner" });
+test("a retired instance is never revived by Teams; its subscription ends at match time", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "no-revive", createdBy: "owner" });
   const t = mkTask(inst);
   const s = T.subscribeTo(inst.id, t.id, { chat: "Defect Group", note: "n" });
-  for (const x of A.listAgents().filter((a) => a.base_agent_id === coder.id && a.id !== inst.id)) A.retireReplica(x.id); // room under the per-creator limit
-  run(`UPDATE agents SET retired_at = ? WHERE id = ?`, new Date().toISOString(), inst.id); // retired without the event (e.g. before this build)
+  for (const x of A.listAgents().filter((a) => a.base_agent_id === coder.id && a.id !== inst.id)) A.retireReplica(x.id);
+  run(`UPDATE agents SET retired_at = ? WHERE id = ?`, new Date().toISOString(), inst.id); // retired without the event
   await bridge("POST", "/api/teams/bridge/events", { events: [ev("rv-1", { text: "ping" })] });
+  await sleep(700);
+  assert.equal(wakes(inst.id).length, 0);
+  assert.ok(A.getAgent(inst.id)!.retired_at, "still retired");
+  assert.deepEqual([subStatus(s.id), subReason(s.id)], ["ended", "retired"]);
+});
+
+test("stopRoom and group deletion end subscriptions; no wake follows", async () => {
+  const { stopRoom } = await import("../src/stopRoom.ts");
+  const root = A.spawnInstance(coder.id, { label: "stop-root", createdBy: "owner", asLead: true });
+  const rt = mkTask(root);
+  const s1 = T.subscribeTo(root.id, rt.id, { chat: "Stopme", note: "n" });
+  await until(() => RU.openTasksOf(root.id).length === 0);
+  stopRoom(root.id);
+  assert.deepEqual([subStatus(s1.id), subReason(s1.id)], ["ended", "stopped"]);
+  const g = G.createGroup({ name: "doomed", purpose: "", members: [coder.id], lead: coder.id });
+  const gi = A.spawnInstance(coder.id, { label: "doomed-sub", createdBy: `group:${g.id}` });
+  const s2 = T.subscribeTo(gi.id, mkTask(gi).id, { chat: "Stopme", note: "n", group_id: g.id });
+  const g2 = G.createGroup({ name: "target", purpose: "", members: [coder.id], lead: coder.id });
+  const oi = A.spawnInstance(coder.id, { label: "to-g2", createdBy: "owner" });
+  const s3 = T.subscribeTo(oi.id, mkTask(oi).id, { chat: "Stopme", note: "n", group_id: g2.id });
+  G.deleteGroup(g.id);
+  assert.deepEqual([subStatus(s2.id), subReason(s2.id), subStatus(s3.id)], ["ended", "group_deleted", "active"]);
+  G.deleteGroup(g2.id);
+  assert.deepEqual([subStatus(s3.id), subReason(s3.id)], ["ended", "group_deleted"]);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("st-1", { chat_title: "Stopme", text: "hi" })] });
+  await sleep(700);
+  assert.deepEqual([wakes(root.id).length, wakes(gi.id).length, wakes(oi.id).length], [0, 0, 0]);
+});
+
+test("paused is silent, not ended: stored, no wake or post, nothing queued for resume", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "pause", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Quiet", note: "n" });
+  const g = G.createGroup({ name: "pg", purpose: "", members: [coder.id], lead: coder.id });
+  const gi = A.spawnInstance(coder.id, { label: "pause-g", createdBy: "owner" });
+  const gs = T.subscribeTo(gi.id, mkTask(gi).id, { chat: "Quiet", note: "to group", group_id: g.id });
+  const posts = () => all<any>(`SELECT 1 FROM messages WHERE thread_id = ? AND author LIKE 'guest:Teams:%'`, g.id).length;
+  const view = (id: string) => T.portalSubscriptions().find((x: any) => x.id === id) as any;
+  const send = (id: string) => bridge("POST", "/api/teams/bridge/events", { events: [ev(id, { chat_title: "Quiet", text: id })] });
+
+  // agentbox paused
+  setPaused(true);
+  assert.equal(view(s.id).status, "paused");
+  assert.equal(view(s.id).paused_by, "agentbox");
+  await send("pz-1");
+  await sleep(900);
+  assert.deepEqual([wakes(inst.id).length, wakes(gi.id).length, posts()], [0, 0, 0]);
+  assert.equal(T.readMessages("19:xyz", null, 50).some((m) => m.id === "pz-1") || all<any>(`SELECT 1 FROM teams_messages WHERE id = 'pz-1'`).length === 1, true, "stored");
+  setPaused(false);
+  await sleep(900);
+  assert.deepEqual([wakes(inst.id).length, posts()], [0, 0], "nothing queued for resume");
+  assert.equal(view(s.id).status, "active");
+
+  // a group paused: the target group
+  G.pauseGroup(g.id, false);
+  assert.deepEqual(view(gs.id).paused_by, { id: g.id, name: "pg" });
+  await send("pz-2");
   await until(() => wakes(inst.id).length === 1);
-  assert.equal(A.getAgent(inst.id)!.retired_at, null);
-  T.endSubscription(s.id, "unsubscribed");
+  await sleep(300);
+  assert.equal(posts(), 0, "the paused target group gets no post");
+  G.resumeGroup(g.id);
+  await send("pz-3");
+  await until(() => posts() === 1);
+  assert.equal(view(gs.id).status, "active");
+});
+
+test("a batched wake-up is dropped when a pause lands inside the burst window", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "burst-pause", createdBy: "owner" });
+  T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Burst", note: "n" });
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("bp-1", { chat_title: "Burst", text: "a" })] });
+  setPaused(true);
+  await sleep(900);
+  setPaused(false);
+  assert.equal(wakes(inst.id).length, 0, "dropped, not delayed");
+  await sleep(500);
+  assert.equal(wakes(inst.id).length, 0);
 });
 
 const portal = (method: "GET" | "POST" | "DELETE", url: string) => app.inject({ method, url, remoteAddress: "127.0.0.1", payload: method === "POST" ? {} : undefined,

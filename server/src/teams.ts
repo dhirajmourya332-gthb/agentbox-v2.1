@@ -2,9 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
 import { moduleOn, onModulesChange } from "./config.ts";
-import { dmThreadOf, getAgent, reviveInstance } from "./agents.ts";
+import { dmThreadOf, getAgent } from "./agents.ts";
+import { isGroupPaused, isPaused } from "./control.ts";
 import { enqueueTask } from "./runner.ts";
-import { getGroup, postAsGuest } from "./groups.ts";
+import { getGroup, holdingGroupOf, postAsGuest } from "./groups.ts";
 
 /**
  * The Microsoft Teams bridge, server side (the transport-neutral half): the browser extension posts what it
@@ -237,7 +238,8 @@ const portalSub = (r: any) => {
     filters: { chat: r.chat, from: r.from_sender, mentions: r.mentions, contains: r.contains_text },
     note: r.note, created_at: r.created_at, expires_at: r.expires_at,
     ...(r.ended_at ? { ended_at: r.ended_at, end_reason: r.ended_reason } : {}),
-    ...(r.last_match_at ? { last_match_at: r.last_match_at } : {}), match_count: r.match_count ?? 0, status: r.status as "active" | "ended",
+    ...(r.last_match_at ? { last_match_at: r.last_match_at } : {}), match_count: r.match_count ?? 0,
+    ...(r.status === "active" && pausedBy(r) ? { status: "paused" as const, paused_by: pausedBy(r) } : { status: r.status as "active" | "ended" }),
   };
 };
 /** Live ones, then those ended in the last 24 h (newest first). */
@@ -311,8 +313,31 @@ export function endSubscriptionsOf(agentId: string, reason: string): number {
   return rows.length;
 }
 
+/** Subscriptions created in a group or posting into it end with it. */
+export function endSubscriptionsOfGroup(groupId: string, reason: string): number {
+  const rows = all<{ id: string }>(`SELECT id FROM teams_subscriptions WHERE status = 'active' AND (group_id = ? OR thread_id = ?)`, groupId, groupId);
+  for (const r of rows) endSubscription(r.id, reason);
+  return rows.length;
+}
+
 export function expireSubscriptions() {
   for (const r of all<{ id: string }>(`SELECT id FROM teams_subscriptions WHERE status = 'active' AND expires_at <= ?`, now())) endSubscription(r.id, "ttl");
+}
+
+/** Paused is silent, not ended: agentbox paused, or a paused group holds the agent (or is the target group). Computed, never stored. */
+function pausedBy(s: any): "agentbox" | { id: string; name: string } | null {
+  if (isPaused()) return "agentbox";
+  const gid = (s.group_id && isGroupPaused(s.group_id) ? s.group_id : null) ?? holdingGroupOf(s.agent_id, s.thread_id ?? dmThreadOf(s.agent_id));
+  const g = gid ? getGroup(gid) : null;
+  return g ? { id: g.id, name: g.name } : null;
+}
+
+/** A retired instance never gets a Teams wake-up: end its subscriptions. */
+function retiredNow(s: any): boolean {
+  const a = getAgent(s.agent_id);
+  if (a && !a.retired_at) return false;
+  if (s.status === "active") endSubscription(s.id, "retired");
+  return true;
 }
 
 function matches(s: any, m: TeamsMessage): boolean {
@@ -339,6 +364,8 @@ function matchMessage(id: string) {
   expireSubscriptions();
   for (const s of all<any>(`SELECT * FROM teams_subscriptions WHERE status = 'active'`)) {
     if (!matches(s, m)) continue;
+    if (retiredNow(s)) continue;
+    if (pausedBy(s)) continue; // stored for teams_read, but no wake and nothing queued for resume
     run(`UPDATE teams_subscriptions SET match_count = match_count + 1, last_match_at = ? WHERE id = ?`, now(), s.id);
     const p = pending.get(s.id);
     const first = p?.first ?? Date.now();
@@ -356,6 +383,7 @@ const hhmm = (ts: string) => new Date(ts).toISOString().slice(11, 16) + " UTC";
 function deliver(subId: string, ids: string[]) {
   const s = subRow(subId);
   if (!s || s.status !== "active") return;
+  if (retiredNow(s) || pausedBy(s)) return; // a pause or retire inside the burst window drops the batch
   // Re-read: an own message the outbox's result identified after it arrived must not wake anyone.
   const msgs = ids.map((id) => get<any>(`SELECT * FROM teams_messages WHERE id = ?`, id)).filter((r) => r && !r.from_bridge).map(messageOf);
   if (!msgs.length) return;
@@ -367,9 +395,8 @@ function deliver(subId: string, ids: string[]) {
       `${msgs.length === 1 ? "" : `${msgs.length} messages in Teams:\n`}${lines}\n\n(Subscription note: ${s.note})`);
     return;
   }
-  let a = getAgent(s.agent_id);
-  if (!a) return;
-  if (a.retired_at) a = reviveInstance(a.id, a.created_by ?? "owner") ?? a;
+  const a = getAgent(s.agent_id);
+  if (!a || a.retired_at) return;
   const threadId = s.thread_id ?? dmThreadOf(a.id);
   if (!threadId) return;
   const origin = s.task_id ? get<any>(`SELECT * FROM tasks WHERE id = ?`, s.task_id) : undefined;
@@ -543,7 +570,7 @@ export function startTeams() {
   sweeper.unref?.();
   // A task ends (retire_instance, or its work marked done): its subscriptions end with it.
   unsubModules = onModulesChange((ids) => { if (ids.includes("teams")) { try { endAllIfOff(); } catch (e) { console.error("teams: module off", e); } } });
-  unsub = subscribe((e) => { if (e.type === "agent.retired") { try { endSubscriptionsOf(e.agentId, "retired"); } catch (err) { console.error("teams: ending subscriptions", err); } } });
+  unsub = subscribe((e) => { if (e.type === "group.deleted") { try { endSubscriptionsOfGroup(e.id, "group_deleted"); } catch (err) { console.error("teams: ending subscriptions", err); } } if (e.type === "agent.retired") { try { endSubscriptionsOf(e.agentId, "retired"); } catch (err) { console.error("teams: ending subscriptions", err); } } });
 }
 export function stopTeams() {
   if (sweeper) clearInterval(sweeper);
