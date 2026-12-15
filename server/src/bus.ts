@@ -63,7 +63,7 @@ emitter.setMaxListeners(100);
 // Run updates are derived state (the run rows and routine.updated already record runs).
 const EPHEMERAL = new Set(["turn.delta", "devices.changed", "progress.updated", "progress.cleared", "routine-run.updated",
   "integration.output", "integration.updated", "setup.plan", "setup.check", "repo.updated", "repo.progress", "hosting.updated",
-  "notes.updated", "crews.updated", "links.updated", "group.workspaces", "sharing.updated"]);
+  "notes.updated", "teams.updated", "crews.updated", "links.updated", "group.workspaces", "sharing.updated"]);
 
 export function publish(event: BusEvent) {
   if (!EPHEMERAL.has(event.type)) {

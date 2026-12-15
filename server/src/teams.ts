@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
-import { moduleOn } from "./config.ts";
+import { moduleOn, onModulesChange } from "./config.ts";
 import { dmThreadOf, getAgent, reviveInstance } from "./agents.ts";
 import { enqueueTask } from "./runner.ts";
 import { getGroup, postAsGuest } from "./groups.ts";
@@ -46,6 +46,7 @@ run(`CREATE TABLE IF NOT EXISTS teams_subscriptions (
   chat TEXT, from_sender TEXT, mentions TEXT, contains_text TEXT, -- the filters; all given must match
   note TEXT NOT NULL,
   group_id TEXT,                       -- set: post into this group instead of waking the agent
+  match_count INTEGER NOT NULL DEFAULT 0, last_match_at TEXT,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   status TEXT NOT NULL,                -- active | ended
@@ -91,6 +92,19 @@ export type Subscription = {
   group_id: string | null; created_at: string; expires_at: string; status: "active" | "ended"; ended_at: string | null; ended_reason: string | null;
 };
 
+/** The clock the bridge's "offline after 90 s" runs on (tests move it). */
+export const clock = { now: () => Date.now() };
+const stamp = () => new Date(clock.now()).toISOString();
+
+/** `teams.updated` on the bus: the portal refetches. A burst of changes is one event. */
+let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+export const NOTIFY_MS = 400;
+function notify() {
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => { notifyTimer = null; publish({ type: "teams.updated" }); }, NOTIFY_MS);
+  notifyTimer.unref?.();
+}
+
 const lc = (s: unknown) => String(s ?? "").trim().toLowerCase();
 const str = (v: unknown, max = 500) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const kinds = ["chat", "channel", "dm"];
@@ -103,13 +117,13 @@ const setState = (k: string, v: string) => run(`INSERT INTO teams_state (key, va
 
 export const bridgeOnline = () => {
   const t = Date.parse(getState("last_heartbeat_at") ?? "");
-  return Number.isFinite(t) && Date.now() - t < LIMITS.offlineMs;
+  return Number.isFinite(t) && clock.now() - t < LIMITS.offlineMs;
 };
 export const teamsEnabled = () => moduleOn("teams");
 
 export function recordHeartbeat(body: any) {
   const chats: any[] = Array.isArray(body?.chats) ? body.chats.slice(0, 1000) : [];
-  const at = now();
+  const at = stamp();
   const rows = chats.filter((c) => c && typeof c === "object" && str(c.chat_id, 300))
     .map((c) => ({ id: str(c.chat_id, 300), title: str(c.chat_title, 300), kind: kinds.includes(c.chat_kind) ? c.chat_kind : "chat", unread: Number.isFinite(Number(c.unread)) ? Number(c.unread) : null }));
   if (rows.length || Array.isArray(body?.chats)) {
@@ -122,11 +136,16 @@ export function recordHeartbeat(body: any) {
   setState("url", str(body?.url, 500));
   setState("version", str(body?.version, 40));
   if (body?.selftest && typeof body.selftest === "object") {
-    setState("selftest", JSON.stringify({ ok: body.selftest.ok === true, failed: Array.isArray(body.selftest.failed) ? body.selftest.failed.slice(0, 20).map(String) : [] }));
+    const st = body.selftest;
+    const failed = (Array.isArray(st.failed) ? st.failed : []).slice(0, 20)
+      .map((f: any) => (typeof f === "string" ? { name: f.slice(0, 100), detail: "" } : { name: str(f?.name, 100), detail: str(f?.detail, 300) })).filter((f: any) => f.name);
+    setState("selftest", JSON.stringify({ ok: st.ok === true, at: Number.isFinite(Date.parse(st.at)) ? new Date(st.at).toISOString() : at, failed }));
   }
-  const me = str(body?.me, 200); // optional (additive): the signed-in owner's display name, for mentions:"owner"
-  if (me) setState("owner_name", me);
-  publish({ type: "teams.updated" });
+  // `account`: the signed-in display name; it's also the owner's name for mentions:"owner" (`me` is the same, older spelling).
+  const account = str(body?.account, 200) || str(body?.me, 200);
+  setState("account", account);
+  if (account) setState("owner_name", account);
+  notify();
 }
 
 export const knownChats = () => all<{ chat_id: string; chat_title: string; chat_kind: string; unread: number | null }>(
@@ -183,7 +202,7 @@ export function ingestEvents(events: unknown): number {
   }
   if (list.length) setState("last_event_at", at);
   for (const id of fresh) matchMessage(id);
-  if (list.length) publish({ type: "teams.updated" });
+  if (list.length) notify();
   return fresh.length;
 }
 
@@ -207,6 +226,43 @@ const subView = (r: any): Subscription => ({
   created_at: r.created_at, expires_at: r.expires_at, status: r.status, ended_at: r.ended_at, ended_reason: r.ended_reason,
 });
 const subRow = (id: string) => get<any>(`SELECT * FROM teams_subscriptions WHERE id = ?`, id);
+
+/** The portal's view of a subscription (the contract's shape). */
+const portalSub = (r: any) => {
+  const a = getAgent(r.agent_id);
+  const g = r.group_id ? getGroup(r.group_id) : null;
+  return {
+    id: r.id, instance: { id: r.agent_id, name: a?.name ?? null, label: a?.label ?? null },
+    target: r.group_id ? "group" as const : "agent" as const, ...(g ? { group: { id: g.id, name: g.name } } : {}),
+    filters: { chat: r.chat, from: r.from_sender, mentions: r.mentions, contains: r.contains_text },
+    note: r.note, created_at: r.created_at, expires_at: r.expires_at,
+    ...(r.ended_at ? { ended_at: r.ended_at, end_reason: r.ended_reason } : {}),
+    ...(r.last_match_at ? { last_match_at: r.last_match_at } : {}), match_count: r.match_count ?? 0, status: r.status as "active" | "ended",
+  };
+};
+/** Live ones, then those ended in the last 24 h (newest first). */
+export function portalSubscriptions() {
+  expireSubscriptions();
+  const since = new Date(clock.now() - 24 * 3600_000).toISOString();
+  return all<any>(`SELECT * FROM teams_subscriptions WHERE status = 'active' OR ended_at >= ? ORDER BY status != 'active', created_at DESC`, since).map(portalSub);
+}
+
+/** Incoming messages and outbox items together, newest first. (Messages the bridge itself sent show once, as outbox items.) */
+export function portalMessages(limit: number) {
+  const n = Math.min(100, Math.max(1, Math.floor(limit) || 20));
+  const incoming = all<any>(`SELECT * FROM teams_messages WHERE from_bridge = 0 ORDER BY ts DESC LIMIT ?`, n).map((m) => ({
+    id: m.id, direction: "in" as const, chat_id: m.chat_id, chat_title: m.chat_title, sender: m.sender, text: m.text, ts: m.ts, status: "received",
+  }));
+  const outgoing = all<any>(`SELECT * FROM teams_outbox ORDER BY created_at DESC LIMIT ?`, n).map((o) => {
+    const a = o.agent_id ? getAgent(o.agent_id) : null;
+    return {
+      id: o.id, direction: "out" as const, chat_id: o.chat_id, chat_title: o.chat_title, text: o.text, ts: o.created_at,
+      sent_by: a ? { id: a.id, name: a.name, label: a.label } : null, status: o.status as string, message_id: o.message_id,
+      ...(o.status === "failed" || o.status === "timeout" ? { error: o.error } : {}),
+    };
+  });
+  return [...incoming, ...outgoing].sort((x, y) => y.ts.localeCompare(x.ts)).slice(0, n);
+}
 
 export const activeSubscriptions = () => {
   expireSubscriptions();
@@ -233,7 +289,7 @@ export function subscribeTo(agentId: string, taskId: string | null, input: {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
     id, agentId, taskId, thread, chat || null, from || null, mentions || null, contains || null, note, input.group_id ?? null, now(),
     new Date(Date.now() + ttl * 3600_000).toISOString());
-  publish({ type: "teams.updated" });
+  notify();
   return subView(subRow(id));
 }
 
@@ -245,7 +301,7 @@ export function endSubscription(id: string, reason: string, by?: string) {
   if (s.status !== "active") return subView(s);
   run(`UPDATE teams_subscriptions SET status = 'ended', ended_at = ?, ended_reason = ? WHERE id = ?`, now(), reason, id);
   dropPending(id);
-  publish({ type: "teams.updated" });
+  notify();
   return subView(subRow(id));
 }
 
@@ -283,6 +339,7 @@ function matchMessage(id: string) {
   expireSubscriptions();
   for (const s of all<any>(`SELECT * FROM teams_subscriptions WHERE status = 'active'`)) {
     if (!matches(s, m)) continue;
+    run(`UPDATE teams_subscriptions SET match_count = match_count + 1, last_match_at = ? WHERE id = ?`, now(), s.id);
     const p = pending.get(s.id);
     const first = p?.first ?? Date.now();
     if (p) clearTimeout(p.timer);
@@ -397,7 +454,7 @@ function finishOutbox(id: string, status: "sent" | "failed" | "timeout", error: 
     resultWaiters.delete(id);
     w.resolve(status === "sent" ? { ok: true, message_id: messageId } : { ok: false, error: error ?? status });
   }
-  publish({ type: "teams.updated" });
+  notify();
 }
 
 export function expireOutbox() {
@@ -440,31 +497,52 @@ export function outboxResult(id: string, body: any) {
 
 // --- status, housekeeping ---------------------------------------------------------------------------
 
+/** off → connecting → offline → signed_out → selftest_failing → healthy. */
+export function teamsState(): "off" | "connecting" | "offline" | "signed_out" | "selftest_failing" | "healthy" {
+  if (!teamsEnabled()) return "off";
+  if (!getState("last_heartbeat_at")) return "connecting";
+  if (!bridgeOnline()) return "offline";
+  if (getState("signed_in") !== "1") return "signed_out";
+  try { if (JSON.parse(getState("selftest") ?? "null")?.ok === false) return "selftest_failing"; } catch { /* none */ }
+  return "healthy";
+}
+
 export function teamsStatus() {
   expireOutbox();
   let selftest: any = null;
   try { selftest = JSON.parse(getState("selftest") ?? "null"); } catch { /* none */ }
   return {
-    enabled: teamsEnabled(), connected: bridgeOnline(),
+    enabled: teamsEnabled(), state: teamsState(), account: getState("account") || null, connected: bridgeOnline(),
     last_heartbeat_at: getState("last_heartbeat_at"), last_event_at: getState("last_event_at"),
     signed_in: getState("signed_in") === "1", url: getState("url"), version: getState("version"), selftest,
-    chats: knownChats().length, subscriptions: activeSubscriptions(),
+    chats: knownChats().length, subscriptions: portalSubscriptions().filter((s) => s.status === "active"),
   };
 }
 
 let sweeper: ReturnType<typeof setInterval> | null = null;
 let unsub: (() => void) | null = null;
+let unsubModules: (() => void) | null = null;
+
+/** The module was switched off (disabled or disconnected): every live subscription ends. */
+export function endAllIfOff() {
+  if (teamsEnabled()) return 0;
+  const rows = all<{ id: string }>(`SELECT id FROM teams_subscriptions WHERE status = 'active'`);
+  for (const r of rows) endSubscription(r.id, "disconnected");
+  return rows.length;
+}
 export function startTeams() {
   if (sweeper) return;
   sweeper = setInterval(() => {
     try {
       expireSubscriptions();
       expireOutbox();
+      endAllIfOff(); // also re-reads the module switches
       run(`DELETE FROM teams_messages WHERE received_at < ?`, new Date(Date.now() - LIMITS.keepMessagesDays * 86_400_000).toISOString());
     } catch (e) { console.error("teams sweep failed", e); }
   }, 30_000);
   sweeper.unref?.();
   // A task ends (retire_instance, or its work marked done): its subscriptions end with it.
+  unsubModules = onModulesChange((ids) => { if (ids.includes("teams")) { try { endAllIfOff(); } catch (e) { console.error("teams: module off", e); } } });
   unsub = subscribe((e) => { if (e.type === "agent.retired") { try { endSubscriptionsOf(e.agentId, "retired"); } catch (err) { console.error("teams: ending subscriptions", err); } } });
 }
 export function stopTeams() {
@@ -472,6 +550,8 @@ export function stopTeams() {
   sweeper = null;
   unsub?.();
   unsub = null;
+  unsubModules?.();
+  unsubModules = null;
   for (const id of [...pending.keys()]) dropPending(id);
 }
 
@@ -508,6 +588,11 @@ export function registerTeamsRoutes(app: FastifyInstance) {
 
   // The portal (normal auth).
   app.get("/api/teams/status", async () => teamsStatus());
-  app.get("/api/teams/subscriptions", async () => ({ subscriptions: activeSubscriptions() }));
-  app.post("/api/teams/subscriptions/:id/cancel", async (req) => endSubscription((req.params as any).id, "cancelled"));
+  app.get("/api/teams/subscriptions", async () => ({ subscriptions: portalSubscriptions() }));
+  // Cancelling doesn't wake the agent; it just stops matching.
+  app.delete("/api/teams/subscriptions/:id", async (req) => {
+    endSubscription((req.params as any).id, "cancelled");
+    return { ok: true, subscription: portalSub(subRow((req.params as any).id)) };
+  });
+  app.get("/api/teams/messages", async (req) => ({ messages: portalMessages(Number((req.query as any)?.limit ?? 20)) }));
 }

@@ -85,7 +85,7 @@ const ev = (id: string, o: Record<string, any> = {}) => ({
   id, chat_id: "19:abc", chat_title: "Defect Group", chat_kind: "chat", sender: "Priya", text: "hello", mentions: [], ts: new Date().toISOString(), ...o,
 });
 const heartbeat = (o: Record<string, any> = {}) => bridge("POST", "/api/teams/bridge/heartbeat", {
-  signed_in: true, url: "https://teams.microsoft.com", version: "1", me: "Dhiraj Mourya",
+  signed_in: true, url: "https://teams.microsoft.com", version: "1", account: "Dhiraj Mourya",
   chats: [{ chat_id: "19:abc", chat_title: "Defect Group", chat_kind: "chat" }, { chat_id: "19:xyz", chat_title: "Ops", chat_kind: "channel" }], ...o,
 });
 
@@ -419,20 +419,122 @@ test("a retired instance's subscription that is still live is revived to wake it
   T.endSubscription(s.id, "unsubscribed");
 });
 
-test("GET /api/teams/status for the portal, and the owner can list and cancel any subscription", async () => {
-  await heartbeat({ selftest: { ok: false, failed: ["composer"] } });
-  const inst = A.spawnInstance(coder.id, { label: "status", createdBy: "owner" });
-  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Ops", note: "n" });
-  const portal = (method: "GET" | "POST", url: string) => app.inject({ method, url, remoteAddress: "127.0.0.1", payload: method === "POST" ? {} : undefined,
-    headers: { host: "127.0.0.1:7700", ...(method === "POST" ? { "content-type": "application/json" } : {}) } });
-  const st = (await portal("GET", "/api/teams/status")).json();
-  assert.equal(st.enabled, true);
-  assert.equal(st.connected, true);
-  assert.equal(st.signed_in, true);
-  assert.deepEqual(st.selftest, { ok: false, failed: ["composer"] });
-  assert.ok(st.last_heartbeat_at && st.last_event_at);
-  assert.ok(st.subscriptions.some((x: any) => x.id === s.id));
-  assert.equal((await portal("POST", `/api/teams/subscriptions/${s.id}/cancel`)).json().ended_reason, "cancelled");
+const portal = (method: "GET" | "POST" | "DELETE", url: string) => app.inject({ method, url, remoteAddress: "127.0.0.1", payload: method === "POST" ? {} : undefined,
+  headers: { host: "127.0.0.1:7700", ...(method === "POST" ? { "content-type": "application/json" } : {}) } });
+
+test("status.state follows off → connecting → offline → signed_out → selftest_failing → healthy (injectable clock)", async () => {
+  const state = async () => (await portal("GET", "/api/teams/status")).json();
+  const t0 = Date.now();
+  try {
+    // forget every heartbeat: nothing seen yet
+    run(`DELETE FROM teams_state`);
+    assert.equal((await state()).state, "connecting");
+    await setTeams(false);
+    assert.equal((await state()).state, "off");
+    await setTeams(true);
+    T.clock.now = () => t0;
+    await heartbeat({ signed_in: true, account: "Dhiraj Mourya", selftest: { ok: true, at: new Date(t0).toISOString(), failed: [] } });
+    let st = await state();
+    assert.deepEqual([st.state, st.connected, st.account, st.signed_in, st.enabled], ["healthy", true, "Dhiraj Mourya", true, true]);
+    T.clock.now = () => t0 + 89_000;
+    assert.equal((await state()).state, "healthy");
+    T.clock.now = () => t0 + 91_000;
+    st = await state();
+    assert.deepEqual([st.state, st.connected], ["offline", false], "no heartbeat for 90 s");
+    T.clock.now = () => t0 + 100_000;
+    await heartbeat({ signed_in: false });
+    assert.equal((await state()).state, "signed_out");
+    await heartbeat({ signed_in: true, selftest: { ok: false, at: new Date(t0).toISOString(), failed: [{ name: "compose box", detail: "not found" }] } });
+    st = await state();
+    assert.equal(st.state, "selftest_failing");
+    assert.deepEqual(st.selftest, { ok: false, at: new Date(t0).toISOString(), failed: [{ name: "compose box", detail: "not found" }] });
+    await heartbeat({ signed_in: true, selftest: { ok: true, at: new Date(t0).toISOString(), failed: [] } });
+    assert.equal((await state()).state, "healthy");
+    await setTeams(false);
+    assert.equal((await state()).state, "off", "off wins over everything");
+    await setTeams(true);
+  } finally { T.clock.now = () => Date.now(); }
+  await heartbeat();
+});
+
+test("portal: list and cancel subscriptions (live + ended in the last 24 h); cancelling wakes no one", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "portal-subs", createdBy: "owner" });
+  const t = mkTask(inst);
+  const s = T.subscribeTo(inst.id, t.id, { chat: "Defect Group", from: "Priya", note: "portal list" });
+  const g = G.createGroup({ name: "portal-g", purpose: "", members: [coder.id], lead: coder.id });
+  const gs = T.subscribeTo(inst.id, t.id, { contains: "grp", note: "to a group", group_id: g.id });
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("ps-1", { sender: "Priya", text: "one" }), ev("ps-2", { sender: "Priya", text: "two" })] });
+  const list = (await portal("GET", "/api/teams/subscriptions")).json().subscriptions;
+  const mine = list.find((x: any) => x.id === s.id);
+  assert.deepEqual([mine.status, mine.target, mine.match_count, mine.note], ["active", "agent", 2, "portal list"]);
+  assert.equal(mine.instance.id, inst.id);
+  assert.equal(mine.instance.label, "portal-subs");
+  assert.deepEqual(mine.filters, { chat: "Defect Group", from: "Priya", mentions: null, contains: null });
+  assert.ok(mine.last_match_at && mine.created_at && mine.expires_at && !("ended_at" in mine));
+  const grp = list.find((x: any) => x.id === gs.id);
+  assert.deepEqual([grp.target, grp.group], ["group", { id: g.id, name: "portal-g" }]);
+  await sleep(900); // let the burst's wake-up go out first
+  const before = wakes(inst.id).length;
+  const r = await portal("DELETE", `/api/teams/subscriptions/${s.id}`);
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().subscription.end_reason, "cancelled");
+  const after = (await portal("GET", "/api/teams/subscriptions")).json().subscriptions.find((x: any) => x.id === s.id);
+  assert.deepEqual([after.status, after.end_reason], ["ended", "cancelled"]);
+  assert.ok(after.ended_at);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("ps-3", { sender: "Priya", text: "three" })] });
+  await sleep(900);
+  assert.equal(wakes(inst.id).length, before, "cancelled: nothing wakes the agent");
+  // ended more than 24 h ago: gone from the list
+  run(`UPDATE teams_subscriptions SET ended_at = ? WHERE id = ?`, new Date(Date.now() - 25 * 3600_000).toISOString(), s.id);
   assert.ok(!(await portal("GET", "/api/teams/subscriptions")).json().subscriptions.some((x: any) => x.id === s.id));
-  assert.equal((await portal("POST", `/api/teams/subscriptions/nope/cancel`)).statusCode, 404);
+  assert.equal((await portal("DELETE", "/api/teams/subscriptions/nope")).statusCode, 404);
+  T.endSubscription(gs.id, "unsubscribed");
+});
+
+test("portal: messages newest first, incoming and outgoing together, with sent_by and error", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "msg-sender", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const ok = tl.teams_send.handler({ chat: "Ops", text: "msg ok" }, {});
+  await extensionTakes(() => ({ body: { ok: true, message_id: "mm-1" } }));
+  await ok;
+  const bad = tl.teams_send.handler({ chat: "Ops", text: "msg bad @Zed", mentions: ["Zed"] }, {});
+  await extensionTakes(() => ({ body: { ok: false, error: "mention not found: Zed" } }));
+  await bad;
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("mi-1", { chat_id: "19:xyz", chat_title: "Ops", sender: "Sam", text: "msg incoming" })] });
+  const msgs = (await portal("GET", "/api/teams/messages?limit=3")).json().messages;
+  assert.equal(msgs.length, 3);
+  assert.deepEqual(msgs.map((m: any) => m.text), ["msg incoming", "msg bad @Zed", "msg ok"]);
+  assert.deepEqual([msgs[0].direction, msgs[0].sender], ["in", "Sam"]);
+  assert.deepEqual([msgs[1].direction, msgs[1].status, msgs[1].error, msgs[1].sent_by.id], ["out", "failed", "mention not found: Zed", inst.id]);
+  assert.deepEqual([msgs[2].status, msgs[2].message_id, msgs[2].sent_by.name, "error" in msgs[2]], ["sent", "mm-1", inst.name, false]);
+  assert.ok(msgs[0].ts >= msgs[1].ts && msgs[1].ts >= msgs[2].ts);
+  assert.equal(new Set((await portal("GET", "/api/teams/messages")).json().messages.map((m: any) => m.id)).size, (await portal("GET", "/api/teams/messages")).json().messages.length, "the bridge's own post shows once");
+});
+
+test("teams.updated goes out on the bus, debounced: a burst is one event", async () => {
+  const BUS = await import("../src/bus.ts");
+  let n = 0;
+  const off = BUS.subscribe((e: any) => { if (e.type === "teams.updated") n++; });
+  await sleep(T.NOTIFY_MS + 100); // settle earlier changes
+  n = 0;
+  await heartbeat();
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("bus-1"), ev("bus-2"), ev("bus-3")] });
+  await heartbeat();
+  await sleep(T.NOTIFY_MS + 200);
+  off();
+  assert.equal(n, 1);
+});
+
+test("disabling the module ends every live subscription as 'disconnected'", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "disconnect", createdBy: "owner" });
+  const t = mkTask(inst);
+  const s1 = T.subscribeTo(inst.id, t.id, { chat: "Ops", note: "n" });
+  const s2 = T.subscribeTo(inst.id, t.id, { mentions: "owner", note: "n" });
+  await setTeams(false);
+  await portal("GET", "/api/teams/status"); // any look re-reads the switches
+  assert.deepEqual([subStatus(s1.id), subReason(s1.id), subStatus(s2.id), subReason(s2.id)], ["ended", "disconnected", "ended", "disconnected"]);
+  const l = (await portal("GET", "/api/teams/subscriptions")).json().subscriptions.find((x: any) => x.id === s1.id);
+  assert.equal(l.end_reason, "disconnected");
+  await setTeams(true);
 });
