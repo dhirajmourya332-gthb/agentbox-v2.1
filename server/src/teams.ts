@@ -141,8 +141,8 @@ export function recordHeartbeat(body: any) {
       .map((f: any) => (typeof f === "string" ? { name: f.slice(0, 100), detail: "" } : { name: str(f?.name, 100), detail: str(f?.detail, 300) })).filter((f: any) => f.name);
     setState("selftest", JSON.stringify({ ok: st.ok === true, at: Number.isFinite(Date.parse(st.at)) ? new Date(st.at).toISOString() : at, failed }));
   }
-  // `account`: the signed-in display name; it's also the owner's name for mentions:"owner" (`me` is the same, older spelling).
-  const account = str(body?.account, 200) || str(body?.me, 200);
+  // `account`: the signed-in display name; it is also the owner's name for mentions:"owner".
+  const account = str(body?.account, 200);
   setState("account", account);
   if (account) setState("owner_name", account);
   notify();
@@ -151,7 +151,7 @@ export function recordHeartbeat(body: any) {
 export const knownChats = () => all<{ chat_id: string; chat_title: string; chat_kind: string; unread: number | null }>(
   `SELECT chat_id, chat_title, chat_kind, unread FROM teams_chats ORDER BY chat_title`);
 
-/** The owner's display names, for `mentions:"owner"`: the heartbeat's `me`, plus the sender of the bridge's own messages. */
+/** The owner's display names, for `mentions:"owner"`: the heartbeat's `account`, plus the sender of the bridge's own messages. */
 const ownerNames = () => {
   const names = new Set<string>();
   const me = getState("owner_name");
