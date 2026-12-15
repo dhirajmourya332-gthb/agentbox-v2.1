@@ -9,7 +9,7 @@ import {
 } from "./devices.ts";
 import { pushDetails, sendTestPush, setPushDetails } from "./push.ts";
 import { b64urlBytes, canonicalMessage, verifySignature } from "./signing.ts";
-import { pathKind, requestLike, type Access, type PathKind } from "./access.ts";
+import { TEAMS_BRIDGE_PREFIX, pathKind, requestLike, type Access, type PathKind } from "./access.ts";
 
 /**
  * The mobile gateway (docs/MOBILE-PROTOCOL.md): a second Fastify instance on 127.0.0.1:7710 that
@@ -149,6 +149,13 @@ export function guardApi(app: FastifyInstance, access: Access) {
     if (marker !== undefined) {
       const rest = path.slice(5);
       if (kind !== "api" || !isGatewayToken(marker) || rest.startsWith("devices") || !allowedRoute(req.method, rest)) return reply.code(404).send();
+      return;
+    }
+    // The Teams bridge (teams.ts): its own check (loopback + secret + the extension's Origin), only for its routes.
+    if (decoded.toLowerCase().startsWith(TEAMS_BRIDGE_PREFIX) && route.startsWith(TEAMS_BRIDGE_PREFIX)) {
+      const b = access.authorizeBridge(requestLike(req));
+      if (!b.ok) return reply.code(b.code).send({ error: b.error });
+      req.portalAuth = b;
       return;
     }
     const d = await access.authorize(requestLike(req), kind);

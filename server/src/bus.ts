@@ -45,6 +45,7 @@ export type BusEvent =
   | { type: "review.updated"; rootId: string; review: any } // changes.ts: the owner reviewed a task's changes
   | { type: "roadmap.updated"; roadmap: any } // roadmaps.ts: a roadmap was created, changed or archived
   | { type: "wakeup.updated"; wakeup: any } // wakeups.ts: a one-time wake-up was set, fired or cancelled
+  | { type: "teams.updated" } // teams.ts: the Teams bridge's status, subscriptions or send queue changed: refetch /api/teams/status
   | { type: "hosting.updated"; service: any } // hosting.ts: a hosted service started, stopped or exited
   | { type: "notes.updated"; roomId: string } // notes.ts: a note in a piece of work's notebook was added, changed or deleted
   | { type: "crews.updated"; crews: any[] } // crews.ts: a crew was created, renamed, given a lead or deleted, or an agent moved

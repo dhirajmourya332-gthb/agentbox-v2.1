@@ -20,7 +20,8 @@ import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from
 import { askGroupLead, groupHandoffRefusal, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup, showCardInGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
 import { armDeadline } from "./deadlines.ts";
-import { cachedIntegrations, isConnected, mappedIntegrations } from "./integrations.ts";
+import { cachedIntegrations, isConnected, mappedIntegrations, visibleIntegrations } from "./integrations.ts";
+import { bridgeOnline, endSubscription, formatMessage, knownChats, LIMITS as TEAMS_LIMITS, parseSince, readMessages, resolveChat, sendMessage, subscribeTo, subscriptionsOf } from "./teams.ts";
 import { LIMITS as PLAN_LIMITS, decidePlan, getPlan, plansFor, submitPlan, type Decision } from "./plans.ts";
 import { mayControl as mayControlHosted, roomServices as roomHosted, serviceByName as hostedByName, startService, stopService as stopHosted, tailLog as tailHosted } from "./hosting.ts";
 import { LIMITS as RM_LIMITS, STATUSES as RM_STATUSES, createRoadmap, itemsOf as roadmapItems, updateRoadmap } from "./roadmaps.ts";
@@ -31,6 +32,8 @@ import { LIMITS as RM_LIMITS, STATUSES as RM_STATUSES, createRoadmap, itemsOf as
  */
 
 export const LIMITS = { depth: 3, handoffsPerTurn: 6 };
+/** Only for agents whose role is mapped to Teams while it's connected (visibleIntegrations). */
+export const TEAMS_TOOLS = new Set(["teams_chats", "teams_read", "teams_send", "teams_subscribe", "teams_unsubscribe", "teams_subscriptions"]);
 const GROUP_MEMBER_TOOLS = new Set(["launch_workspace", "list_workspaces", "message_workspace", "finish_workspace", "post_to_group"]);
 // A department's lead with connected departments (departments.ts).
 const DEPARTMENT_TOOLS = new Set(["read_department", "ask_department", "delegate_to_department", "report_to_department"]);
@@ -252,6 +255,7 @@ export function teamServer(agent: Agent, taskId: string) {
     // The helper proposes skills with its own tool (straight to an approval card), not as a draft.
     tools: teamTools(agent, taskId).filter((t) => !(isSetupAgent(agent) && t.name === "propose_skill"))
       // The group's lead and crew leads run workspaces from its group; nobody else sees those tools.
+      .filter((t) => !TEAMS_TOOLS.has(t.name) || visibleIntegrations(agent).includes("teams"))
       .filter((t) => !GROUP_MEMBER_TOOLS.has(t.name) || !!memberGroup(agent))
       .filter((t) => !DEPARTMENT_TOOLS.has(t.name) || (() => { const g = ledGroup(agent); return !!g && connectionsOf(g.id).length > 0; })()),
   });
@@ -519,6 +523,81 @@ export function teamTools(agent: Agent, taskId: string) {
         const id = wakeup_id ?? (mine.length === 1 ? mine[0].id : null);
         if (!id) return refuse(mine.length ? `Pass wakeup_id: ${mine.map((w) => `${w.id} (${w.due_at}: ${w.note.slice(0, 60)})`).join(", ")}` : "You have no wake-ups waiting.");
         try { cancelWakeup(id, agent); return text("Cancelled."); } catch (e: any) { return refuse(e.message); }
+      }),
+
+
+      // --- Microsoft Teams (teams.ts): only for roles mapped to the Teams integration while it's connected ---
+      tool("teams_chats", "The Teams chats and channels the owner's Teams window showed at its last heartbeat (title, kind, unread). Use the title or id in the other teams_ tools.", {}, async () => {
+        const chats = knownChats();
+        if (!chats.length) return text(bridgeOnline() ? "No chats reported yet." : "bridge offline: the browser extension hasn't reported in recently, so there's no chat list.");
+        return text(`${bridgeOnline() ? "" : "(bridge offline: this list is from its last heartbeat)\n"}${chats.map((c) => `- "${c.chat_title}" (${c.chat_kind}${c.unread ? `, ${c.unread} unread` : ""}) id ${c.chat_id}`).join("\n")}`);
+      }),
+
+      tool(
+        "teams_read",
+        "Read stored Teams messages of one chat (oldest first). It reads what the bridge has seen so far, not Teams itself: messages from before the bridge was running aren't there.",
+        {
+          chat: z.string().describe("Chat title or id (see teams_chats)"),
+          since: z.string().optional().describe("An ISO time, or how far back: '30m', '2h', '1d'"),
+          limit: z.number().int().min(1).max(200).optional().describe("The newest N (default 30)"),
+        },
+        async ({ chat, since, limit }) => {
+          try {
+            const c = resolveChat(chat);
+            if ("error" in c) return refuse(c.error);
+            const msgs = readMessages(c.chat_id, parseSince(since), limit ?? 30);
+            return text(msgs.length ? `${c.chat_title}:\n${msgs.map(formatMessage).join("\n")}` : `No stored messages in "${c.chat_title}"${since ? ` since ${since}` : ""}.`);
+          } catch (e: any) { return refuse(e.message); }
+        },
+      ),
+
+      tool(
+        "teams_send",
+        "Post one message in a Teams chat as the owner (a normal message, no bot marker). It waits up to about a minute for the extension to confirm and returns the message id, or says what went wrong ('bridge offline', 'chat not found', 'mention not found', a timeout). It never retries: if it fails, decide yourself whether to try again. Only post in chats your task is about.",
+        {
+          chat: z.string().describe("Chat title or id (see teams_chats)"),
+          text: z.string().describe("The message, one thing per send"),
+          mentions: z.array(z.string()).optional().describe("Display names to @mention; each must also appear in the text as @Name"),
+          reply_to_id: z.string().optional().describe("A message id to reply to"),
+        },
+        async (args) => {
+          if (!isConnected("teams")) return refuse("Teams isn't connected on this computer.");
+          const r = await sendMessage(agent.id, args);
+          return r.ok ? text(`Sent${r.message_id ? ` (message id ${r.message_id})` : ""}.`) : refuse(r.error);
+        },
+      ),
+
+      tool(
+        "teams_subscribe",
+        `Get woken (a new turn on this task) when a Teams message matches. Every filter you give must match; give at least one, and keep it narrow. It ends by itself after ttl_hours (default ${TEAMS_LIMITS.ttlDefaultH}, max ${TEAMS_LIMITS.ttlMaxH}), when this task ends, or when you call teams_unsubscribe. Messages arriving together become one wake-up. Messages sent with teams_send never wake anyone.`,
+        {
+          chat: z.string().optional().describe("Chat title or id"),
+          from: z.string().optional().describe("Sender's display name (part of it is enough)"),
+          mentions: z.string().optional().describe("'owner' (the message @mentions the owner) or a display name"),
+          contains: z.string().optional().describe("Text the message contains (case-insensitive)"),
+          note: z.string().describe("What to do when it matches, in your own words"),
+          ttl_hours: z.number().optional().describe(`Up to ${TEAMS_LIMITS.ttlMaxH}`),
+          to_group: z.boolean().optional().describe("You were started from an agentbox group: post matches into that group (as 'Teams: <sender>') instead of waking yourself"),
+        },
+        async ({ to_group, ...args }) => {
+          try {
+            let group_id: string | null = null;
+            if (to_group) {
+              const g = memberGroup(agent) ?? (agent.created_by?.startsWith("group:") ? { id: agent.created_by.slice(6) } : undefined);
+              if (!g) return refuse("You weren't started from an agentbox group, so there's no group to post into.");
+              group_id = g.id;
+            }
+            const s = subscribeTo(agent.id, taskId, { ...args, group_id });
+            return text(`Subscribed (id ${s.id}), until ${s.expires_at}. ${group_id ? "Matches are posted into the group." : "You'll be woken when one matches."} Unsubscribe (teams_unsubscribe) when you're done.${bridgeOnline() ? "" : " Note: the bridge is offline right now, so nothing arrives until it's back."}`);
+          } catch (e: any) { return refuse(e.message); }
+        },
+      ),
+      tool("teams_unsubscribe", "End one of your Teams subscriptions.", { subscription_id: z.string() }, async ({ subscription_id }) => {
+        try { endSubscription(subscription_id, "unsubscribed", agent.id); return text("Unsubscribed."); } catch (e: any) { return refuse(e.message); }
+      }),
+      tool("teams_subscriptions", "Your live Teams subscriptions.", {}, async () => {
+        const subs = subscriptionsOf(agent.id);
+        return text(subs.length ? subs.map((s) => `- ${s.id}: ${[s.chat && `chat "${s.chat}"`, s.from && `from "${s.from}"`, s.mentions && `mentions "${s.mentions}"`, s.contains && `contains "${s.contains}"`].filter(Boolean).join(", ")} until ${s.expires_at}${s.group_id ? " (posts into a group)" : ""} — ${s.note}`).join("\n") : "You have no Teams subscriptions.");
       }),
 
       tool(

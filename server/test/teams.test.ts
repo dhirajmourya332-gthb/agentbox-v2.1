@@ -1,0 +1,438 @@
+/**
+ * The Teams bridge, server side (teams.ts, the bridge routes' auth in access.ts / mobile.ts, the teams_* tools in
+ * team.ts). In-process against a throwaway database and no port; the browser extension is a fake HTTP client
+ * (app.inject), the Claude SDK is faked.
+ *
+ *   node --disable-warning=ExperimentalWarning --import tsx --test test/teams.test.ts
+ */
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Fastify from "fastify";
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentbox-teams-")));
+const dirs = Object.fromEntries(["data", "agents", "work", "skills", "team", "secrets", "integrations"].map((d) => {
+  fs.mkdirSync(path.join(tmp, d), { recursive: true });
+  return [d, path.join(tmp, d)];
+}));
+const configFile = path.join(tmp, "config.yaml");
+const writeConfig = (teams: boolean) => fs.writeFileSync(configFile, `host: lima\naccess: ssh-tunnel\nuser: ${os.userInfo().username}\npaths: { data: ${dirs.data}, work: ${dirs.work}, agents: ${dirs.agents}, skills: ${dirs.skills}, team: ${dirs.team}, secrets: ${dirs.secrets}, integrations: ${dirs.integrations} }\nmodules: { display: false, teams: ${teams} }\n`);
+writeConfig(true);
+const SECRET = "s3cret-" + "x".repeat(24);
+const secretFile = path.join(dirs.secrets, "teams-bridge.secret");
+fs.writeFileSync(secretFile, SECRET + "\n", { mode: 0o600 });
+Object.assign(process.env, {
+  AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
+  AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_TEAMS_QUIET_MS: "300", AGENTBOX_TEAMS_BURST_MS: "1500", NO_COLOR: "1",
+});
+
+const { all, get, run } = await import("../src/db.ts");
+const T = await import("../src/teams.ts");
+const { setPaused } = await import("../src/control.ts");
+const A = await import("../src/agents.ts");
+const RU = await import("../src/runner.ts");
+const G = await import("../src/groups.ts");
+const WORK = await import("../src/work.ts");
+const INT = await import("../src/integrations.ts");
+const TEAM = await import("../src/team.ts");
+const { createAccess } = await import("../src/access.ts");
+const { guardApi } = await import("../src/mobile.ts");
+const { DEFAULT_ACCESS_CONFIG } = await import("../src/access-config.ts");
+after(() => { T.stopTeams(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+const prompts: string[] = [];
+RU.setQueryForTests(((args: any) => {
+  prompts.push(String(args.prompt));
+  return (async function* () {
+    yield { type: "system", subtype: "init", session_id: "s1" };
+    yield { type: "result", subtype: "success", session_id: "s1", result: "ok", total_cost_usd: 0 };
+  })();
+}) as any);
+setPaused(false);
+T.startTeams();
+
+const access = createAccess({ config: { ...DEFAULT_ACCESS_CONFIG }, teamsBridgeSecretFile: secretFile });
+const app = Fastify({ logger: false });
+app.setErrorHandler((err: any, _req, reply) => { reply.status(err.statusCode ?? 400).send({ error: err.message }); });
+guardApi(app, access);
+T.registerTeamsRoutes(app);
+app.get("/api/state", async () => ({ ok: true }));
+app.post("/api/pause", async () => ({ paused: true }));
+await app.ready();
+
+let bump = 0;
+/** Flip modules.teams: rewrite the file with a new mtime and wait out refreshModules' 1 s throttle. */
+const setTeams = async (on: boolean) => {
+  writeConfig(on);
+  fs.utimesSync(configFile, new Date(), new Date(Date.now() + 5000 * ++bump));
+  await new Promise((r) => setTimeout(r, 1100));
+};
+const EXT = "chrome-extension://" + "a".repeat(32);
+const bridge = (method: "GET" | "POST", url: string, payload?: any, over: Record<string, any> = {}) => app.inject({
+  method, url, remoteAddress: "127.0.0.1", payload,
+  headers: Object.fromEntries(Object.entries({ host: "127.0.0.1:7700", origin: EXT, "x-agentbox-teams-bridge": SECRET, ...(payload !== undefined ? { "content-type": "application/json" } : {}), ...over }).filter(([, v]) => v !== undefined)) as any,
+});
+const until = async (fn: () => boolean, ms = 8000) => {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 25)); }
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const ev = (id: string, o: Record<string, any> = {}) => ({
+  id, chat_id: "19:abc", chat_title: "Defect Group", chat_kind: "chat", sender: "Priya", text: "hello", mentions: [], ts: new Date().toISOString(), ...o,
+});
+const heartbeat = (o: Record<string, any> = {}) => bridge("POST", "/api/teams/bridge/heartbeat", {
+  signed_in: true, url: "https://teams.microsoft.com", version: "1", me: "Dhiraj Mourya",
+  chats: [{ chat_id: "19:abc", chat_title: "Defect Group", chat_kind: "chat" }, { chat_id: "19:xyz", chat_title: "Ops", chat_kind: "channel" }], ...o,
+});
+
+const lead = A.createAgent({ name: "lead", title: "Lead", summary: "leads", model: "sonnet", instructions: "# lead\n", interview: {} });
+const coder = A.createAgent({ name: "coder", title: "Coder", summary: "codes", model: "sonnet", instructions: "# coder\n", interview: {} });
+const other = A.createAgent({ name: "other", title: "Other", summary: "x", model: "sonnet", instructions: "# o\n", interview: {} });
+const mkTask = (inst: any) => RU.enqueueTask({ agentId: inst.id, threadId: A.dmThreadOf(inst.id)!, source: "user", title: "t", prompt: "start", input: null });
+const wakes = (agentId: string) => all<any>(`SELECT * FROM tasks WHERE agent_id = ? AND title LIKE 'Teams:%'`, agentId);
+const tools = (inst: any, taskId: string) => Object.fromEntries(TEAM.teamTools(inst, taskId).map((t: any) => [t.name, t]));
+const call = async (t: any, args: any) => (await t.handler(args, {})).content[0].text as string;
+
+// make Teams "connected" for roles mapped to it (the CLI isn't there: a rendered summary counts)
+fs.writeFileSync(INT.summaryPath("teams"), "Teams is connected.\n");
+INT.setRoleIntegrations(coder.id, ["teams"]);
+INT.setRoleIntegrations(lead.id, ["teams"]);
+
+test("no existing table changed: teams.ts only creates teams_* tables and indexes", () => {
+  const src = fs.readFileSync(new URL("../src/teams.ts", import.meta.url), "utf8").replace(/DO UPDATE SET/g, "");
+  assert.ok(!/ALTER\s+TABLE|DROP\s+TABLE/i.test(src));
+  for (const m of src.matchAll(/(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS|INSERT (?:OR \w+ )?INTO|UPDATE|DELETE FROM)\s+(\w+)/gi)) assert.match(m[1], /^teams_/, m[0]);
+  const tables = all<any>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'teams_%'`).map((r) => r.name).sort();
+  assert.deepEqual(tables, ["teams_chats", "teams_messages", "teams_outbox", "teams_state", "teams_subscriptions"]);
+});
+
+test("bridge auth: secret, loopback, Origin only on bridge routes, 503 while the module is off", async () => {
+  const body = { events: [] };
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { "x-agentbox-teams-bridge": undefined })).statusCode, 401);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { "x-agentbox-teams-bridge": SECRET + "x" })).statusCode, 401);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { "x-agentbox-teams-bridge": "" })).statusCode, 401);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { origin: "https://evil.example" })).statusCode, 403);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { origin: "http://127.0.0.1:7700" })).statusCode, 403, "a web page, even a local one, isn't the extension");
+  assert.equal((await app.inject({ method: "POST", url: "/api/teams/bridge/events", payload: body, remoteAddress: "10.0.0.5",
+    headers: { host: "127.0.0.1:7700", origin: EXT, "x-agentbox-teams-bridge": SECRET, "content-type": "application/json" } })).statusCode, 403, "not a loopback peer");
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { host: "evil.example" })).statusCode, 403, "not a loopback Host");
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { "content-type": "text/plain" })).statusCode, 415);
+  const ok = await bridge("POST", "/api/teams/bridge/events", body);
+  assert.equal(ok.statusCode, 200);
+  assert.deepEqual(ok.json(), { ok: true, accepted: 0 });
+  // the module off: 503 (after the secret was accepted)
+  await setTeams(false);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body)).statusCode, 503);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body, { "x-agentbox-teams-bridge": "no" })).statusCode, 401, "401 comes before 503");
+  await setTeams(true);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", body)).statusCode, 200);
+});
+
+test("the Origin relaxation reaches no other route (the portal's check is unchanged)", async () => {
+  const portal = (method: "GET" | "POST", url: string, headers: Record<string, any>) => app.inject({
+    method, url, remoteAddress: "127.0.0.1", payload: method === "POST" ? {} : undefined,
+    headers: { host: "127.0.0.1:7700", ...(method === "POST" ? { "content-type": "application/json" } : {}), ...headers },
+  });
+  for (const [m, u] of [["GET", "/api/state"], ["POST", "/api/pause"], ["GET", "/api/teams/status"], ["GET", "/api/teams/subscriptions"]] as const) {
+    assert.equal((await portal(m, u, { origin: EXT })).statusCode, 403, `${u} with the extension's Origin`);
+    assert.equal((await portal(m, u, { origin: EXT, "x-agentbox-teams-bridge": SECRET })).statusCode, 403, `${u} with Origin and the secret`);
+    assert.equal((await portal(m, u, { origin: "https://evil.example" })).statusCode, 403);
+    assert.equal((await portal(m, u, {})).statusCode, 200, `${u} as the portal itself`);
+  }
+  // the secret alone grants nothing the portal check doesn't; a bridge-looking path that isn't a bridge route is judged strictly
+  assert.equal((await portal("GET", "/api/teams/bridge/nothing", { origin: EXT, "x-agentbox-teams-bridge": SECRET })).statusCode, 403);
+  assert.equal((await portal("GET", "/API/TEAMS/BRIDGE/outbox", { origin: EXT, "x-agentbox-teams-bridge": SECRET })).statusCode, 403);
+  // and the portal can't use the bridge routes without the secret
+  assert.equal((await portal("GET", "/api/teams/bridge/outbox", {})).statusCode, 401);
+});
+
+test("events: one Teams message id is stored once and wakes no one twice", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "dup", createdBy: "owner" });
+  const t = mkTask(inst);
+  const s = T.subscribeTo(inst.id, t.id, { chat: "Defect Group", note: "watch" });
+  const e = ev("m-dup-1", { text: "first" });
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", { events: [e, e] })).json().accepted, 1);
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", { events: [e] })).json().accepted, 0);
+  assert.equal(get<any>(`SELECT COUNT(*) AS n FROM teams_messages WHERE id = 'm-dup-1'`).n, 1);
+  await until(() => wakes(inst.id).length === 1);
+  await sleep(900);
+  assert.equal(wakes(inst.id).length, 1);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("mentions:'owner': one wake-up within seconds, carrying chat, sender and text; a burst of 5 is one", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "owner-mentions", createdBy: "owner" });
+  const t = mkTask(inst);
+  const s = T.subscribeTo(inst.id, t.id, { mentions: "owner", note: "reply to the owner's questions" });
+  const started = Date.now();
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("m-nomention", { text: "unrelated chatter" })] });
+  const burst = [1, 2, 3, 4, 5].map((i) => ev(`m-burst-${i}`, { sender: "Priya", text: `question ${i}`, mentions: ["Dhiraj Mourya"] }));
+  for (const e of burst) await bridge("POST", "/api/teams/bridge/events", { events: [e] });
+  await until(() => wakes(inst.id).length >= 1);
+  assert.ok(Date.now() - started < 6000, "woken within a few seconds");
+  await sleep(1200);
+  const w = wakes(inst.id);
+  assert.equal(w.length, 1, "the burst is one wake-up");
+  for (const frag of ["Defect Group", "Priya", "question 1", "question 5", "reply to the owner's questions", "teams_send", "teams_unsubscribe", s.id]) assert.ok(w[0].prompt.includes(frag), frag);
+  assert.ok(!w[0].prompt.includes("unrelated chatter"));
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("filters all have to match; at least one is required", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "filters", createdBy: "owner" });
+  const t = mkTask(inst);
+  assert.throws(() => T.subscribeTo(inst.id, t.id, { note: "everything" }), /at least one filter/i);
+  assert.throws(() => T.subscribeTo(inst.id, t.id, { chat: "x", note: "n", ttl_hours: 24 * 7 + 1 }), /ttl_hours/);
+  assert.throws(() => T.subscribeTo(inst.id, t.id, { chat: "x" }), /note/);
+  const s = T.subscribeTo(inst.id, t.id, { chat: "Ops", from: "Sam", contains: "deploy", note: "n" });
+  assert.equal(Date.parse(s.expires_at) - Date.parse(s.created_at) > 23.9 * 3600_000, true, "default ttl 24 h");
+  const post = (id: string, o: any) => bridge("POST", "/api/teams/bridge/events", { events: [ev(id, { chat_id: "19:xyz", chat_title: "Ops", ...o })] });
+  await post("f-1", { sender: "Sam", text: "lunch?" });                  // contains fails
+  await post("f-2", { sender: "Pat", text: "Deploy now" });             // from fails
+  await post("f-3", { sender: "Sam Jones", text: "Deploy now" });       // all match
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("f-4", { sender: "Sam", text: "deploy" })] }); // chat fails
+  await until(() => wakes(inst.id).length === 1);
+  await sleep(700);
+  assert.equal(wakes(inst.id).length, 1);
+  assert.ok(wakes(inst.id)[0].prompt.includes("Sam Jones"));
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+/** A fake extension: takes one outbox item, answers with `reply(item)` (or never). */
+async function extensionTakes(reply: ((item: any) => any) | null) {
+  const r = await bridge("GET", "/api/teams/bridge/outbox?wait=5");
+  assert.equal(r.statusCode, 200, "an item to send");
+  const item = r.json();
+  if (reply) {
+    const out = reply(item);
+    if (out.beforeResult) await out.beforeResult(item);
+    const res = await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, out.body);
+    assert.equal(res.statusCode, 200);
+  }
+  return item;
+}
+
+test("teams_send round trip against a fake extension: ok returns the message id", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "sender", createdBy: "owner" });
+  const t = mkTask(inst);
+  const tl = tools(inst, t.id);
+  const sent = call(tl.teams_send, { chat: "defect group", text: "Build is green @Priya", mentions: ["Priya"] });
+  const item = await extensionTakes(() => ({ body: { ok: true, message_id: "teams-msg-77" } }));
+  assert.deepEqual([item.chat_id, item.chat_title, item.text, item.mentions], ["19:abc", "Defect Group", "Build is green @Priya", ["Priya"]]);
+  assert.match(await sent, /Sent.*teams-msg-77/);
+  assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "sent");
+  assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204);
+});
+
+test("teams_send errors are clear: chat not found, mention not found, bridge offline, never silently retried", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "errs", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const r1 = await tl.teams_send.handler({ chat: "Nonexistent", text: "hi" }, {});
+  assert.equal(r1.isError, true);
+  assert.match(r1.content[0].text, /chat not found/);
+  const sent = tl.teams_send.handler({ chat: "Ops", text: "hi @Zed", mentions: ["Zed"] }, {});
+  await extensionTakes(() => ({ body: { ok: false, error: "mention not found: Zed" } }));
+  const r2 = await sent;
+  assert.equal(r2.isError, true);
+  assert.match(r2.content[0].text, /mention not found: Zed/);
+  assert.equal(all<any>(`SELECT 1 FROM teams_outbox WHERE status IN ('queued','picked')`).length, 0);
+  // offline: no heartbeat for a while
+  run(`UPDATE teams_state SET value = ? WHERE key = 'last_heartbeat_at'`, new Date(Date.now() - 10 * 60_000).toISOString());
+  const r3 = await tl.teams_send.handler({ chat: "Ops", text: "hi" }, {});
+  assert.equal(r3.isError, true);
+  assert.match(r3.content[0].text, /bridge offline/);
+  assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204, "nothing was queued");
+  await heartbeat();
+});
+
+test("teams_send timeouts: not picked up → withdrawn (never sent later); picked but unconfirmed → says so; items expire after the outbox window", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "timeouts", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  T.LIMITS.sendWaitMs = 300;
+  try {
+    const r = await tl.teams_send.handler({ chat: "Ops", text: "nobody takes this" }, {});
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /timeout.*NOT sent/i);
+    assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204, "withdrawn, so the extension never sends it late");
+    assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE text = 'nobody takes this'`).status, "timeout");
+
+    const p = tl.teams_send.handler({ chat: "Ops", text: "taken, never confirmed" }, {});
+    const item = await extensionTakes(null);
+    const r2 = await p;
+    assert.equal(r2.isError, true);
+    assert.match(r2.content[0].text, /timeout.*(may or may not|check)/i);
+    // 2 min later (clock moved back): marked timeout
+    run(`UPDATE teams_outbox SET created_at = ? WHERE id = ?`, new Date(Date.now() - 3 * 60_000).toISOString(), item.id);
+    T.expireOutbox();
+    assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "timeout");
+    assert.equal((await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "late" })).statusCode, 200, "a late result changes nothing");
+    assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "sent", "…except it records what really happened");
+  } finally { T.LIMITS.sendWaitMs = 60_000; }
+});
+
+test("messages the bridge sent never wake anyone (by text and time, and by message id)", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "echo", createdBy: "owner" });
+  const t = mkTask(inst);
+  const tl = tools(inst, t.id);
+  const s = T.subscribeTo(inst.id, t.id, { chat: "Defect Group", note: "echo check" });
+  // 1) the extension sees its own post before the result arrives
+  const sent = tl.teams_send.handler({ chat: "Defect Group", text: "own message one" }, {});
+  await extensionTakes((item) => ({
+    beforeResult: () => bridge("POST", "/api/teams/bridge/events", { events: [ev("own-1", { sender: "Dhiraj Mourya", text: item.text })] }),
+    body: { ok: true, message_id: "own-1" },
+  }));
+  await sent;
+  // 2) the event arrives only after the result
+  const sent2 = tl.teams_send.handler({ chat: "Defect Group", text: "own message two" }, {});
+  await extensionTakes(() => ({ body: { ok: true, message_id: "own-2" } }));
+  await sent2;
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("own-2", { sender: "Dhiraj Mourya", text: "own message two" })] });
+  // 3) the result arrives inside the burst window, after the event
+  const sent3 = tl.teams_send.handler({ chat: "Defect Group", text: "own message three" }, {});
+  const item3 = await extensionTakes(null);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("own-3", { sender: "Dhiraj Mourya", text: "own message three!" })] }); // not an exact echo
+  await bridge("POST", `/api/teams/bridge/outbox/${item3.id}/result`, { ok: true, message_id: "own-3" });
+  await sent3;
+  await sleep(1200);
+  assert.equal(wakes(inst.id).length, 0, "no wake-up for the bridge's own messages");
+  // a real message still does
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("real-1", { text: "someone else" })] });
+  await until(() => wakes(inst.id).length === 1);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("teams_read, teams_chats and the subscription tools", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "reader", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("r-1", { chat_id: "19:xyz", chat_title: "Ops", text: "old", ts: "2020-01-01T00:00:00Z" }), ev("r-2", { chat_id: "19:xyz", chat_title: "Ops", text: "new one", sender: "Sam" })] });
+  const chats = await call(tl.teams_chats, {});
+  assert.match(chats, /Defect Group/);
+  assert.match(chats, /Ops/);
+  const all_ = await call(tl.teams_read, { chat: "Ops" });
+  assert.ok(all_.indexOf("old") < all_.indexOf("new one"), "oldest first");
+  const recent = await call(tl.teams_read, { chat: "Ops", since: "1d" });
+  assert.ok(recent.includes("new one") && !recent.includes("old"));
+  assert.match(await call(tl.teams_read, { chat: "Ops", limit: 1 }), /new one/);
+  assert.equal((await tl.teams_read.handler({ chat: "Nope" }, {})).isError, true);
+
+  const sub = await call(tl.teams_subscribe, { chat: "Ops", note: "n" });
+  const id = /id ([^),\s]+)/.exec(sub)![1];
+  assert.match(await call(tl.teams_subscriptions, {}), new RegExp(id));
+  const bad = await tl.teams_subscribe.handler({ note: "everything" }, {});
+  assert.equal(bad.isError, true);
+  // not someone else's
+  const other_ = A.spawnInstance(lead.id, { label: "thief", createdBy: "owner" });
+  const otl = tools(other_, mkTask(other_).id);
+  assert.equal((await otl.teams_unsubscribe.handler({ subscription_id: id }, {})).isError, true);
+  assert.equal(get<any>(`SELECT status FROM teams_subscriptions WHERE id = ?`, id).status, "active");
+  assert.match(await call(tl.teams_unsubscribe, { subscription_id: id }), /Unsubscribed/);
+  assert.match(await call(tl.teams_subscriptions, {}), /no Teams subscriptions/);
+});
+
+test("the tools exist only for roles mapped to Teams while it is connected", async () => {
+  const names = (inst: any) => Object.keys((TEAM.teamServer(inst, mkTask(inst).id) as any).instance._registeredTools).filter((n) => n.startsWith("teams_")).sort();
+  const mapped = A.spawnInstance(coder.id, { label: "vis-mapped", createdBy: "owner" });
+  const unmapped = A.spawnInstance(other.id, { label: "vis-unmapped", createdBy: "owner" });
+  const six = ["teams_chats", "teams_read", "teams_send", "teams_subscribe", "teams_subscriptions", "teams_unsubscribe"];
+  assert.deepEqual(names(mapped), six);
+  assert.deepEqual(names(unmapped), [], "a role not mapped to Teams");
+  // disconnected: the module off, or (no summary rendered) not connected
+  await setTeams(false);
+  assert.deepEqual(names(mapped), [], "module off");
+  await setTeams(true);
+  assert.deepEqual(names(mapped), six);
+  fs.rmSync(INT.summaryPath("teams"));
+  assert.deepEqual(names(mapped), [], "not connected");
+  fs.writeFileSync(INT.summaryPath("teams"), "Teams is connected.\n");
+});
+
+test("subscriptions end on TTL, on retire and when the work is marked done", async () => {
+  const mk = (label: string, opts: any = {}) => {
+    const inst = A.spawnInstance(coder.id, { label, createdBy: "owner", ...opts });
+    return { inst, t: mkTask(inst) };
+  };
+  // TTL
+  const a = mk("ttl");
+  const s1 = T.subscribeTo(a.inst.id, a.t.id, { chat: "Ops", note: "n", ttl_hours: 0.0001 });
+  assert.equal(s1.status, "active");
+  await sleep(450);
+  T.expireSubscriptions();
+  assert.deepEqual([subStatus(s1.id), subReason(s1.id)], ["ended", "ttl"]);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("ttl-1", { chat_id: "19:xyz", chat_title: "Ops" })] });
+  await sleep(700);
+  assert.equal(wakes(a.inst.id).length, 0, "an expired subscription wakes no one");
+  // retire (retire_instance / the owner's Retire)
+  const b = mk("retire");
+  const s2 = T.subscribeTo(b.inst.id, b.t.id, { chat: "Ops", note: "n" });
+  A.retireReplica(b.inst.id);
+  assert.deepEqual([subStatus(s2.id), subReason(s2.id)], ["ended", "retired"]);
+  // work marked done: finishTree retires the whole tree
+  const root = mk("done-root", { asLead: true });
+  const child = mk("done-child", { parentInstanceId: root.inst.id });
+  const s3 = T.subscribeTo(root.inst.id, root.t.id, { chat: "Ops", note: "n" });
+  const s4 = T.subscribeTo(child.inst.id, child.t.id, { chat: "Ops", note: "n" });
+  await until(() => RU.openTasksOf(root.inst.id).length === 0 && RU.openTasksOf(child.inst.id).length === 0);
+  WORK.finishTree(root.inst.id);
+  assert.deepEqual([subStatus(s3.id), subStatus(s4.id)], ["ended", "ended"]);
+});
+const subStatus = (id: string) => get<any>(`SELECT status FROM teams_subscriptions WHERE id = ?`, id).status;
+const subReason = (id: string) => get<any>(`SELECT ended_reason FROM teams_subscriptions WHERE id = ?`, id).ended_reason;
+
+test("a subscription made inside a group can post into the group as 'Teams: <sender>'", async () => {
+  const g = G.createGroup({ name: "defects", purpose: "", members: [coder.id], lead: coder.id });
+  const inst = A.spawnInstance(coder.id, { label: "group-sub", createdBy: `group:${g.id}` });
+  const t = mkTask(inst);
+  const tl = tools(inst, t.id);
+  await call(tl.teams_subscribe, { chat: "Defect Group", note: "tell the group", to_group: true });
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("g-1", { sender: "Priya", text: "prod is down" })] });
+  await until(() => all<any>(`SELECT * FROM messages WHERE thread_id = ? AND author LIKE 'guest:Teams:%'`, g.id).length === 1);
+  const m = all<any>(`SELECT * FROM messages WHERE thread_id = ?  AND author LIKE 'guest:Teams:%'`, g.id)[0];
+  assert.equal(m.author, "guest:Teams: Priya");
+  assert.ok(m.content.includes("prod is down"));
+  assert.equal(wakes(inst.id).length, 0, "the agent itself isn't woken");
+  // not in a group: refused
+  const solo = A.spawnInstance(coder.id, { label: "solo", createdBy: "owner" });
+  const r = await tools(solo, mkTask(solo).id).teams_subscribe.handler({ chat: "x", note: "n", to_group: true }, {});
+  assert.equal(r.isError, true);
+});
+
+test("a retired instance's subscription that is still live is revived to wake it (like a wake-up)", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "revive", createdBy: "owner" });
+  const t = mkTask(inst);
+  const s = T.subscribeTo(inst.id, t.id, { chat: "Defect Group", note: "n" });
+  for (const x of A.listAgents().filter((a) => a.base_agent_id === coder.id && a.id !== inst.id)) A.retireReplica(x.id); // room under the per-creator limit
+  run(`UPDATE agents SET retired_at = ? WHERE id = ?`, new Date().toISOString(), inst.id); // retired without the event (e.g. before this build)
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("rv-1", { text: "ping" })] });
+  await until(() => wakes(inst.id).length === 1);
+  assert.equal(A.getAgent(inst.id)!.retired_at, null);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("GET /api/teams/status for the portal, and the owner can list and cancel any subscription", async () => {
+  await heartbeat({ selftest: { ok: false, failed: ["composer"] } });
+  const inst = A.spawnInstance(coder.id, { label: "status", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Ops", note: "n" });
+  const portal = (method: "GET" | "POST", url: string) => app.inject({ method, url, remoteAddress: "127.0.0.1", payload: method === "POST" ? {} : undefined,
+    headers: { host: "127.0.0.1:7700", ...(method === "POST" ? { "content-type": "application/json" } : {}) } });
+  const st = (await portal("GET", "/api/teams/status")).json();
+  assert.equal(st.enabled, true);
+  assert.equal(st.connected, true);
+  assert.equal(st.signed_in, true);
+  assert.deepEqual(st.selftest, { ok: false, failed: ["composer"] });
+  assert.ok(st.last_heartbeat_at && st.last_event_at);
+  assert.ok(st.subscriptions.some((x: any) => x.id === s.id));
+  assert.equal((await portal("POST", `/api/teams/subscriptions/${s.id}/cancel`)).json().ended_reason, "cancelled");
+  assert.ok(!(await portal("GET", "/api/teams/subscriptions")).json().subscriptions.some((x: any) => x.id === s.id));
+  assert.equal((await portal("POST", `/api/teams/subscriptions/nope/cancel`)).statusCode, 404);
+});
