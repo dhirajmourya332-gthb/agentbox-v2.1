@@ -42,6 +42,8 @@ function RailLink({ to, current, icon, children, className }: { to: Route; curre
     ? ["routines", "routine", "new-routine", "routine-run"].includes(current.name)
     : to.name === "group"
     ? (current.name === "group" || current.name === "group-settings") && current.id === to.id
+    : to.name === "integrations"
+    ? current.name === "integrations" || current.name === "teams"
     : to.name === "skills"
     ? skillsArea.includes(current.name)
     : to.name === "room"
@@ -199,7 +201,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
   // Hidden work that needs the owner is still counted, so a filter never hides a question.
   const hiddenIds = new Set(hidden.map((w) => w.root.id));
   const hiddenNeedsYou = new Set(attention.filter((i) => needsOwner(i) && i.room_id && hiddenIds.has(i.room_id)).map((i) => i.room_id)).size;
-  const inConfigure = ["setup", "integrations", "repos", "skills", "skill", "new-skill", "draft"].includes(route.name);
+  const inConfigure = ["setup", "integrations", "teams", "repos", "skills", "skill", "new-skill", "draft"].includes(route.name);
   const inComputer = ["screen", "terminal", "system", "devices", "settings"].includes(route.name);
   const [showDone, setShowDone] = useRemembered("work.done", false);
   // Narrow screens: the rail is a drawer behind the burger. It closes on navigation and Escape.
