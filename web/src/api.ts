@@ -360,6 +360,23 @@ export type BenchStatus = {
   devices: { id: string; kind: string; description: string; manufacturer: string; vid: string; pid: string; port: number; url: string; dev: string | null; in_use: boolean }[];
 };
 
+/** The Teams bridge (server/src/teams.ts): the portal's view. */
+export type TeamsBridgeState = "off" | "connecting" | "offline" | "signed_out" | "selftest_failing" | "healthy";
+export type TeamsSubscription = {
+  id: string; instance: { id: string; name: string | null; label: string | null }; target: "agent" | "group"; group?: { id: string; name: string };
+  filters: { chat: string | null; from: string | null; mentions: string | null; contains: string | null };
+  note: string; created_at: string; expires_at: string; ended_at?: string; end_reason?: string | null; last_match_at?: string; match_count: number;
+  status: "active" | "paused" | "ended"; paused_by?: "agentbox" | { id: string; name: string };
+};
+export type TeamsStatus = {
+  enabled: boolean; state: TeamsBridgeState; account: string | null; connected: boolean; last_heartbeat_at: string | null; last_event_at: string | null;
+  signed_in: boolean; selftest: { ok: boolean; at?: string; failed: { name: string; detail: string }[] } | null; subscriptions: TeamsSubscription[];
+};
+export type TeamsMessage = {
+  id: string; direction: "in" | "out"; chat_title: string; sender?: string; text: string; ts: string; status: string;
+  sent_by?: { id: string; name: string; label: string | null } | null; error?: string;
+};
+
 /** The owner's settings (server/src/settings.ts). */
 export type UsageCat = "routines" | "groups" | "workspaces" | "rooms" | "setup";
 export type UsageDetail = { input: number; output: number; cache_read: number; cache_write: number };
@@ -607,6 +624,10 @@ export const api = {
   integrations: () => call<{ integrations: Integration[]; setup_role_id: string | null; error: string | null }>("GET", "/api/integrations"),
   integration: (id: string) => call<Integration>("GET", `/api/integrations/${id}`),
   setIntegrationRoles: (id: string, roles: string[]) => call<{ roles: string[] }>("PUT", `/api/integrations/${id}/roles`, { roles }),
+  teamsStatus: () => call<TeamsStatus>("GET", "/api/teams/status"),
+  teamsSubscriptions: () => call<{ subscriptions: TeamsSubscription[] }>("GET", "/api/teams/subscriptions"),
+  cancelTeamsSubscription: (id: string) => call<{ ok: boolean }>("DELETE", `/api/teams/subscriptions/${id}`),
+  teamsMessages: (limit = 20) => call<{ messages: TeamsMessage[] }>("GET", `/api/teams/messages?limit=${limit}`),
   benchStatus: () => call<BenchStatus>("GET", "/api/bench/status"),
   benchTest: () => call<{ ok: boolean; steps: { name: string; ok: boolean; detail: string }[]; status: BenchStatus }>("POST", "/api/bench/test", {}),
   integrationTask: (id: string, action: "connect" | "reconnect" | "disconnect") =>

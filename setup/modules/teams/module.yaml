@@ -2,8 +2,40 @@ id: teams
 kind: integration
 category: chat
 title: Microsoft Teams
-description: Agents read and post in your Teams channels (coming soon)
-available: false            # a catalog entry only: shown as "coming soon", can't be connected yet
+description: Agents post in your Teams chats as you and are woken when a message they subscribed to arrives. A small browser extension in the shared Chromium reads and types in the Teams web page; no Microsoft admin consent, app registration or inbound ports.
+available: true
 optional: true
-depends: [core]
-steps: []
+depends: [core, display]
+instructions:
+  summary: |
+    Microsoft Teams: agents post as the owner (no bot marker) and subscribe to chats with the teams_* tools (teams_subscribe, teams_send, teams_read, teams_chats). A browser extension drives the Teams page in its own window of the shared Chromium. Never close, navigate or type in that Teams window yourself. Use the teams skill.
+  file: instructions.md
+skills: [teams]
+default_roles: [tech-lead]
+revoke: |
+  Turn it off in Integrations (or `sudo agentbox integration disconnect teams`): the extension is removed from the
+  shared Chromium and Chromium restarts without it; your Teams sign-in and the browser profile are not touched.
+  To drop the bridge secret too, delete `$(agentbox config get paths.secrets)/teams-bridge.secret` on the VM
+  (a new one is made the next time it's turned on). Messages agents already posted stay in Teams.
+steps:
+  - id: install
+    title: Install the Teams bridge extension and load it in the shared Chromium
+    run: install.sh
+    check: "test -f \"$HOME/.agentbox/teams-bridge-ext/manifest.json\" && test -s \"$(agentbox config get paths.secrets)/teams-bridge.secret\""
+  - id: configure
+    title: Chromium runs with the extension
+    run: configure.sh
+    check: "pgrep -af '[-]-load-extension=' | grep -q teams-bridge-ext"
+  - id: signin
+    title: Open Teams in the Teams window and sign in if asked
+    human: true
+    instructions: |
+      The extension keeps one Teams window open in the shared browser (on the screen). Open the agentbox screen
+      and, if that window shows a Microsoft sign-in, sign in with the account agents should post as (the same
+      account you use in Teams). The check passes when the bridge reports a signed-in Teams. If you already use
+      Teams in the shared browser you're signed in and nothing is needed.
+    check: "agentbox-teams-check"
+  - id: verify
+    title: The bridge is connected and Teams is signed in
+    run: verify.sh
+    check: "agentbox-teams-check"

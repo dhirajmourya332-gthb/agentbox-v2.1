@@ -1,0 +1,91 @@
+"""The teams module's scripts and the Chromium launcher, against temp dirs (no real Chromium, no systemd).
+
+  python3 setup/modules/teams/test/test_teams_module.py
+install/disable need root: the test uses passwordless sudo and skips if there is none.
+"""
+import json, os, stat, subprocess, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MOD = os.path.join(HERE, "..")
+LAUNCHER = os.path.join(MOD, "..", "display", "bin", "agentbox-chromium")
+USER = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+HAVE_SUDO = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 or os.geteuid() == 0
+
+
+def root(script, env):
+    base = ["sudo", "-n", "env"] if os.geteuid() != 0 else ["env"]
+    return subprocess.run(base + [f"{k}={v}" for k, v in env.items()] + ["bash", os.path.join(MOD, script)], capture_output=True, text=True)
+
+
+@unittest.skipUnless(HAVE_SUDO, "needs root")
+class Module(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="teams-mod-")
+        os.chmod(self.tmp, 0o755)
+        self.home = os.path.join(self.tmp, "home"); os.makedirs(self.home)
+        self.env = {
+            "AGENTBOX_USER": USER, "AGENTBOX_HOME": self.home, "AGENTBOX_SRC": self.tmp,
+            "TEAMS_EXT_DIR": os.path.join(self.home, ".agentbox/teams-bridge-ext"),
+            "TEAMS_SECRETS_DIR": os.path.join(self.tmp, "secrets"), "TEAMS_PORTAL_PORT": "7700",
+            "TEAMS_BIN_DIR": os.path.join(self.tmp, "bin"), "TEAMS_SKIP_RESTART": "1",
+        }
+        os.makedirs(self.env["TEAMS_BIN_DIR"])
+        self.ext = self.env["TEAMS_EXT_DIR"]
+        self.secret = os.path.join(self.env["TEAMS_SECRETS_DIR"], "teams-bridge.secret")
+
+    def tearDown(self):
+        subprocess.run(["sudo", "-n", "rm", "-rf", self.tmp])
+
+    def mode(self, p): return stat.S_IMODE(os.stat(p).st_mode)
+
+    def test_install_writes_extension_secret_and_config(self):
+        r = root("install.sh", self.env); self.assertEqual(r.returncode, 0, r.stderr)
+        for f in ["manifest.json", "selectors.js", "content.js", "background.js", "config.json"]:
+            self.assertTrue(os.path.isfile(os.path.join(self.ext, f)), f)
+        self.assertEqual(self.mode(self.secret), 0o600)
+        self.assertEqual(self.mode(os.path.join(self.ext, "config.json")), 0o600)
+        secret = open(self.secret).read().strip()
+        self.assertGreaterEqual(len(secret), 32)
+        cfg = json.load(open(os.path.join(self.ext, "config.json")))
+        self.assertEqual(cfg, {"url": "http://127.0.0.1:7700", "secret": secret})
+        self.assertNotIn(secret, r.stdout + r.stderr)  # never printed
+        self.assertTrue(os.access(os.path.join(self.env["TEAMS_BIN_DIR"], "agentbox-chromium"), os.X_OK))
+        # re-run: same secret, still fine
+        self.assertEqual(root("install.sh", self.env).returncode, 0)
+        self.assertEqual(open(self.secret).read().strip(), secret)
+
+    def test_configure_needs_the_extension_and_disable_removes_it_but_keeps_the_secret(self):
+        self.assertNotEqual(root("configure.sh", self.env).returncode, 0)
+        root("install.sh", self.env)
+        self.assertEqual(root("configure.sh", self.env).returncode, 0)
+        r = root("disable.sh", self.env); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(self.ext))
+        self.assertTrue(os.path.exists(self.secret))
+        self.assertEqual(root("disable.sh", self.env).returncode, 0)  # idempotent
+
+    def test_launcher_adds_the_extension_only_while_it_is_installed(self):
+        chrome_dir = os.path.join(self.home, ".cache/ms-playwright/chromium-1/chrome-linux")
+        os.makedirs(chrome_dir)
+        fake = os.path.join(chrome_dir, "chrome")
+        open(fake, "w").write('#!/bin/sh\nprintf "%s\\n" "$@"\n'); os.chmod(fake, 0o755)
+        env = {**os.environ, "HOME": self.home, "AGENTBOX_TEAMS_EXT": self.ext}
+        run = lambda: subprocess.run(["bash", LAUNCHER], env=env, capture_output=True, text=True).stdout.split("\n")
+        off = run()
+        self.assertFalse(any(a.startswith("--load-extension") for a in off))
+        self.assertIn(f"--user-data-dir={self.home}/.agentbox/chrome-profile", off)
+        root("install.sh", self.env)
+        on = run()
+        self.assertIn(f"--load-extension={self.ext}", on)
+        for flag in ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"]:
+            self.assertIn(flag, on)
+        self.assertEqual([a for a in on if a not in off], [f"--load-extension={self.ext}", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"])
+        root("disable.sh", self.env)
+        self.assertEqual(run(), off)
+
+    def test_verify_fails_when_not_installed(self):
+        r = subprocess.run(["bash", os.path.join(MOD, "verify.sh")], env={**os.environ, **self.env}, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

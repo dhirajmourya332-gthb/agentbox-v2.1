@@ -6,7 +6,7 @@ idempotent scripts. There are two kinds (docs/V2-ARCHITECTURE.md § 10):
 | Kind | Which | Set up by | Managed with |
 |---|---|---|---|
 | **base** (`kind: base`) | `core`, `claude`, `access`, `display`, `terminal` | the setup guide's first run, the same for everyone | `agentbox module …` |
-| **integration** (`kind: integration`) | everything else: `github`, `gitlab`, `bitbucket`, `aws`, `gcp`, `azure`, `kubernetes`, `db-tunnel`, `env-files`, `voice`, `mobile`, `mobile-app`, `push` (and `teams`, `slack`: coming soon) | the portal's setup agent, after the first run | `agentbox integration …` |
+| **integration** (`kind: integration`) | everything else: `github`, `gitlab`, `bitbucket`, `aws`, `gcp`, `azure`, `kubernetes`, `db-tunnel`, `env-files`, `voice`, `mobile`, `mobile-app`, `push`, `onshape`, `teams` (and `slack`: coming soon) | the portal's setup agent, after the first run | `agentbox integration …` |
 
 The same manifests drive the guide's roadmap (base only), the portal's Integrations page and setup
 agent, and `agentbox status`. An integration that isn't connected installs nothing, asks for

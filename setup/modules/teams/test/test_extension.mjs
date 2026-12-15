@@ -1,0 +1,169 @@
+// End to end, no real Teams and no real agentbox: the real extension in a throwaway Chromium profile, a fixture
+// page with the Teams DOM landmarks (fixture_teams.mjs) and a stub of the bridge routes (stub_bridge.mjs).
+//   node setup/modules/teams/test/test_extension.mjs        (headless; needs the Playwright Chromium)
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import { fileURLToPath } from "node:url";
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { startStub } from "./stub_bridge.mjs";
+import { page } from "./fixture_teams.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SECRET = "test-secret-not-real";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms = 8000, what = "condition") {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error("timed out waiting for " + what); await sleep(100); }
+}
+
+let stub, fixture, chrome, tmp, port, ws, msgId = 0, now = Date.now();
+const pending = new Map();
+const cdp = (method, params = {}, sessionId) => new Promise((res, rej) => {
+  const id = ++msgId; pending.set(id, { res, rej });
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+});
+let session;
+const evalPage = async (expr) => {
+  const r = await cdp("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, session);
+  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 300));
+  return r.result.value;
+};
+const fx = (expr) => evalPage(`window.__fx.${expr}`);
+
+before(async () => {
+  const bin = fs.readdirSync(path.join(os.homedir(), ".cache/ms-playwright")).filter((d) => d.startsWith("chromium-")).sort().pop();
+  const chromeBin = fs.globSync(path.join(os.homedir(), ".cache/ms-playwright", bin, "chrome-linux*/chrome"))[0];
+  stub = await startStub({ secret: SECRET });
+  fixture = http.createServer((req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end(page({ now })); });
+  await new Promise((r) => fixture.listen(0, "127.0.0.1", r));
+  port = fixture.address().port;
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "teams-ext-test-"));
+  // the extension as install.sh lays it out, plus config.json; the manifest also matches the fixture host
+  const ext = path.join(tmp, "ext"); fs.mkdirSync(ext);
+  for (const f of ["manifest.json", "selectors.js", "content.js", "background.js"]) fs.copyFileSync(path.join(HERE, "..", "extension", f), path.join(ext, f));
+  const man = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8"));
+  man.content_scripts[0].matches.push("http://127.0.0.1/*");
+  fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify(man));
+  fs.writeFileSync(path.join(ext, "config.json"), JSON.stringify({ url: stub.url, secret: SECRET, teams_url: `http://127.0.0.1:${port}/v2/`, selftest_every_ms: 1500 }));
+  chrome = spawn(chromeBin, ["--headless=new", "--no-sandbox", `--user-data-dir=${path.join(tmp, "profile")}`, `--load-extension=${ext}`, "--remote-debugging-port=0", "--no-first-run", "about:blank"], { stdio: "ignore" });
+  const portFile = path.join(tmp, "profile", "DevToolsActivePort");
+  await until(() => fs.existsSync(portFile), 15000, "chromium to start");
+  const [dport, dpath] = fs.readFileSync(portFile, "utf8").trim().split("\n");
+  ws = new WebSocket(`ws://127.0.0.1:${dport}${dpath}`);
+  await new Promise((r) => (ws.onopen = r));
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); const p = pending.get(m.id); if (p) { pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } };
+  // the extension's worker opens its own window on the fixture; attach to that page
+  const target = await until(async () => (await cdp("Target.getTargets")).targetInfos.find((t) => t.type === "page" && t.url.includes(`:${port}/v2/`)), 15000, "the extension to open the Teams window");
+  session = (await cdp("Target.attachToTarget", { targetId: target.targetId, flatten: true })).sessionId;
+});
+
+after(async () => {
+  if (process.env.DEBUG_TEAMS_TEST) {
+    console.log("DEBUG heartbeats", stub.heartbeats.length, "last", JSON.stringify(stub.heartbeats.slice(-1)[0])?.slice(0, 200), "results", JSON.stringify(stub.results), "outbox left", stub.outbox.length);
+    console.log("DEBUG fx", JSON.stringify(await fx("state()").catch((e) => "ERR " + e.message)), await evalPage(`document.getElementById("title").textContent + "|" + document.getElementById("rail").innerHTML.slice(0,600)`).catch((e) => "ERR " + e.message));
+    console.log("DEBUG log", JSON.stringify(await fx("log").catch((e) => "ERR " + e.message)));
+    console.log("DEBUG editor", await evalPage(`document.getElementById("editor").innerHTML`).catch((e) => "ERR " + e.message));
+  }
+  try { ws?.close(); } catch {}
+  if (chrome) { const gone = new Promise((r) => chrome.once("exit", r)); chrome.kill(); await Promise.race([gone, sleep(5000)]); }
+  await stub?.close(); fixture?.close();
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+test("the heartbeat reports signed_in, the chat list and a passing self-test; the secret is required", async () => {
+  const hb = await until(() => stub.heartbeats.find((h) => h.signed_in && h.chats.length === 3), 40000, "a heartbeat");
+  assert.equal(hb.chats[0].chat_id, "19:aaa@thread.v2");
+  assert.deepEqual(hb.chats.map((c) => c.chat_kind), ["chat", "chat", "dm"]);
+  const st = await until(() => stub.heartbeats.find((h) => h.selftest), 20000, "the self-test");
+  assert.equal(st.selftest.ok, true); assert.deepEqual(st.selftest.failed, []); assert.ok(Date.now() - Date.parse(st.selftest.at) < 60000);
+  assert.equal(hb.account, "Dhiraj Kumar Mourya");
+  assert.equal(stub.badAuth, 0);
+});
+
+test("an old message isn't reported; a new one in the open chat arrives within 5 s, with the owner's mention", async () => {
+  await sleep(1500);
+  assert.equal(stub.events.length, 0, "history before the first run must not be reported");
+  const t0 = Date.now();
+  await fx(`incoming("19:aaa@thread.v2", "Allwin N", "hi " + window.__fx.mention("Dhiraj  Kumar Mourya", true) + " please look")`);
+  const ev = await until(() => stub.events[0], 5000, "the event");
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(ev.chat_id, "19:aaa@thread.v2");
+  assert.equal(ev.chat_title, "Test Chat");
+  assert.equal(ev.chat_kind, "chat");
+  assert.equal(ev.sender, "Allwin N");
+  assert.match(ev.text, /hi Dhiraj Kumar Mourya please look/);
+  assert.deepEqual(ev.mentions, ["Dhiraj Kumar Mourya"]);
+  assert.match(ev.ts, /^\d{4}-\d\d-\d\dT/);
+});
+
+test("a re-render of the same DOM doesn't send duplicates", async () => {
+  const n = stub.events.length;
+  await fx("rerender()"); await sleep(600); await fx("rerender()"); await sleep(1500);
+  assert.equal(stub.events.length, n);
+});
+
+test("a message in a chat that isn't open is picked up within 5 s, and the view goes back", async () => {
+  const t0 = Date.now();
+  await fx(`incoming("19:bbb@thread.v2", "Priya Shah", "hello from the other chat")`);
+  const ev = await until(() => stub.events.find((e) => e.chat_id === "19:bbb@thread.v2"), 5000, "the event from the unopened chat");
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(ev.sender, "Priya Shah");
+  await until(async () => (await fx("state()")).open === "19:aaa@thread.v2", 5000, "returning to the first chat");
+});
+
+test("a send with two @mentions is typed, mentioned for real, posted in the right chat and reported", async () => {
+  if (process.env.DEBUG_TEAMS_TEST) console.log("DIAG", JSON.stringify(await evalPage(`(()=>{const e=document.getElementById('editor');e.focus();const r=[document.hasFocus(), document.activeElement===e, document.execCommand('insertText',false,'zz'), e.innerHTML];e.innerHTML='';return r})()`)));
+  const t0 = Date.now();
+  stub.queue({ id: "o1", chat_id: "19:bbb@thread.v2", chat_title: "Other Group", text: "ping @Allwin N and @Priya Shah: build is green", mentions: ["Allwin N", "Priya Shah"] });
+  const r = await until(() => stub.results.find((x) => x.id === "o1"), 10000, "the result");
+  if (process.env.DEBUG_TEAMS_TEST) console.log("DEBUG5", JSON.stringify(await evalPage(`JSON.stringify({ed: document.getElementById("editor").innerHTML, log: window.__fx.log, picker: document.getElementById("picker").outerHTML})`)));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(Date.now() - t0 < 10000);
+  const last = await fx(`lastMessage("19:bbb@thread.v2")`);
+  assert.equal(last.mid, r.message_id);
+  assert.match(last.html, /ping <span itemtype="http:\/\/schema.skype.com\/Mention"[^>]*>Allwin N<\/span>(&nbsp;)? and <span itemtype="http:\/\/schema.skype.com\/Mention"[^>]*>Priya Shah<\/span>(&nbsp;)?: build is green/);
+  await sleep(1500);
+  assert.equal(stub.events.filter((e) => e.text.includes("build is green")).length, 0, "our own message must not come back as an event");
+});
+
+test("errors: unknown chat, unknown person, ambiguous person, a draft in the box", async () => {
+  stub.queue({ id: "e1", chat_title: "No Such Chat", text: "x", mentions: [] });
+  stub.queue({ id: "e2", chat_id: "19:aaa@thread.v2", text: "hey @Nobody Here", mentions: ["Nobody Here"] });
+  stub.queue({ id: "e3", chat_id: "19:aaa@thread.v2", text: "hey @Sam Lee", mentions: ["Sam Lee"] });
+  for (const id of ["e1", "e2", "e3"]) await until(() => stub.results.find((x) => x.id === id), 15000, "result " + id);
+  const by = (id) => stub.results.find((x) => x.id === id);
+  assert.equal(by("e1").ok, false); assert.match(by("e1").error, /unknown chat/);
+  assert.equal(by("e2").ok, false); assert.match(by("e2").error, /no one/);
+  assert.equal(by("e3").ok, false); assert.match(by("e3").error, /matches 2 people/);
+  const posted = await fx(`state()`);
+  assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, 2, "failed sends must not post anything");
+  assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "a failed send must clear what it typed");
+  // the owner's own draft in the compose box is never overwritten
+  await evalPage(`document.getElementById("editor").textContent = "my own draft"`);
+  stub.queue({ id: "e4", chat_id: "19:aaa@thread.v2", text: "x", mentions: [] });
+  const r = await until(() => stub.results.find((x) => x.id === "e4"), 10000, "result e4");
+  assert.equal(r.ok, false); assert.match(r.error, /draft/);
+  await evalPage(`document.getElementById("editor").innerHTML = ""`);
+});
+
+test("a broken selector shows up in the heartbeat's self-test", async () => {
+  await fx("breakSelector()");
+  const hb = await until(() => stub.heartbeats.find((h) => h.selftest && !h.selftest.ok), 20000, "a failing self-test");
+  const f = hb.selftest.failed.find((x) => x.name === "send button");
+  assert.ok(f && f.detail.includes("sendMessageCommands-send"), JSON.stringify(hb.selftest));
+});
+
+test("after sign-out the heartbeat says signed_in:false", async () => {
+  await fx("signOut()");
+  const hb = await until(() => stub.heartbeats.slice(-3).find((h) => h.signed_in === false), 40000, "signed_in:false");
+  assert.equal(hb.signed_in, false);
+});
+
+test("the secret never appears in anything the extension sent", () => {
+  const all = JSON.stringify([stub.events, stub.heartbeats, stub.results]);
+  assert.ok(!all.includes(SECRET));
+});

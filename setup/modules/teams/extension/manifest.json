@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "agentbox Teams bridge",
+  "version": "0.1.0",
+  "description": "Lets agentbox read and post Microsoft Teams messages through the page's own DOM. Talks only to agentbox on this computer (127.0.0.1).",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["alarms", "debugger", "storage", "tabs"],
+  "host_permissions": [
+    "https://teams.microsoft.com/*",
+    "https://teams.cloud.microsoft/*",
+    "http://127.0.0.1/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*"],
+      "js": ["selectors.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

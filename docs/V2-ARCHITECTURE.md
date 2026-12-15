@@ -281,7 +281,7 @@ default_roles: [tech-lead, coder, security, devops]         # proposed mapping; 
   - database: `db-tunnel`;
   - extras: `env-files`, `voice`, `mobile`, `mobile-app`, `push`.
 
-  `gitlab`, `bitbucket`, `gcp` and `azure` are **real but minimal**: install the official CLI, a login gate, a read-only check, and an instructions template. `teams` and `slack` are listed as "coming soon" (backlog).
+  `gitlab`, `bitbucket`, `gcp` and `azure` are **real but minimal**: install the official CLI, a login gate, a read-only check, and an instructions template. `slack` is listed as "coming soon" (backlog); `teams` is a browser extension in the shared Chromium (setup/modules/teams).
 - **States:** `available` → `connecting` → `connected` → `error` / `disconnected`.
   - Connected = every check green and the settings saved.
   - Disconnect removes the rendered instructions, unmaps the skills and runs `disable.sh` if present. Credentials are left alone; the owner is told how to revoke them.
@@ -325,7 +325,7 @@ A catalog grouped by category. Each card shows: status, the connected account an
 ## Changes (integrations workstream)
 Details in docs/MODULES.md (format, CLI, the `status --json` shape) and docs/GUIDE.md.
 - **Manifests:** every module has `kind: base|integration`. Integration extras beyond § 10.2:
-  `available: false` (a catalog entry only: `teams`, `slack`), `account` (a read-only command printing
+  `available: false` (a catalog entry only: `slack`), `account` (a read-only command printing
   the connected account, for the portal's card), `revoke` (printed on disconnect). Settings entries
   have `type` (string, list, boolean, number, enum via `options`), `default`, `pattern`, `example`.
 - **Templates:** `{{key}}`, `{{#key}}…{{/key}}` (repeats over a list), `{{^key}}…{{/key}}`, plus

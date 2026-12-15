@@ -61,6 +61,8 @@ export type AccessOptions = {
    * /setup/* is proxied to the guide with it as X-Agentbox-Guide-Proxy; absent: /setup/ is a 503.
    */
   guideProxyTokenFile?: string;
+  /** The Teams bridge secret (<secrets>/teams-bridge.secret, 0600). Absent or unreadable: every bridge request is a 401. */
+  teamsBridgeSecretFile?: string;
 };
 
 export const SESSION_TTL_MS = 8 * 60 * 60_000;
@@ -70,6 +72,10 @@ const JWKS_TTL_MS = 60 * 60_000;
 const JWKS_MIN_REFRESH_MS = 30_000;
 const MAX_JWT = 8192;
 export const LOCAL_TOKEN_HEADER = "x-agentbox-local-token";
+/** The Teams bridge (teams.ts): the only routes that accept the browser extension's Origin. */
+export const TEAMS_BRIDGE_HEADER = "x-agentbox-teams-bridge";
+export const TEAMS_BRIDGE_PREFIX = "/api/teams/bridge/";
+const EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 const SECURE_COOKIE = "__Host-agentbox_session";
 
 // --- helpers ------------------------------------------------------------------------------------
@@ -386,6 +392,32 @@ export function createAccess(opts: AccessOptions = {}) {
     return { ok: true, identity: presented, setCookie: cookie(s.id, Math.floor(SESSION_TTL_MS / 1000)) };
   }
 
+  /**
+   * The Teams bridge routes (/api/teams/bridge/*), instead of authorize(): a loopback peer talking to a
+   * loopback Host, the bridge secret in X-Agentbox-Teams-Bridge (constant-time compare), and no Origin or
+   * the extension's chrome-extension:// one. It grants nothing outside those routes; the caller (guardApi)
+   * uses it only when both the URL and the matched route are under TEAMS_BRIDGE_PREFIX.
+   */
+  function authorizeBridge(req: RequestLike): Decision {
+    if (!isLoopbackPeer(req.remoteAddress) || !LOOPBACK_NAME.test(String(header(req.headers, "host") ?? ""))) {
+      return { ok: false, code: 403, error: "The Teams bridge is loopback only" };
+    }
+    const secret = readSecretLine(opts.teamsBridgeSecretFile);
+    const given = header(req.headers, TEAMS_BRIDGE_HEADER);
+    if (!secret || typeof given !== "string" || !safeEqual(given, secret)) return { ok: false, code: 401, error: "Bridge secret missing or wrong" };
+    const origin = req.headers.origin;
+    if (origin !== undefined && !(typeof origin === "string" && EXTENSION_ORIGIN.test(origin))) {
+      return { ok: false, code: 403, error: "Cross-origin request refused" };
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+      const len = Number(header(req.headers, "content-length") ?? 0);
+      if ((len > 0 || req.headers["transfer-encoding"] !== undefined) && !/^application\/json(\s*;|$)/i.test(String(header(req.headers, "content-type") ?? ""))) {
+        return { ok: false, code: 415, error: "Send JSON" };
+      }
+    }
+    return { ok: true, identity: { kind: "local" } };
+  }
+
   function logout(req: RequestLike) {
     sessions.delete(parseCookies(header(req.headers, "cookie")).get(cookieName));
     return {
@@ -400,7 +432,7 @@ export function createAccess(opts: AccessOptions = {}) {
   };
 
   return {
-    mode, host, problem, sessions, authorize, logout,
+    mode, host, problem, sessions, authorize, authorizeBridge, logout,
     localToken: () => localToken,
     ports: cfg.ports,
     upstreamHost: opts.upstreamHost ?? "127.0.0.1",

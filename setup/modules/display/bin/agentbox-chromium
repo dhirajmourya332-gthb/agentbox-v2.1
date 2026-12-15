@@ -12,7 +12,22 @@ fi
 # The VM is the sandbox; Ubuntu 24.04's AppArmor blocks Chromium's userns sandbox.
 # No GPU here, and Chromium no longer falls back to software WebGL by itself: SwiftShader
 # gives WebGL/WebGL2 to 3D pages (Onshape, CAD and STL viewers).
+# The Teams bridge extension (setup/modules/teams): present only while that integration is on (its
+# install.sh puts it there, its disable.sh removes it). Loading it also needs the three flags that keep the
+# Teams window's page running when nobody is looking at it. Everything else stays as it is.
+ext="${AGENTBOX_TEAMS_EXT:-$HOME/.agentbox/teams-bridge-ext}"
+extra=()
+if [ -f "$ext/manifest.json" ] && [ -s "$ext/config.json" ]; then
+  extra=(
+    "--load-extension=$ext"
+    --disable-background-timer-throttling
+    --disable-renderer-backgrounding
+    --disable-backgrounding-occluded-windows
+  )
+fi
+
 exec "$bin" \
+  "${extra[@]}" \
   --no-sandbox \
   --use-angle=swiftshader \
   --enable-unsafe-swiftshader \

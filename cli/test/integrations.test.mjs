@@ -146,7 +146,7 @@ describe("the real manifests", () => {
   test("the catalog", () => {
     const ids = ints.map((m) => m.id).sort();
     for (const id of ["github", "gitlab", "bitbucket", "aws", "gcp", "azure", "kubernetes", "db-tunnel", "env-files", "voice", "mobile", "mobile-app", "push", "teams", "slack"]) assert.ok(ids.includes(id), id);
-    assert.deepEqual(ints.filter((m) => m.available === false).map((m) => m.id).sort(), ["slack", "teams"]);
+    assert.deepEqual(ints.filter((m) => m.available === false).map((m) => m.id).sort(), ["slack"]);
   });
   for (const raw of ints) {
     test(`${raw.id}: valid, and its templates render with no settings and with examples`, () => {
