@@ -73,7 +73,7 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
   };
   // Teams: while the bridge needs attention, its derived state overrides the catalog badge (a dead window mustn't read "Connected").
   const teams = useTeamsStatus(it.id === "teams" && it.available && it.state !== "available" && it.state !== "disconnected");
-  const override = it.id === "teams" && it.state === "connected" && teams.health && ["offline", "signed_out", "selftest_failing"].includes(teams.health.state) ? teams.health : null;
+  const override = it.id === "teams" && it.state === "connected" && teams.health && ["connecting", "offline", "signed_out", "selftest_failing"].includes(teams.health.state) ? teams.health : null;
   const st = override?.step ?? STATE_STEP[it.state];
   const stateLabel = override?.label ?? STATE_LABEL[it.state];
   return (

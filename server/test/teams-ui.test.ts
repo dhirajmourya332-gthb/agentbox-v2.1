@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agoText, endReasonText, filterSummary, pausedText, sendErrorText, teamsHealth } from "../../web/src/teamsView.ts";
+import { agoText, endReasonText, filterSummary, noteTitle, pausedText, sendErrorText, teamsHealth } from "../../web/src/teamsView.ts";
 
 const NOW = Date.parse("2026-12-15T12:00:00Z");
 const st = (o: any = {}) => ({ enabled: true, state: "healthy", account: "Dhiraj", connected: true, last_heartbeat_at: "2026-12-15T11:59:30Z", last_event_at: "2026-12-15T11:58:00Z", signed_in: true, selftest: null, subscriptions: [], ...o });
@@ -48,4 +48,13 @@ test("failed-send errors in plain words", () => {
   assert.equal(sendErrorText('mention not found: "Ravi"'), "couldn't find @Ravi");
   assert.equal(sendErrorText("chat not found: Ops"), "chat not found");
   assert.equal(sendErrorText("timeout: the extension didn't pick it up"), "Teams didn't confirm in 2 min");
+});
+
+test("noteTitle cuts long notes at a word with an ellipsis", () => {
+  assert.deepEqual(noteTitle("Watch for @mentions\nsecond line"), { short: "Watch for @mentions", full: "Watch for @mentions" });
+  const long = "Watch the release chat for anything about the staging deploy and tell me when someone mentions a rollback or a failed migration in any thread";
+  const t = noteTitle(long, 60);
+  assert.equal(t.full, long);
+  assert.match(t.short, /…$/); assert.ok(t.short.length <= 61);
+  assert.ok(long.startsWith(t.short.slice(0, -1)) && long[t.short.length - 1] === " ");
 });

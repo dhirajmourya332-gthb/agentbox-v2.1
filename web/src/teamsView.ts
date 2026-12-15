@@ -69,3 +69,12 @@ export function sendErrorText(error: string | null | undefined): string {
 
 export const pausedText = (s: Pick<TeamsSubscription, "paused_by">) =>
   !s.paused_by ? "Paused" : s.paused_by === "agentbox" ? "Paused with agentbox" : `Paused with #${s.paused_by.name}`;
+
+/** A subscription note's first line, cut at a word boundary with "…" when long; `full` is for the tooltip. */
+export function noteTitle(note: string, max = 120): { short: string; full: string } {
+  const full = note.split("\n")[0].trim();
+  if (full.length <= max) return { short: full, full };
+  const cut = full.slice(0, max);
+  const sp = cut.lastIndexOf(" ");
+  return { short: `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,.;:]+$/, "")}…`, full };
+}

@@ -3,7 +3,7 @@ import { api, type Integration, type TeamsMessage, type TeamsStatus, type TeamsS
 import { useStore } from "../store.tsx";
 import { Avatar, relTime } from "../components/ui.tsx";
 import { STEP_ICON } from "../components/Setup.tsx";
-import { agoText, endReasonText, filterSummary, pausedText, sendErrorText, teamsHealth, type TeamsHealth } from "../teamsView.ts";
+import { agoText, endReasonText, filterSummary, noteTitle, pausedText, sendErrorText, teamsHealth, type TeamsHealth } from "../teamsView.ts";
 
 /** The Teams bridge in the portal (ux spec #40): the card's panel, and the #/integrations/teams page. */
 
@@ -29,7 +29,7 @@ export function useTeamsStatus(on = true) {
 
 function HealthLine({ h, loading }: { h: TeamsHealth | null; loading: boolean }) {
   return (
-    <div className="bench-line" role="status">
+    <div className={`bench-line${h?.tone ? ` tone-${h.tone}` : ""}`} role="status">
       {h ? <span className="sc-icon" aria-hidden="true">{STEP_ICON[h.step]}</span> : <span className="dot" aria-hidden="true" />}
       <span>{h ? h.line : loading ? <span className="hint">Checking Teams…</span> : null}</span>
     </div>
@@ -43,16 +43,14 @@ export function TeamsPanel({ it, st, subs, error, h }: { it: Integration; st: Te
   if (it.state === "available" || it.state === "disconnected") return null;
   if (!error && st && (st.state === "off" || (st.state === "connecting" && !st.last_heartbeat_at))) return null;
   return (
-    <div className="bench-panel teams-panel">
-      {error ? <div className="error-box">Couldn't read the Teams bridge status: {error}</div> : (
-        <>
-          <HealthLine h={h} loading={!st} />
-          {h?.detail && <div className="hint">{h.detail}</div>}
-          {st?.account && st.state !== "connecting" && <div className="hint">Posting as {st.account}</div>}
-          {st && <div className="hint">{live > 0 ? `${live} listening` : "Nothing listening"} · <a href="#/integrations/teams">View</a></div>}
-        </>
-      )}
-    </div>
+    error ? <div className="error-box">Couldn't read the Teams bridge status: {error}</div> : (
+      <div className="bench-panel teams-panel">
+        <HealthLine h={h} loading={!st} />
+        {h?.detail && <div className="hint">{h.detail}</div>}
+        {st?.account && st.state !== "connecting" && <div className="hint">Posting as {st.account}</div>}
+        {st && <div className="hint">{live > 0 ? `${live} listening` : "Nothing listening"} · <a href="#/integrations/teams">View</a></div>}
+      </div>
+    )
   );
 }
 
@@ -77,18 +75,19 @@ export function TeamsPage() {
         </div>
         <p className="lede">Agents read your Teams chats and post in them as you. Their messages look like yours: Teams shows no bot label.</p>
         {error && <div className="error-box" style={{ marginBottom: 16 }}>Couldn't read the Teams bridge status: {error}</div>}
-        <div className="bench-panel teams-panel" style={{ marginBottom: 16 }}>
+        {!error && <div className="bench-panel teams-panel" style={{ marginBottom: 16 }}>
           <HealthLine h={health} loading={!st && !error} />
           {health?.detail && <div className="hint">{health.detail}</div>}
-          {st?.account && !off && <div className="hint">Posting as {st.account}</div>}
+          {st?.account && !off && st.state !== "connecting" && <div className="hint">Posting as {st.account}</div>}
           {actError && <div className="error-box">{actError}</div>}
-          {(off || st?.state === "offline") && (
+          {(off || st?.state === "connecting" || st?.state === "offline") && (
             <div className="int-actions">
               {off && <button className="btn sm primary" disabled={busy} onClick={() => act("connect")}>Connect</button>}
+              {st?.state === "connecting" && <button className="btn sm" disabled={busy} onClick={() => act("connect")}>Continue setup</button>}
               {st?.state === "offline" && <button className="btn sm" disabled={busy} onClick={() => act("reconnect")}>Reconnect</button>}
             </div>
           )}
-        </div>
+        </div>}
         {st && !off && <Listening subs={subs} onChange={reload} />}
         {st && !off && <RecentMessages />}
       </div>
@@ -96,20 +95,22 @@ export function TeamsPage() {
   );
 }
 
-function CancelRow({ s, onDone, rowRef, onError }: { s: TeamsSubscription; onDone: () => void; rowRef: (el: HTMLButtonElement | null) => void; onError: (m: string | null) => void }) {
+function CancelRow({ s, onDone, rowRef, onError }: { s: TeamsSubscription; onDone: () => Promise<void>; rowRef: (el: HTMLButtonElement | null) => void; onError: (m: string | null) => void }) {
   const [busy, setBusy] = useState(false);
   const who = s.instance.name ?? "deleted";
   return (
-    <button ref={rowRef} className="btn sm ghost" disabled={busy} aria-label={`Cancel listening: ${s.note.split("\n")[0].slice(0, 60)} (${who})`}
+    <button ref={rowRef} className="btn sm ghost" aria-disabled={busy || undefined} aria-label={`Cancel listening: ${s.note.split("\n")[0].slice(0, 60)} (${who})`}
       onClick={async () => {
+        // aria-disabled, not disabled: a disabled button drops keyboard focus, and a failed cancel must keep it for the retry.
+        if (busy) return;
         setBusy(true); onError(null);
-        try { await api.cancelTeamsSubscription(s.id); onDone(); } catch (e: any) { onError(`Couldn't cancel: ${e.message}`); setBusy(false); }
+        try { await api.cancelTeamsSubscription(s.id); await onDone(); } catch (e: any) { onError(`Couldn't cancel: ${e.message}`); setBusy(false); }
       }}>Cancel</button>
   );
 }
 
 /** Live subscriptions (active and paused) with Cancel, and the last day's ended ones. */
-function Listening({ subs, onChange }: { subs: TeamsSubscription[]; onChange: () => void }) {
+function Listening({ subs, onChange }: { subs: TeamsSubscription[]; onChange: () => Promise<unknown> }) {
   const { agents } = useStore();
   const live = subs.filter((s) => s.status !== "ended");
   const ended = subs.filter((s) => s.status === "ended");
@@ -117,9 +118,12 @@ function Listening({ subs, onChange }: { subs: TeamsSubscription[]; onChange: ()
   const cancels = useRef<(HTMLButtonElement | null)[]>([]);
   const [error, setError] = useState<{ id: string; msg: string } | null>(null);
   // After a cancel, focus the next row's Cancel, or the heading when none is left.
-  const cancelled = (i: number) => {
-    onChange();
-    setTimeout(() => { const next = cancels.current.filter(Boolean).find((_, j) => j >= i) ?? null; (next && next.isConnected ? next : heading.current)?.focus(); }, 300);
+  // Only once the list has reloaded (and rendered): the cancelled row is gone by then, whatever the latency.
+  const cancelled = async (i: number) => {
+    await onChange();
+    await new Promise((r) => requestAnimationFrame(r));
+    const next = cancels.current.slice(i).find((el) => el && el.isConnected) ?? null;
+    (next ?? heading.current)?.focus();
   };
   const row = (s: TeamsSubscription, i?: number) => {
     const a = agents.find((x) => x.id === s.instance.id);
@@ -131,7 +135,7 @@ function Listening({ subs, onChange }: { subs: TeamsSubscription[]; onChange: ()
           <a className="routine-main" href={`#/agents/${s.instance.id}`}>
             {a && <Avatar name={a.name} color={a.color} size={24} />}
             <span className="routine-text">
-              <strong>{s.note.split("\n")[0].slice(0, 120) || "Listening to Teams"}</strong>
+              <strong title={noteTitle(s.note).full}>{noteTitle(s.note).short || "Listening to Teams"}</strong>
               <span className="hint">{s.target === "group" ? `${s.instance.name ?? "deleted"} ${who}` : who} · {filterSummary(s)}</span>
             </span>
           </a>
@@ -145,7 +149,7 @@ function Listening({ subs, onChange }: { subs: TeamsSubscription[]; onChange: ()
           </span>
           {!done && <CancelRow s={s} rowRef={(el) => { cancels.current[i ?? 0] = el; }} onDone={() => cancelled(i ?? 0)} onError={(m) => setError(m ? { id: s.id, msg: m } : null)} />}
         </div>
-        {error?.id === s.id && <div className="error-box">{error.msg}</div>}
+        {error?.id === s.id && <div className="error-box" role="alert">{error.msg}</div>}
       </div>
     );
   };
