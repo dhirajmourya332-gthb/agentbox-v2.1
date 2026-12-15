@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Exit 0 when the Teams bridge reported signed_in within the last 2 minutes (asks the local portal; read-only).
+set -euo pipefail
+agentbox api /api/teams/status 2>/dev/null | node -e '
+let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  try {
+    const j = JSON.parse(s);
+    const age = Date.now() - Date.parse(j.last_heartbeat_at || 0);
+    process.exit(j.enabled !== false && j.signed_in === true && age >= 0 && age < 120000 ? 0 : 1);
+  } catch { process.exit(1); }
+});'

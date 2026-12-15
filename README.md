@@ -184,7 +184,8 @@ connected installs nothing, asks for nothing, and agents don't hear about it.
 | | `mobile` | the phone gateway and Devices page (needs Tailscale) | apply the tailnet policy |
 | | `mobile-app` | build the Android app with EAS | `eas login` |
 | | `push` | push notifications (Firebase) | create a Firebase project |
-| chat | `teams`, `slack` | coming soon | |
+| chat | `teams` | agents post as you and are woken by Teams messages (a browser extension in the shared Chromium) | sign in to Teams on the screen |
+| | `slack` | coming soon | |
 
 How they're built, and how to add one: [docs/MODULES.md](docs/MODULES.md).
 
