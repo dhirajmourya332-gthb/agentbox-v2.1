@@ -1,5 +1,5 @@
 /**
- * Group and workspace sessions are compacted like routines' once a turn leaves them at COMPACT_AT_TOKENS: one queued
+ * Group and workspace sessions are compacted like routines' once a turn leaves them at the compaction size (settings): one queued
  * compact task on the thread the turn ran on, quiet (no group reply, mention, report, note in the group). In-process,
  * throwaway database, the SDK's query faked (no Claude is run).
  *
@@ -188,4 +188,26 @@ test("a compaction that leaves the session still large isn't repeated before a r
   await until(() => idle());
   assert.equal(compacts(inst.id).length, 1);
   assert.ok(!prompts[0].startsWith("/compact"));
+});
+
+test("the owner's compaction size applies at once: 60k compacts at 50k, not at the default", async () => {
+  const ST = await import("../src/settings.ts");
+  const RT = await import("../src/routines.ts");
+  const inst = A.spawnInstance(coder.id, { label: "setting", createdBy: "owner", asLead: true });
+  const thread = A.dmThreadOf(inst.id)!;
+  tokens = 60_000;
+  RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, inst.id));
+  assert.equal(compacts(inst.id).length, 0); // default 100k
+  ST.updateSettings({ compact_at_tokens: 50_000 });
+  try {
+    RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t2", prompt: "again", input: null });
+    await until(() => compacts(inst.id).length >= 1 && idle());
+    // Routines read the same setting for their "k tokens" due reason.
+    const r = { runs_since_compact: 0, last_compact_at: now(), created_at: now() };
+    const carrier = { ...inst, created_by: "routine:r1", context_tokens: 60_000 } as any;
+    assert.deepEqual(RT.compactionStatus(r, [carrier]).due, ["60k tokens"]);
+    ST.updateSettings({ compact_at_tokens: 100_000 });
+    assert.deepEqual(RT.compactionStatus(r, [carrier]).due, []);
+  } finally { ST.updateSettings({ compact_at_tokens: 100_000 }); }
 });

@@ -85,3 +85,28 @@ test("PUT /api/settings is the owner's: refused with the agents' local token", a
   assert.equal((await app.inject({ method: "GET", url: "/api/settings" })).json().show_group_workspaces, false);
   await app.close();
 });
+
+test("compact_at_tokens: default, validation, stored, and refused with the local token", async () => {
+  assert.equal(ST.compactAtTokens(), 100_000);
+  const v0 = ST.settingsView();
+  assert.deepEqual([v0.compact_at_tokens, v0.default_compact_at_tokens, v0.min_compact_at_tokens, v0.limit_compact_at_tokens], [100_000, 100_000, 20_000, 900_000]);
+  for (const bad of [19_999, 900_001, 50_000.5, "abc", "", null, true]) assert.throws(() => ST.updateSettings({ compact_at_tokens: bad }), /whole number of tokens from 20000 to 900000/);
+  assert.equal(ST.compactAtTokens(), 100_000);
+  assert.equal(ST.updateSettings({ compact_at_tokens: 50_000 }).compact_at_tokens, 50_000);
+  assert.equal(ST.compactAtTokens(), 50_000);
+  // An unreadable stored value falls back to the default.
+  run(`UPDATE settings SET value = 'x' WHERE key = 'compact_at_tokens'`);
+  assert.equal(ST.compactAtTokens(), 100_000);
+
+  const Fastify = (await import("fastify")).default;
+  const app = Fastify();
+  ST.registerSettingsRoutes(app);
+  app.setErrorHandler((e: any, _q, r) => r.status(e.statusCode ?? 500).send({ error: e.message }));
+  assert.equal((await app.inject({ method: "PUT", url: "/api/settings", headers: { "x-agentbox-local-token": "t" }, payload: { compact_at_tokens: 60_000 } })).statusCode, 403);
+  assert.equal((await app.inject({ method: "PUT", url: "/api/settings", payload: { compact_at_tokens: 5 } })).statusCode, 400);
+  const ok = await app.inject({ method: "PUT", url: "/api/settings", payload: { compact_at_tokens: 60_000 } });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.json().compact_at_tokens, 60_000);
+  assert.equal((await app.inject({ method: "GET", url: "/api/settings" })).json().compact_at_tokens, 60_000);
+  await app.close();
+});

@@ -381,7 +381,7 @@ export type UsageReport = {
   plan: { available: boolean; reason?: "api_key" | "pending" | "error"; checked_at: string | null; windows: UsagePlanWindow[] };
   plan_alert: { key: string; label: string; used_pct: number } | null;
 };
-export type Settings = { show_group_workspaces: boolean; usage_tracking: boolean; usage_plan_alert: { key: string; label: string; used_pct: number } | null; max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number };
+export type Settings = { show_group_workspaces: boolean; usage_tracking: boolean; usage_plan_alert: { key: string; label: string; used_pct: number } | null; max_live_tasks: number; default_max_live_tasks: number; min_live_tasks: number; limit_live_tasks: number; live_tasks: number; compact_at_tokens: number; default_compact_at_tokens: number; min_compact_at_tokens: number; limit_compact_at_tokens: number };
 
 /** An API error with what the server attached (409s from repos carry `detail`). */
 export class ApiError extends Error {
@@ -586,7 +586,7 @@ export const api = {
   // Device admin always sends a JSON body: the server requires it (it forces a CORS preflight).
   devices: () => call<{ pending: Device[]; active: Device[] }>("GET", "/api/devices"),
   settings: () => call<Settings>("GET", "/api/settings"),
-  saveSettings: (change: Partial<Pick<Settings, "max_live_tasks" | "show_group_workspaces" | "usage_tracking">>) => call<Settings>("PUT", "/api/settings", change),
+  saveSettings: (change: Partial<Pick<Settings, "max_live_tasks" | "compact_at_tokens" | "show_group_workspaces" | "usage_tracking">>) => call<Settings>("PUT", "/api/settings", change),
   newPairing: () => call<Pairing>("POST", "/api/devices/pairings", {}),
   cancelPairing: () => call("DELETE", "/api/devices/pairings", {}),
   approveDevice: (id: string) => call("POST", `/api/devices/${id}/approve`, {}),
