@@ -1,8 +1,7 @@
 // What compacts a conversation, shared by routines (routines.ts) and group / workspace sessions (runner.ts).
 import { rootOf, type Agent } from "./agents.ts";
 
-/** Compact when a conversation is this large: about half a 200k context window. */
-export const COMPACT_AT_TOKENS = 100_000;
+// The size that triggers compaction is the owner's setting: compactAtTokens() in settings.ts.
 
 export const ROUTINE_COMPACT_INSTRUCTIONS = `Keep what this routine needs next run: open PRs and issues and their state; alerts or items
 already fixed or deliberately skipped, and why; decisions taken and anything waiting on the owner;
