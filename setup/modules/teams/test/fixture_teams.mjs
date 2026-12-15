@@ -83,6 +83,7 @@ ed.addEventListener("input", () => {
   }
   picker.style.display = picker.children.length ? "block" : "none";
 });
+ed.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && picker.style.display !== "block") { e.preventDefault(); $("#send").onclick(); } });
 $("#send").onclick = () => {
   const c = chats.find((x) => x.id === open); if (!c || !ed.textContent.trim()) return;
   const html = ed.innerHTML.replace(/<span itemtype="http:\\/\\/schema.skype.com\\/Mention"[^>]*>/g, (s) => s);

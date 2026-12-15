@@ -144,15 +144,20 @@
     return c;
   }
 
-  const visitedAt = new Map();
+  // A hidden or unfocused Teams window doesn't mark chats read, so a chat stays "unread" after the visit:
+  // revisit it only when its list row (preview, time) changed, and let a waiting send go first.
+  const visited = new Map();
+  let sendsWaiting = 0;
   async function scanUnread() {
     const rows = chatList().filter((c) => c.unread);
     if (!rows.length) return;
     const home = openChat();
     for (const row of rows) {
+      if (sendsWaiting) return;
       if (home && row.chat_id === home.chat_id) continue;
-      if (Date.now() - (visitedAt.get(row.chat_id) || 0) < 20000) continue;
-      visitedAt.set(row.chat_id, Date.now());
+      const sig = norm(row.el.textContent);
+      if (visited.get(row.chat_id) === sig) continue;
+      visited.set(row.chat_id, sig);
       if (await openRow(row, { reading: true })) await reportOpenChat();
     }
     if (home?.chat_id) {
@@ -209,10 +214,17 @@
 
   function composeText() { return norm(q("composeEditor")?.textContent); }
 
-  function typeText(editor, text) {
+  // Real keystrokes, from the service worker (see trustedInput there): the page ignores events a script makes.
+  async function input(op, arg) {
+    let r = await bg({ type: "input", op, arg });
+    if (!r?.ok) { await sleep(400); r = await bg({ type: "input", op, arg }); } // the first call after a page load can lose the race with the debugger attach
+    if (!r?.ok) throw new Error("typing failed: " + (r?.error || "no answer from the service worker"));
+  }
+
+  async function typeText(editor, text) {
     for (const [i, line] of String(text).split("\n").entries()) {
-      if (i) document.execCommand("insertLineBreak");
-      if (line) document.execCommand("insertText", false, line);
+      if (i) await input("newline");
+      if (line) await input("text", line);
     }
   }
 
@@ -236,7 +248,7 @@
   }
 
   async function pickMention(editor, name) {
-    document.execCommand("insertText", false, "@" + name);
+    await input("text", "@" + name);
     const options = await waitFor(() => {
       const o = qa("mentionOption").filter(visible);
       return o.length ? o : null;
@@ -282,28 +294,29 @@
     if (!editor) throw new Error("compose box not found");
     if (composeText()) throw new Error("the compose box already has a draft; not overwriting it");
     const before = new Set(qa("message").map((m) => m.getAttribute("data-mid")));
+    const startedAt = Date.now();
     editor.focus();
     try {
       for (const part of planSegments(item.text, item.mentions || [])) {
         if (part.mention) await pickMention(editor, part.mention);
-        else typeText(editor, part.text);
+        else await typeText(editor, part.text);
       }
       if (!composeText()) throw new Error("typing into the compose box failed (the Teams window may need focus)");
     } catch (e) {
       // Leave no half-typed text behind (the box was empty when we started).
       editor.focus();
-      document.execCommand("selectAll");
-      document.execCommand("delete");
+      await input("clear").catch(() => {});
       throw e;
     }
-    const send = q("sendButton");
-    if (!send) throw new Error("send button not found");
-    send.click();
+    if (!q("sendButton")) throw new Error("send button not found");
+    await input("enter");
     const mine = selfName();
-    const head = norm(String(item.text).replace(/@/g, "")).slice(0, 30);
+    const squash = (t) => String(t || "").replace(/[@\s]/g, ""); // a mention adds spaces the typed text hasn't
+    const head = squash(item.text).slice(0, 30);
     const posted = await waitFor(() => qa("message").find((m) => {
       const mid = m.getAttribute("data-mid");
-      return mid && !before.has(mid) && norm(m.querySelector(S.messageContent.css)?.textContent).replace(/@/g, "").includes(head.slice(0, 20));
+      // data-mid is the post time in ms: an older message with the same words (a repeat) isn't ours.
+      return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
     }), 8000, 150);
     void mine;
     if (!posted) throw new Error("sent, but the message didn't appear in the chat");
@@ -316,7 +329,9 @@
     if (msg?.type === "state") { reply({ ...state(), selftest: selfTest() }); return false; }
     if (msg?.type === "selftest") { reply(selfTest()); return false; }
     if (msg?.type === "send") {
+      sendsWaiting++;
       exclusive(() => sendItem(msg.item))
+        .finally(() => { sendsWaiting--; })
         .then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e?.message || e).slice(0, 300) }));
       return true; // async reply
     }

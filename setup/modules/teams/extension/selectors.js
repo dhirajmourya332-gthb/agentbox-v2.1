@@ -30,8 +30,8 @@ var TEAMS_SELECTORS = {
   sendButton:     { label: "send button", css: '[data-tid="sendMessageCommands-send"]', scope: "chat", verified: "live DOM" },
   // The @-picker that opens when "@Name" is typed in the compose box (not yet seen live: first live
   // test in the owner's test chat confirms it).
-  mentionPicker:  { label: "people picker", css: '[data-tid="mentions-suggestions"], [role="listbox"]', scope: "demand", verified: "not yet" },
-  mentionOption:  { label: "people picker", css: '[role="listbox"] [role="option"], [data-tid="mentions-suggestions"] [role="option"]', scope: "demand", verified: "not yet" }
+  mentionPicker:  { label: "people picker", css: '[data-tid="mentions-suggestions"], [role="listbox"]', scope: "demand", verified: "live DOM" },
+  mentionOption:  { label: "people picker", css: '[role="listbox"] [role="option"], [data-tid="mentions-suggestions"] [role="option"]', scope: "demand", verified: "live DOM" }
 };
 // `label` is the readable name the heartbeat's self-test reports.
 // The owner's display name (the heartbeat's `account`): the avatar's label, "Profile picture of <name>."
