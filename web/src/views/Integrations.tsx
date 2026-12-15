@@ -3,6 +3,7 @@ import { api, type BenchStatus, type Integration, type SettingValue } from "../a
 import { useStore } from "../store.tsx";
 import { Icon } from "../components/ui.tsx";
 import { STATE_LABEL, STATE_STEP, STEP_ICON } from "../components/Setup.tsx";
+import { TeamsPanel, useTeamsStatus } from "./Teams.tsx";
 
 /** docs/V2-ARCHITECTURE.md §10.5: the catalog, by category, with status, settings and mapped agents. */
 
@@ -70,13 +71,17 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
       location.hash = `#/helper/${r.instance_id}`;
     } catch (e: any) { setError(e.message); setBusy(false); }
   };
-  const st = STATE_STEP[it.state];
+  // Teams: while the bridge needs attention, its derived state overrides the catalog badge (a dead window mustn't read "Connected").
+  const teams = useTeamsStatus(it.id === "teams" && it.available && it.state !== "available" && it.state !== "disconnected");
+  const override = it.id === "teams" && it.state === "connected" && teams.health && ["connecting", "offline", "signed_out", "selftest_failing"].includes(teams.health.state) ? teams.health : null;
+  const st = override?.step ?? STATE_STEP[it.state];
+  const stateLabel = override?.label ?? STATE_LABEL[it.state];
   return (
     <div className={`card integration-card st-${st}${it.available ? "" : " unavailable"}`}>
       <div className="integration-top">
         <strong>{it.title}</strong>
         {it.available
-          ? <span className={`int-state st-${st}`}><span className="sc-icon" aria-hidden="true">{STEP_ICON[st]}</span>{STATE_LABEL[it.state]}</span>
+          ? <span className={`int-state st-${st}`}><span className="sc-icon" aria-hidden="true">{STEP_ICON[st]}</span>{stateLabel}</span>
           : <span className="tag">Coming soon</span>}
       </div>
       {it.description && <div className="sub">{it.description}</div>}
@@ -90,7 +95,9 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
       {it.available && it.state === "error" && it.last?.ok === false && it.last.error && <div className="hint">Last {it.last.action}: {it.last.error}</div>}
       {it.available && it.gates.length > 0 && <div className="hint">Waiting for you: {it.gates.map((g) => g.title).join("; ")}</div>}
       {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel />}
+      {it.id === "teams" && <TeamsPanel it={it} st={teams.st} subs={teams.subs} error={teams.error} h={teams.health} />}
       {it.available && <RoleChips it={it} onChange={onChange} />}
+      {it.id === "teams" && it.available && <div className="hint">Agents listed here can read your Teams chats and post as you.</div>}
       {error && <div className="error-box">{error}</div>}
       {it.available && (
         <div className="int-actions">

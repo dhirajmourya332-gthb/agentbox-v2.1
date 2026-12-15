@@ -26,6 +26,7 @@ import { LinkedFileReader } from "./views/Documents.tsx";
 import { Devices } from "./views/Devices.tsx";
 import { Settings } from "./views/Settings.tsx";
 import { Integrations } from "./views/Integrations.tsx";
+import { TeamsPage } from "./views/Teams.tsx";
 import { Repos } from "./views/Repos.tsx";
 // The Setup workspace brings xterm.js: loaded on first use.
 // The Usage view (charts and their styles) is loaded when opened: most installs never turn tracking on.
@@ -84,6 +85,7 @@ function App() {
       {route.name === "devices" && <Devices />}
       {route.name === "settings" && <Settings />}
       {route.name === "integrations" && <Integrations />}
+      {route.name === "teams" && <TeamsPage />}
       {route.name === "repos" && <Repos focus={route.repo} />}
       {route.name === "setup" && <Suspense fallback={<div className="page" />}><SetupWorkspace key={route.id ?? "latest"} instanceId={route.id} /></Suspense>}
       </ErrorBoundary>

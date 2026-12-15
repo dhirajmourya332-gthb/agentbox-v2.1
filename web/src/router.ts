@@ -29,6 +29,7 @@ export type Route =
   | { name: "new-skill" }
   | { name: "draft"; id: string }
   | { name: "integrations" }
+  | { name: "teams" }
   | { name: "repos"; repo?: string }
   | { name: "setup"; id?: string };
 
@@ -54,6 +55,7 @@ export function parse(hash: string): Route {
   if (parts[0] === "activity") return { name: "activity" };
   if (parts[0] === "usage") return { name: "usage", range: parts[1] === "24h" || parts[1] === "7d" || parts[1] === "30d" ? parts[1] : undefined };
   if (parts[0] === "crews") return { name: "crews" };
+  if (parts[0] === "integrations" && parts[1] === "teams") return { name: "teams" };
   if (parts[0] === "integrations") return { name: "integrations" };
   if (parts[0] === "repos") return { name: "repos", repo: parts[1] };
   // The helper's workspace (#/setup from before it was the helper still works).
@@ -84,6 +86,7 @@ export function href(r: Route): string {
     case "new-skill": return "#/skills/new";
     case "draft": return `#/skills/drafts/${r.id}`;
     case "setup": return r.id ? `#/helper/${r.id}` : "#/helper";
+    case "teams": return "#/integrations/teams";
     case "usage": return r.range ? `#/usage/${r.range}` : "#/usage";
     case "repos": return r.repo ? `#/repos/${r.repo}` : "#/repos";
     default: return `#/${r.name}`;
