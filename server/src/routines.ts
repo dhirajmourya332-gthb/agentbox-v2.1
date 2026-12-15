@@ -1,5 +1,5 @@
 import { Cron } from "croner";
-import { ROUTINE_COMPACT_INSTRUCTIONS } from "./compaction.ts";
+import { ROUTINE_COMPACT_INSTRUCTIONS, compactAtTokensFor } from "./compaction.ts";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { normalizeRules, parseRules, summarizePerms, type RoutineRules } from "./rules.ts";
@@ -8,7 +8,6 @@ import { currentUsage, enqueueTask, openTasksOf, resetSession } from "./runner.t
 import { isPaused } from "./control.ts";
 import { getGroup, holdingGroupOf, holdingGroupOfRoutine } from "./groups.ts";
 import { runLogged } from "./routineRuns.ts";
-import { compactAtTokens } from "./settings.ts";
 
 /**
  * Routines: an agent's recurring jobs ("review open PRs every 2 hours"). Each run is a normal
@@ -153,10 +152,12 @@ function carriers(group: Agent[]) {
 export function compactionStatus(r: any, group: Agent[]) {
   const since = r.last_compact_at ?? r.created_at;
   const biggest = Math.max(0, ...carriers(group).map((a) => a.context_tokens ?? 0));
+  // Each carrier is judged by its own role's size; the reason names the biggest one over its limit.
+  const over = Math.max(0, ...carriers(group).filter((a) => (a.context_tokens ?? 0) >= compactAtTokensFor(a)).map((a) => a.context_tokens ?? 0));
   const reasons: string[] = [];
   if (r.runs_since_compact >= COMPACT_EVERY_RUNS) reasons.push(`${r.runs_since_compact} runs`);
   if (Date.now() - new Date(since).getTime() >= COMPACT_EVERY_MS) reasons.push("24 hours");
-  if (biggest >= compactAtTokens()) reasons.push(`${Math.round(biggest / 1000)}k tokens`);
+  if (over) reasons.push(`${Math.round(over / 1000)}k tokens`);
   return { runs_since: r.runs_since_compact, last_at: r.last_compact_at, context_tokens: biggest, due: reasons };
 }
 

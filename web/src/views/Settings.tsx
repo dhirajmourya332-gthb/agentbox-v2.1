@@ -3,46 +3,23 @@ import { useStore } from "../store.tsx";
 import { api, type Settings as SettingsData } from "../api.ts";
 
 /**
- * The owner's settings (server/src/settings.ts). How many tasks may be live at once, when conversations are compacted (the
+ * The owner's settings (server/src/settings.ts). How many tasks may be live at once (the
  * New task page links here when that limit is reached), and whether Work lists group workspaces.
  */
 export function Settings() {
   const [s, setS] = useState<SettingsData | null>(null);
   const [limit, setLimit] = useState("");
-  const [compact, setCompact] = useState("");
-  const [compactBusy, setCompactBusy] = useState(false);
-  const [compactSaved, setCompactSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const load = () => api.settings().then((d) => { setS(d); setLimit(String(d.max_live_tasks)); setCompact(String(d.compact_at_tokens / 1000)); }, (e) => setError(e.message));
+  const load = () => api.settings().then((d) => { setS(d); setLimit(String(d.max_live_tasks)); }, (e) => setError(e.message));
   useEffect(() => { load(); }, []);
 
   const n = Number(limit);
   const valid = !!s && Number.isInteger(n) && n >= s.min_live_tasks && n <= s.limit_live_tasks;
   const changed = !!s && valid && n !== s.max_live_tasks;
 
-  // Shown and typed in thousands of tokens; stored in tokens.
-  const ck = Number(compact);
-  const compactValid = !!s && compact !== "" && Number.isInteger(ck) && ck * 1000 >= s.min_compact_at_tokens && ck * 1000 <= s.limit_compact_at_tokens;
-  const compactChanged = compactValid && ck * 1000 !== s!.compact_at_tokens;
-  async function saveCompact() {
-    if (!compactChanged) return;
-    setCompactBusy(true);
-    setError(null);
-    setCompactSaved(false);
-    try {
-      const d = await api.saveSettings({ compact_at_tokens: ck * 1000 });
-      setS(d);
-      setCompact(String(d.compact_at_tokens / 1000));
-      setCompactSaved(true);
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setCompactBusy(false);
-    }
-  }
 
   // The store follows settings.updated, so a change made on the phone shows here too.
   const { showGroupWorkspaces } = useStore();
@@ -127,27 +104,6 @@ export function Settings() {
               A waiting task costs nothing but its folder (and repo checkouts) on disk: Claude only runs while a task takes a turn, and at
               most 6 turns run at once (the rest queue), whatever this limit is. Default {s.default_max_live_tasks}; from {s.min_live_tasks} to {s.limit_live_tasks}.
               {!valid && limit !== "" ? ` Enter a whole number from ${s.min_live_tasks} to ${s.limit_live_tasks}.` : ""}
-            </span>
-          )}
-        </div>
-
-        <div className="field">
-          <label htmlFor="s-compact" style={{ fontWeight: 500 }}>Compact context at</label>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-            <input id="s-compact" className="text" type="number" inputMode="numeric" style={{ width: 120 }}
-              min={s ? s.min_compact_at_tokens / 1000 : undefined} max={s ? s.limit_compact_at_tokens / 1000 : undefined} value={compact}
-              onChange={(e) => { setCompact(e.target.value); setCompactSaved(false); }}
-              onKeyDown={(e) => { if (e.key === "Enter") saveCompact(); }} disabled={!s} />
-            <span className="hint" style={{ whiteSpace: "nowrap" }}>k tokens</span>
-            <button className="btn primary" onClick={saveCompact} disabled={!compactChanged || compactBusy}>{compactBusy ? "Saving…" : "Save"}</button>
-            {compactSaved && <span className="hint" role="status">Saved. It applies from the next turn.</span>}
-          </div>
-          {s && (
-            <span className="hint">
-              Once an agent's conversation reaches this size, agentbox summarises it between turns. Higher keeps more detail but makes every turn
-              cost more. Claude also compacts on its own near the model's limit (200k on most models), so values above about 160k only matter
-              on 1M-context models. Default {s.default_compact_at_tokens / 1000}k; from {s.min_compact_at_tokens / 1000}k to {s.limit_compact_at_tokens / 1000}k.
-              {!compactValid && compact !== "" ? ` Enter a whole number from ${s.min_compact_at_tokens / 1000} to ${s.limit_compact_at_tokens / 1000}.` : ""}
             </span>
           )}
         </div>

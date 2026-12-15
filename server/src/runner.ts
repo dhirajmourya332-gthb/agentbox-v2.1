@@ -8,7 +8,7 @@ import { capStep } from "./work.ts";
 import { attachmentsForAgent, displayWithAttachments } from "./uploads.ts";
 import { baseOf, DEFAULT_PER_CREATOR, dmThreadOf, ensureWorkspace, getAgent, homeOf, rootOf, WORK_ROOT, type Agent } from "./agents.ts";
 import { skillExists, skillsOf, syncLinks } from "./skills.ts";
-import { compactsBySize, WORK_COMPACT_INSTRUCTIONS } from "./compaction.ts";
+import { compactAtTokensFor, compactsBySize, WORK_COMPACT_INSTRUCTIONS } from "./compaction.ts";
 import { LIMITS, returnResult, rosterFor, teamServer } from "./team.ts";
 import { linkedList, linkedSection } from "./linkedWork.ts";
 import { groupLeadNote, groupLeadState, workspaceNote } from "./groupWork.ts";
@@ -32,7 +32,6 @@ import { roadmapNote, roadmapRules } from "./roadmaps.ts";
 import { clockLine, createTiming } from "./timing.ts";
 import { typicalTimes } from "./durations.ts";
 import { helperGuard, integrationGuard, orchestratorGuard } from "./roleGuards.ts";
-import { compactAtTokens } from "./settings.ts";
 
 const require = createRequire(import.meta.url);
 const PLAYWRIGHT_MCP = path.join(path.dirname(require.resolve("@playwright/mcp/package.json")), "cli.js");
@@ -110,7 +109,7 @@ export type NewTask = {
 /** Queue a turn for an agent. Turns for one agent run one at a time, in order. */
 export function enqueueTask(t: NewTask) {
   if (!getAgent(t.agentId)) throw new Error("No such agent");
-  // A revived session already at the compaction size (compactAtTokens) is compacted before this turn uses it (queued ahead of it).
+  // A revived session already at the compaction size (compactAtTokensFor) is compacted before this turn uses it (queued ahead of it).
   if (t.source !== "compact") compactIfLarge(t.agentId, t.threadId, get<any>(`SELECT context_tokens FROM agents WHERE id = ?`, t.agentId)?.context_tokens ?? null);
   const task = {
     id: newId(), agent_id: t.agentId, thread_id: t.threadId, source: t.source, title: t.title.slice(0, 200),
@@ -925,11 +924,11 @@ async function runTask(taskId: string) {
   }
 }
 
-/** A task conversation that has grown to compactAtTokens() (the owner's setting) is compacted next, after a turn and before one (once; it queues like any turn). */
+/** A task conversation that has grown to its role's compactAtTokensFor() is compacted next, after a turn and before one (once; it queues like any turn). */
 function compactIfLarge(agentId: string, threadId: string, tokens: number | null) {
   try {
     const agent = getAgent(agentId);
-    if (!agent || (tokens ?? 0) < compactAtTokens() || !compactsBySize(agent)) return;
+    if (!agent || (tokens ?? 0) < compactAtTokensFor(agent) || !compactsBySize(agent)) return;
     if (!get(`SELECT 1 FROM agent_sessions WHERE agent_id = ? AND thread_id = ?`, agentId, threadId)) return;
     if (get(`SELECT 1 FROM tasks WHERE agent_id = ? AND thread_id = ? AND source = 'compact' AND status IN ('queued','running')`, agentId, threadId)) return;
     // At most one compaction between two real turns: one that left the session still large mustn't repeat on every turn.
