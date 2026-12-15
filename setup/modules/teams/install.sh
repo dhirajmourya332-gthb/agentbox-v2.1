@@ -12,7 +12,9 @@ SECRETS="${TEAMS_SECRETS_DIR:-$(cfg paths.secrets)}"
 PORT="${TEAMS_PORTAL_PORT:-$(cfg ports.portal)}"
 [ -n "$SECRETS" ] || die "paths.secrets isn't set in the config"
 [ -n "$PORT" ] || die "ports.portal isn't set in the config"
-SECRET_FILE="$SECRETS/teams-bridge.secret"
+# The server reads the same file (AGENTBOX_TEAMS_BRIDGE_SECRET_FILE overrides the default path).
+SECRET_FILE="${AGENTBOX_TEAMS_BRIDGE_SECRET_FILE:-$SECRETS/teams-bridge.secret}"
+mkdir -p "$(dirname "$SECRET_FILE")"
 
 [ -d "$SECRETS" ] || user_dir "$SECRETS" 0700
 if [ ! -s "$SECRET_FILE" ]; then

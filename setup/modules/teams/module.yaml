@@ -3,6 +3,7 @@ kind: integration
 category: chat
 title: Microsoft Teams
 description: Agents post in your Teams chats as you and are woken when a message they subscribed to arrives. A small browser extension in the shared Chromium reads and types in the Teams web page; no Microsoft admin consent, app registration or inbound ports.
+available: true
 optional: true
 depends: [core, display]
 instructions:
