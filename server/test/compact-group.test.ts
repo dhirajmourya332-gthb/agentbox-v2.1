@@ -1,5 +1,5 @@
 /**
- * Group and workspace sessions are compacted like routines' once a turn leaves them at COMPACT_AT_TOKENS: one queued
+ * Group and workspace sessions are compacted like routines' once a turn leaves them at its role's compaction size (default 50k): one queued
  * compact task on the thread the turn ran on, quiet (no group reply, mention, report, note in the group). In-process,
  * throwaway database, the SDK's query faked (no Claude is run).
  *
@@ -80,7 +80,7 @@ test("a group instance's turn ending at 100k+ queues one compact task on the gro
 });
 
 test("below the threshold nothing is queued", async () => {
-  tokens = 99_000;
+  tokens = 49_000;
   const inst = G.groupInstance(group, lead.id);
   groupTurn(inst.id);
   await until(() => idle() && !!get(`SELECT 1 FROM tasks WHERE agent_id = ? AND status = 'done'`, inst.id));
@@ -182,10 +182,55 @@ test("a compaction that leaves the session still large isn't repeated before a r
   await until(() => compacts(inst.id).length === 1 && idle());
   // Pretend the compaction left 120k: the next turn must not compact first, but its own end (a real turn, still large) may.
   run(`UPDATE agents SET context_tokens = 120000 WHERE id = ?`, inst.id);
-  tokens = 50_000;
+  tokens = 40_000;
   prompts.length = 0;
   RU.enqueueTask({ agentId: inst.id, threadId: thread, source: "user", title: "t2", prompt: "again", input: null });
   await until(() => idle());
   assert.equal(compacts(inst.id).length, 1);
   assert.ok(!prompts[0].startsWith("/compact"));
+});
+
+test("the compaction size is per role (default 50k): tech-lead at 150k keeps 120k, ux at 30k compacts 40k; routine carriers use their own role's", async () => {
+  const RT = await import("../src/routines.ts");
+  const techLead = mk("tech-lead"), ux = mk("ux");
+  assert.equal(C.compactAtTokensFor(techLead), 50_000);
+  A.updateAgent(techLead.id, { compact_at_tokens: 150_000 });
+  A.updateAgent(ux.id, { compact_at_tokens: 30_000 });
+  const tl = A.spawnInstance(techLead.id, { label: "tl", createdBy: "owner", asLead: true });
+  const u = A.spawnInstance(ux.id, { label: "ux", createdBy: "owner", asLead: true });
+  assert.equal(C.compactAtTokensFor(tl), 150_000); // read from the role, not copied onto the instance
+  assert.equal(C.compactAtTokensFor(u), 30_000);
+  tokens = 120_000;
+  RU.enqueueTask({ agentId: tl.id, threadId: A.dmThreadOf(tl.id)!, source: "user", title: "t", prompt: "go", input: null });
+  tokens = 40_000;
+  RU.enqueueTask({ agentId: u.id, threadId: A.dmThreadOf(u.id)!, source: "user", title: "t", prompt: "go", input: null });
+  await until(() => idle() && compacts(u.id).length >= 1);
+  assert.equal(compacts(tl.id).length, 0);
+
+  const r = { runs_since_compact: 0, last_compact_at: now(), created_at: now() };
+  const carrier = (inst: any, ctx: number) => ({ ...inst, created_by: "routine:r1", context_tokens: ctx }) as any;
+  assert.deepEqual(RT.compactionStatus(r, [carrier(tl, 120_000)]).due, []);
+  assert.deepEqual(RT.compactionStatus(r, [carrier(u, 40_000)]).due, ["40k tokens"]);
+  assert.deepEqual(RT.compactionStatus(r, [carrier(tl, 120_000), carrier(u, 40_000)]).due, ["40k tokens"]);
+  // The role's value changes apply to its live instances at once; null resets to the default.
+  A.updateAgent(techLead.id, { compact_at_tokens: null });
+  assert.deepEqual(RT.compactionStatus(r, [carrier(tl, 120_000)]).due, ["120k tokens"]);
+  assert.equal(C.compactAtTokensFor(tl), 50_000);
+});
+
+test("compact_at_tokens on a role: validation, null resets, replicas refuse", () => {
+  const role = mk("validated");
+  for (const bad of [19_999, 900_001, 50_000.5, "abc", "", true]) {
+    assert.throws(() => A.updateAgent(role.id, { compact_at_tokens: bad as any }), /whole number of tokens from 20000 to 900000/);
+  }
+  assert.equal(A.getAgent(role.id)!.compact_at_tokens ?? null, null);
+  assert.equal(A.updateAgent(role.id, { compact_at_tokens: 60_000 }).compact_at_tokens, 60_000);
+  assert.equal(A.updateAgent(role.id, { title: "x" }).compact_at_tokens, 60_000); // other patches leave it
+  assert.equal(A.updateAgent(role.id, { compact_at_tokens: null }).compact_at_tokens, null);
+  assert.equal(A.getAgent(role.id)!.compact_at_tokens, null);
+  // An unreadable stored value falls back to the default.
+  run(`UPDATE agents SET compact_at_tokens = 5 WHERE id = ?`, role.id);
+  assert.equal(C.compactAtTokensFor(A.getAgent(role.id)!), 50_000);
+  const inst = A.spawnInstance(role.id, { label: "i", createdBy: "owner", asLead: true });
+  assert.throws(() => A.updateAgent(inst.id, { compact_at_tokens: 60_000 }), /Replicas follow their base agent/);
 });

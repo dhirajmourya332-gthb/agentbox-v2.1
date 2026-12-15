@@ -10,6 +10,12 @@ export const WORK_ROOT = paths.work;
 
 // docs/UI-DESIGN.md › Agent colours: hues that also step in lightness.
 const COLORS = ["#8AB4FF", "#F2B45A", "#C59BFF", "#5BD69A", "#FF8FB1", "#6FD3E0", "#E0D06F", "#B0B8C6"];
+export const DEFAULT_COMPACT_AT_TOKENS = 50_000;
+export const MIN_COMPACT_AT_TOKENS = 20_000;
+export const MAX_COMPACT_AT_TOKENS = 900_000;
+export const validCompactAt = (n: unknown): n is number =>
+  typeof n === "number" && Number.isInteger(n) && n >= MIN_COMPACT_AT_TOKENS && n <= MAX_COMPACT_AT_TOKENS;
+
 export const MODELS = ["opus", "sonnet", "haiku"] as const;
 
 export type Agent = {
@@ -46,6 +52,8 @@ export type Agent = {
   tags?: string | null;
   /** Task rooms (root instance): the room's shared folder. */
   workspace?: string | null;
+  /** Roles: compact their tasks' conversations at this many tokens (null: DEFAULT_COMPACT_AT_TOKENS). */
+  compact_at_tokens?: number | null;
   /** Instances: conversation size after the last turn, in tokens. */
   context_tokens?: number | null;
   /** Built-in roles (e.g. "setup", setup.ts): can't be deleted or renamed; CLAUDE.md owned by agentbox. */
@@ -152,7 +160,7 @@ export function createAgent(input: {
 
 export function updateAgent(
   id: string,
-  patch: Partial<Pick<Agent, "title" | "summary" | "model" | "max_turns" | "max_replicas" | "can_scale">>,
+  patch: Partial<Pick<Agent, "title" | "summary" | "model" | "max_turns" | "max_replicas" | "can_scale" | "compact_at_tokens">>,
 ) {
   const a = getAgent(id);
   if (!a) throw new Error("No such agent");
@@ -164,10 +172,13 @@ export function updateAgent(
   if (patch.max_replicas !== undefined && !(Number.isInteger(patch.max_replicas) && patch.max_replicas >= 0 && patch.max_replicas <= 6)) {
     throw new Error("Max replicas must be 0–6");
   }
+  if (patch.compact_at_tokens !== undefined && patch.compact_at_tokens !== null && !validCompactAt(patch.compact_at_tokens)) {
+    throw Object.assign(new Error(`The compaction size must be a whole number of tokens from ${MIN_COMPACT_AT_TOKENS} to ${MAX_COMPACT_AT_TOKENS}, or empty for the default`), { statusCode: 400 });
+  }
   const next = { ...a, ...patch, can_scale: patch.can_scale === undefined ? a.can_scale : patch.can_scale ? 1 : 0 };
   run(
-    `UPDATE agents SET title = ?, summary = ?, model = ?, max_turns = ?, max_replicas = ?, can_scale = ? WHERE id = ?`,
-    next.title, next.summary, next.model, next.max_turns, next.max_replicas ?? 0, next.can_scale ?? 0, id,
+    `UPDATE agents SET title = ?, summary = ?, model = ?, max_turns = ?, max_replicas = ?, can_scale = ?, compact_at_tokens = ? WHERE id = ?`,
+    next.title, next.summary, next.model, next.max_turns, next.max_replicas ?? 0, next.can_scale ?? 0, next.compact_at_tokens ?? null, id,
   );
   publish({ type: "agent.updated", agent: next });
   // Replicas run with their base's role and model.

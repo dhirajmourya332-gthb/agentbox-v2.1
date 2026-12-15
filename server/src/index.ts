@@ -8,7 +8,7 @@ import { all, dataDir, get } from "./db.ts";
 import { subscribe } from "./bus.ts";
 import {
   createAgent, deleteAgent, dmThreadOf, editInstructions, getAgent, homeOf, listAgents, listMemory, listRetired, readInstructions, retireReplica,
-  setInstanceMeta, spawnInstance, spawnReplica, updateAgent, AGENTS_ROOT, WORK_ROOT } from "./agents.ts";
+  setInstanceMeta, spawnInstance, spawnReplica, updateAgent, DEFAULT_COMPACT_AT_TOKENS, MIN_COMPACT_AT_TOKENS, MAX_COMPACT_AT_TOKENS, AGENTS_ROOT, WORK_ROOT } from "./agents.ts";
 import { isPaused, displayState as screen, releaseDisplay, setPaused, takeDisplay } from "./control.ts";
 import { activity, graph } from "./activity.ts";
 import { checkAttachments, displayWithAttachments, saveUpload } from "./uploads.ts";
@@ -121,6 +121,7 @@ const agentView = (a: ReturnType<typeof getAgent> & {}) => ({
   home: homeOf(a),
   live_instances: a.base_agent_id ? undefined : listAgents().filter((x) => x.base_agent_id === a.id).length,
   integrations: a.base_agent_id ? undefined : mappedIntegrations(a.id),
+  default_compact_at_tokens: DEFAULT_COMPACT_AT_TOKENS, min_compact_at_tokens: MIN_COMPACT_AT_TOKENS, limit_compact_at_tokens: MAX_COMPACT_AT_TOKENS,
 });
 const mustAgent = (id: string) => {
   const a = getAgent(id);

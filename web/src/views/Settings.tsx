@@ -20,6 +20,7 @@ export function Settings() {
   const valid = !!s && Number.isInteger(n) && n >= s.min_live_tasks && n <= s.limit_live_tasks;
   const changed = !!s && valid && n !== s.max_live_tasks;
 
+
   // The store follows settings.updated, so a change made on the phone shows here too.
   const { showGroupWorkspaces } = useStore();
   const [groupPending, setGroupPending] = useState<boolean | null>(null);

@@ -85,3 +85,17 @@ test("PUT /api/settings is the owner's: refused with the agents' local token", a
   assert.equal((await app.inject({ method: "GET", url: "/api/settings" })).json().show_group_workspaces, false);
   await app.close();
 });
+
+test("the compaction size is no longer a global setting", async () => {
+  const v = ST.settingsView() as any;
+  for (const k of ["compact_at_tokens", "default_compact_at_tokens", "min_compact_at_tokens", "limit_compact_at_tokens"]) assert.ok(!(k in v), k);
+  const Fastify = (await import("fastify")).default;
+  const app = Fastify();
+  ST.registerSettingsRoutes(app);
+  app.setErrorHandler((e: any, _q, r) => r.status(e.statusCode ?? 500).send({ error: e.message }));
+  assert.ok(!("compact_at_tokens" in (await app.inject({ method: "GET", url: "/api/settings" })).json()));
+  // A leftover row from the old setting is ignored.
+  run(`INSERT INTO settings (key, value, updated_at) VALUES ('compact_at_tokens', '60000', ?)`, now());
+  assert.ok(!("compact_at_tokens" in (await app.inject({ method: "GET", url: "/api/settings" })).json()));
+  await app.close();
+});

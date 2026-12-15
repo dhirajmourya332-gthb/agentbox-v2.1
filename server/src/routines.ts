@@ -1,5 +1,5 @@
 import { Cron } from "croner";
-import { COMPACT_AT_TOKENS, ROUTINE_COMPACT_INSTRUCTIONS } from "./compaction.ts";
+import { ROUTINE_COMPACT_INSTRUCTIONS, compactAtTokensFor } from "./compaction.ts";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish } from "./bus.ts";
 import { normalizeRules, parseRules, summarizePerms, type RoutineRules } from "./rules.ts";
@@ -142,7 +142,6 @@ function view(r: any): Routine {
 /** Compact at whichever comes first: this many runs, this long, or a conversation this large. */
 export const COMPACT_EVERY_RUNS = 5;
 export const COMPACT_EVERY_MS = 24 * 3600_000;
-export { COMPACT_AT_TOKENS };
 const COMPACT_INSTRUCTIONS = ROUTINE_COMPACT_INSTRUCTIONS;
 
 /** The routine's agent and its lead: the members whose conversations carry across runs. */
@@ -150,13 +149,15 @@ function carriers(group: Agent[]) {
   return group.filter((a) => a.created_by?.startsWith("routine:") || a.created_by?.startsWith("lead:"));
 }
 
-function compactionStatus(r: any, group: Agent[]) {
+export function compactionStatus(r: any, group: Agent[]) {
   const since = r.last_compact_at ?? r.created_at;
   const biggest = Math.max(0, ...carriers(group).map((a) => a.context_tokens ?? 0));
+  // Each carrier is judged by its own role's size; the reason names the biggest one over its limit.
+  const over = Math.max(0, ...carriers(group).filter((a) => (a.context_tokens ?? 0) >= compactAtTokensFor(a)).map((a) => a.context_tokens ?? 0));
   const reasons: string[] = [];
   if (r.runs_since_compact >= COMPACT_EVERY_RUNS) reasons.push(`${r.runs_since_compact} runs`);
   if (Date.now() - new Date(since).getTime() >= COMPACT_EVERY_MS) reasons.push("24 hours");
-  if (biggest >= COMPACT_AT_TOKENS) reasons.push(`${Math.round(biggest / 1000)}k tokens`);
+  if (over) reasons.push(`${Math.round(over / 1000)}k tokens`);
   return { runs_since: r.runs_since_compact, last_at: r.last_compact_at, context_tokens: biggest, due: reasons };
 }
 

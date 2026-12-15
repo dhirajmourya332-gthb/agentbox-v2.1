@@ -5,7 +5,7 @@ import { LOCAL_TOKEN_HEADER } from "./access.ts";
 import { alertOf } from "./planWindows.ts";
 
 /**
- * The owner's settings (portal → Settings). For now one: how many tasks (unfinished instances) may
+ * The owner's settings (portal → Settings). How many tasks (unfinished instances) may
  * exist at once. A waiting instance is only a row and its folders on disk; Claude runs only during
  * a turn, and runner.ts caps turns at once separately (MAX_RUNNING), so this limit guards against
  * runaway task creation and disk use, not memory or the Claude plan. Stored in the database, read
