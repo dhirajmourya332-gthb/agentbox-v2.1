@@ -54,6 +54,7 @@ import { registerReviewRoutes } from "./reviewRoutes.ts";
 import { registerPdfRoutes } from "./pdf.ts";
 import { stopRoom } from "./stopRoom.ts";
 import { registerWakeupRoutes, startWakeups } from "./wakeups.ts";
+import { registerTeamsRoutes, startTeams, stopTeams } from "./teams.ts";
 import { registerMemoryRoutes, startMemory } from "./memory.ts";
 import { registerNoteRoutes } from "./notes.ts";
 import { registerScreenRoutes } from "./screenCapture.ts";
@@ -95,6 +96,7 @@ class HttpError extends Error {
 // injects are re-checked against its allowlist instead (mobile.ts).
 const access = createAccess({
   localTokenFile: process.env.AGENTBOX_LOCAL_TOKEN_FILE ?? path.join(dataDir, "local-token"),
+  teamsBridgeSecretFile: process.env.AGENTBOX_TEAMS_BRIDGE_SECRET_FILE ?? path.join(config.paths.secrets, "teams-bridge.secret"),
   ttydCredentialFile: process.env.AGENTBOX_TTYD_CREDENTIAL_FILE ?? "/etc/agentbox/ttyd.credential",
   vncPasswordFile: process.env.AGENTBOX_VNC_PASSWORD_FILE ?? "/etc/agentbox/vnc.password",
   // The setup guide (guide/), served at /setup/ behind the same login while it runs.
@@ -621,6 +623,7 @@ registerRepoRoutes(app);
 registerReviewRoutes(app);
 registerPdfRoutes(app);
 registerWakeupRoutes(app);
+registerTeamsRoutes(app); // the Teams bridge (/api/teams/bridge/*: the extension, secret-guarded) and its portal status
 registerMemoryRoutes(app);
 registerNoteRoutes(app);
 registerCrewRoutes(app);
@@ -673,6 +676,7 @@ startRoutines();
 ensureBuiltinSkill("onboard-repo"); // agentbox-owned (the onboarding flow): refreshed at every start
 ensureBuiltinSkill("bench-hardware"); // the device bridge's skill: agentbox-owned, refreshed at every start
 ensureBuiltinSkill("onshape"); // the Onshape integration's skill
+ensureBuiltinSkill("teams"); // the Teams bridge's skill (the integration hands it to roles mapped to Teams)
 ensureBuiltinSkill("host-service"); // hosting what agents build (hosting.ts): every agent but the helper
 const repos = startRepos({ log: (m) => app.log.info(m) }); // periodic fetch, daily sweep, cleanup on task close
 const setupRequests = startSetupRequests(); // requests complete when their check / integration / repo turns true
@@ -681,6 +685,8 @@ app.addHook("onClose", async () => { repos.stop(); setupRequests.stop(); watchdo
 startRoutineRuns(); // backfills runs from before run tracking, then settles runs as tasks finish
 routeHelperPlans(); // helper plans that waited on the owner go to their lead
 startWakeups(); // agents' one-time wake-ups (overdue ones fire now)
+startTeams(); // Teams subscriptions: expiry, and ending with their task
+app.addHook("onClose", async () => stopTeams());
 startMemory({ log: (m) => app.log.info(m) }); // repo memory: stale marks when main moves, drafts folded in on merge
 // Push notifications to paired phones (push.ts); wired to "needs you" items below.
 if (PUSH) startPush({ info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) });
