@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Agent } from "../api.ts";
 import { useStore } from "../store.tsx";
 import { Avatar, Icon, Markdown, StatusGlyph, relTime } from "../components/ui.tsx";
@@ -151,6 +151,7 @@ function CompactAt({ role, patch }: { role: Agent; patch: (p: Parameters<typeof 
   const max = (role.limit_compact_at_tokens ?? 900_000) / 1000;
   const current = role.compact_at_tokens != null ? role.compact_at_tokens / 1000 : def;
   const [v, setV] = useState(String(current));
+  const ref = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   useEffect(() => { setV(String(current)); }, [current]);
@@ -159,13 +160,17 @@ function CompactAt({ role, patch }: { role: Agent; patch: (p: Parameters<typeof 
   const changed = valid && n !== current;
   const save = async (value: number | null) => {
     setBusy(true); setSaved(false);
-    try { setSaved(!!(await patch({ compact_at_tokens: value }))); } finally { setBusy(false); }
+    try {
+      const ok = !!(await patch({ compact_at_tokens: value }));
+      setSaved(ok);
+      if (ok && value === null) ref.current?.focus();
+    } finally { setBusy(false); }
   };
   return (
     <div className="field">
       <label htmlFor="rs-compact">Compact context at</label>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <input id="rs-compact" className="text" type="number" inputMode="numeric" style={{ width: 120 }} min={min} max={max} value={v}
+        <input id="rs-compact" ref={ref} className="text" type="number" inputMode="numeric" style={{ width: 120 }} min={min} max={max} value={v}
           onChange={(e) => { setV(e.target.value); setSaved(false); }}
           onKeyDown={(e) => { if (e.key === "Enter" && changed) save(n * 1000); }} />
         <span className="hint" style={{ whiteSpace: "nowrap" }}>k tokens</span>
@@ -174,9 +179,8 @@ function CompactAt({ role, patch }: { role: Agent; patch: (p: Parameters<typeof 
         {saved && <span className="hint" role="status">Saved. It applies from the next turn.</span>}
       </div>
       <span className="hint">
-        Once a {role.name} conversation reaches this size, agentbox summarises it between turns. Higher keeps more detail but makes every turn
-        cost more. Claude also compacts on its own near the model's limit (200k on most models), so values above about 160k only matter on
-        1M-context models. Default {def}k; from {min}k to {max}k. Used by every {role.name} task from its next turn.
+        Once a {role.name} conversation reaches this size, agentbox summarises it between turns. Higher keeps more detail but costs more per
+        turn; values above about 160k only matter on 1M-context models. Default {def}k; {min}k to {max}k.
         {!valid && v !== "" ? ` Enter a whole number from ${min} to ${max}.` : ""}
       </span>
     </div>
