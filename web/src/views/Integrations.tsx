@@ -74,8 +74,12 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
   // Teams: while the bridge needs attention, its derived state overrides the catalog badge (a dead window mustn't read "Connected").
   const teams = useTeamsStatus(it.id === "teams" && it.available && it.state !== "available" && it.state !== "disconnected");
   const override = it.id === "teams" && it.state === "connected" && teams.health && ["connecting", "offline", "signed_out", "selftest_failing"].includes(teams.health.state) ? teams.health : null;
-  const st = override?.step ?? STATE_STEP[it.state];
-  const stateLabel = override?.label ?? STATE_LABEL[it.state];
+  // Status call failed: the catalog's "Connected" can't be vouched for, so show a neutral badge next to the error.
+  const unknown = it.id === "teams" && it.state === "connected" && !!teams.error;
+  const st = unknown ? "pending" : override?.step ?? STATE_STEP[it.state];
+  const stateLabel = unknown ? "Unknown" : override?.label ?? STATE_LABEL[it.state];
+  // One word for "setup isn't finished", whether the catalog or the bridge says so.
+  const settingUp = it.state === "connecting" || override?.state === "connecting";
   return (
     <div className={`card integration-card st-${st}${it.available ? "" : " unavailable"}`}>
       <div className="integration-top">
@@ -104,8 +108,8 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
           {(it.state === "available" || it.state === "disconnected") && (
             <button className="btn sm primary" disabled={busy} onClick={() => open("connect")}><Icon name="plug" size={14} />Connect</button>
           )}
-          {it.state === "connecting" && <button className="btn sm" disabled={busy} onClick={() => open("connect")}>Continue setup</button>}
-          {(it.state === "connected" || it.state === "error") && (
+          {settingUp && <button className="btn sm" disabled={busy} onClick={() => open("connect")}>Continue setup</button>}
+          {(it.state === "connected" || it.state === "error") && !settingUp && (
             <button className={`btn sm${it.state === "error" ? " primary" : ""}`} disabled={busy} onClick={() => open("reconnect")}>Reconnect</button>
           )}
           {(it.state === "connected" || it.state === "error" || it.state === "connecting") && (
