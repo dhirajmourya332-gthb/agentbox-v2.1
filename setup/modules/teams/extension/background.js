@@ -148,8 +148,30 @@ async function outboxLoop() {
   } finally { state.loop = false; }
 }
 
+// ---------- trusted input ----------
+// Teams ignores script-made events (execCommand text with "@", the send button's click), so typing and Enter go through
+// the debugger API like a real keyboard. The debugger is attached only while a send is typing, then let go.
+let detachTimer = null;
+async function trustedInput(tabId, op, arg) {
+  const target = { tabId };
+  clearTimeout(detachTimer);
+  try { await chrome.debugger.attach(target, "1.3"); } catch (e) { if (!/already attached/i.test(String(e?.message))) throw e; }
+  detachTimer = setTimeout(() => chrome.debugger.detach(target).catch(() => {}), 4000);
+  const key = (type, k, code, vk, modifiers = 0, text) =>
+    chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", { type, key: k, code, windowsVirtualKeyCode: vk, modifiers, ...(text ? { text } : {}) });
+  if (op === "text") return chrome.debugger.sendCommand(target, "Input.insertText", { text: String(arg) });
+  if (op === "enter") { await key("keyDown", "Enter", "Enter", 13, 0, "\r"); return key("keyUp", "Enter", "Enter", 13); }
+  if (op === "newline") { await key("keyDown", "Enter", "Enter", 13, 8, "\r"); return key("keyUp", "Enter", "Enter", 13, 8); }
+  if (op === "clear") { await key("rawKeyDown", "a", "KeyA", 65, 2); await key("keyUp", "a", "KeyA", 65, 2); await key("rawKeyDown", "Backspace", "Backspace", 8); return key("keyUp", "Backspace", "Backspace", 8); }
+  throw new Error("unknown input " + op);
+}
+
 // ---------- wiring ----------
-chrome.runtime.onMessage.addListener((msg, _s, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === "input" && sender.tab?.id != null) {
+    trustedInput(sender.tab.id, msg.op, msg.arg).then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e?.message || e) }));
+    return true;
+  }
   if (msg?.type === "events") { pushEvents(msg.events || []).then(() => reply({ ok: true })); return true; }
   if (msg?.type === "since") {
     chrome.storage.local.get("installedAt").then(async ({ installedAt }) => {
