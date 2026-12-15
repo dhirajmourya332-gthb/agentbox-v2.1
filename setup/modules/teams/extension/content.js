@@ -1,0 +1,323 @@
+// agentbox Teams bridge: content script. DOM only: it reads what the page shows and clicks/types like a person.
+// It never calls Teams' own APIs and never touches its tokens. All selectors come from selectors.js.
+// The service worker (background.js) owns the network: this script only talks to it.
+(() => {
+  if (window.__agentboxTeamsBridge) return;
+  window.__agentboxTeamsBridge = true;
+
+  const S = TEAMS_SELECTORS;
+  const q = (name, root = document) => root.querySelector(S[name].css);
+  const qa = (name, root = document) => Array.from(root.querySelectorAll(S[name].css));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const norm = (t) => (t || "").replace(/\s+/g, " ").trim();
+  const bg = (msg) => chrome.runtime.sendMessage(msg).catch(() => null);
+
+  async function waitFor(fn, timeout = 4000, step = 100) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const v = fn();
+      if (v) return v;
+      if (Date.now() > end) return null;
+      await sleep(step);
+    }
+  }
+
+  // ---------- who am I, the chat list, the open chat ----------
+  function selfName() {
+    const m = TEAMS_SELF_NAME_RE.exec(q("signedInMarker")?.getAttribute("aria-label") || "");
+    return m ? norm(m[1]) : "";
+  }
+
+  const chatIdOf = (item) => (item.querySelector(S.chatItemTitle.css)?.id || "").replace(/^title-chat-list-item_/, "");
+  const chatTitleOf = (item) => norm(item.querySelector(S.chatItemTitle.css)?.textContent);
+  function chatKindOf(item) {
+    return /chat-group-support-text/.test(item.getAttribute("aria-labelledby") || "") ? "chat" : "dm";
+  }
+
+  function chatList() {
+    return qa("chatItem").map((el) => ({
+      el,
+      chat_id: chatIdOf(el),
+      chat_title: chatTitleOf(el),
+      chat_kind: chatKindOf(el),
+      unread: !!el.querySelector(S.chatItemUnread.css),
+    })).filter((c) => c.chat_id);
+  }
+
+  // The open chat: the list row whose title is the conversation header's (the row Teams keeps focusable,
+  // tabindex=0, wins when two chats share a title).
+  function openChat() {
+    const title = norm(q("openChatTitle")?.textContent);
+    if (!title || !q("messageList")) return null;
+    const rows = chatList().filter((c) => c.chat_title === title);
+    return rows.find((c) => c.el.getAttribute("tabindex") === "0") || rows[0] || { chat_id: "", chat_title: title, chat_kind: "chat", el: null };
+  }
+
+  // ---------- reading messages ----------
+  const tsOf = (mid) => new Date(Number(mid)).toISOString();
+
+  // Messages of the open chat, in order, with the author carried over from the run's first message.
+  function readMessages(chat) {
+    const list = q("messageList");
+    if (!list) return [];
+    const out = [];
+    let author = "";
+    const walk = list.querySelectorAll(`${S.messageAuthor.css}, ${S.message.css}`);
+    for (const el of walk) {
+      if (el.matches(S.messageAuthor.css)) { author = norm(el.textContent); continue; }
+      const mid = el.getAttribute("data-mid");
+      const body = el.querySelector(S.messageContent.css);
+      if (!mid || !body) continue;
+      const mentionEls = qa("mention", body);
+      const quoted = body.querySelector(S.quotedReply.css);
+      const quotedText = norm(quoted?.querySelector(S.quotedPreview.css)?.textContent);
+      let text;
+      if (quoted) {
+        const c = body.cloneNode(true);
+        c.querySelectorAll(S.quotedReply.css).forEach((n) => n.remove());
+        text = norm(c.textContent);
+      } else text = norm(body.innerText || body.textContent);
+      out.push({
+        id: mid,
+        chat_id: chat.chat_id,
+        chat_title: chat.chat_title,
+        chat_kind: chat.chat_kind,
+        sender: author,
+        text,
+        mentions: [...new Set(mentionEls.map((m) => norm(m.textContent)).filter(Boolean))],
+        mentions_me: !!body.querySelector(S.mentionsMe.css),
+        quoted: quotedText,
+        ts: tsOf(mid),
+      });
+    }
+    // reply_to_id: the earlier message in this view whose text the quote shows.
+    for (const m of out) {
+      if (!m.quoted) continue;
+      const hit = out.find((o) => o.id !== m.id && o.ts < m.ts && o.text && (o.text.startsWith(m.quoted.slice(0, 40)) || m.quoted.startsWith(o.text.slice(0, 40))));
+      if (hit) m.reply_to_id = hit.id;
+    }
+    return out;
+  }
+
+  // ---------- reporting new messages ----------
+  // First sight of a chat: nothing before the extension's first run is "new" (the worker keeps `since`).
+  const seen = new Set();
+  const sentByUs = new Set(); // message ids the bridge itself posted (they'd wake agents in a loop)
+  let since = 0;
+  const sinceReady = bg({ type: "since" }).then((r) => { since = r?.since || Date.now(); });
+
+  async function reportOpenChat() {
+    await sinceReady;
+    const chat = openChat();
+    if (!chat) return 0;
+    const fresh = [];
+    for (const m of readMessages(chat)) {
+      const key = m.chat_id + "/" + m.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (sentByUs.has(m.id) || Number(m.id) < since) continue;
+      const { mentions_me, quoted, ...ev } = m;
+      void mentions_me; void quoted;
+      fresh.push(ev);
+    }
+    if (fresh.length) await bg({ type: "events", events: fresh });
+    return fresh.length;
+  }
+
+  // ---------- one thing at a time: scanning other chats and sending share the page ----------
+  let busy = Promise.resolve();
+  const exclusive = (fn) => {
+    const run = busy.then(fn, fn);
+    busy = run.catch(() => {});
+    return run;
+  };
+
+  // Open a chat from the list; resolves with it once it's showing (and, when reading, once its messages are).
+  async function openRow(row, { reading = false } = {}) {
+    const target = row.chat_id;
+    row.el.click();
+    const c = await waitFor(() => {
+      const o = openChat();
+      return o && (o.chat_id === target || (!o.chat_id && o.chat_title === row.chat_title)) ? o : null;
+    }, 5000, 150);
+    if (c && reading) await waitFor(() => readMessages(openChat() || c).length, 2000, 150);
+    return c;
+  }
+
+  const visitedAt = new Map();
+  async function scanUnread() {
+    const rows = chatList().filter((c) => c.unread);
+    if (!rows.length) return;
+    const home = openChat();
+    for (const row of rows) {
+      if (home && row.chat_id === home.chat_id) continue;
+      if (Date.now() - (visitedAt.get(row.chat_id) || 0) < 20000) continue;
+      visitedAt.set(row.chat_id, Date.now());
+      if (await openRow(row, { reading: true })) await reportOpenChat();
+    }
+    if (home?.chat_id) {
+      const back = chatList().find((c) => c.chat_id === home.chat_id);
+      if (back && openChat()?.chat_id !== home.chat_id) await openRow(back);
+    }
+  }
+
+  let timer = null;
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      exclusive(async () => { await reportOpenChat(); await scanUnread(); }).catch(() => {});
+    }, 300);
+  }
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, characterData: true });
+  setInterval(schedule, 5000); // a safety net for changes the observer can't see (e.g. the page was backgrounded)
+  schedule();
+
+  // ---------- state for the heartbeat and the self-test ----------
+  function state() {
+    const signedIn = !!q("signedInMarker") && !!q("chatTree");
+    return {
+      signed_in: signedIn,
+      url: location.origin + location.pathname,
+      chats: signedIn ? chatList().map((c) => ({ chat_id: c.chat_id, chat_title: c.chat_title, chat_kind: c.chat_kind, unread: c.unread })) : [],
+    };
+  }
+
+  let lastDemandFail = {};
+  function selfTest() {
+    const failed = [];
+    const chatOpen = !!q("messageList");
+    for (const [name, def] of Object.entries(S)) {
+      if (def.scope === "demand") continue;
+      if (def.scope === "chat" && !chatOpen) continue;
+      if (!document.querySelector(def.css)) failed.push(name);
+    }
+    if (chatOpen) {
+      // The parts of a message the reader needs, on the messages actually showing.
+      const msgs = qa("message");
+      if (msgs.length && !msgs.some((m) => m.getAttribute("data-mid") && m.querySelector(S.messageContent.css))) failed.push("message(data-mid/content)");
+      if (msgs.length && !q("messageAuthor")) failed.push("messageAuthor");
+    }
+    if (!selfName()) failed.push("signedInMarker(label)");
+    failed.push(...Object.keys(lastDemandFail));
+    return { ok: failed.length === 0, failed: [...new Set(failed)], at: new Date().toISOString() };
+  }
+
+  // ---------- sending ----------
+  const visible = (el) => !!el && el.getClientRects().length > 0;
+
+  function composeText() { return norm(q("composeEditor")?.textContent); }
+
+  function typeText(editor, text) {
+    for (const [i, line] of String(text).split("\n").entries()) {
+      if (i) document.execCommand("insertLineBreak");
+      if (line) document.execCommand("insertText", false, line);
+    }
+  }
+
+  // "@Name" in the text marks where each mention goes; a mention not in the text is put first.
+  function planSegments(text, mentions) {
+    const parts = [];
+    let rest = String(text);
+    const missing = [];
+    for (const name of mentions) {
+      const at = "@" + name;
+      const i = rest.indexOf(at);
+      if (i < 0) { missing.push(name); continue; }
+      if (i) parts.push({ text: rest.slice(0, i) });
+      parts.push({ mention: name });
+      rest = rest.slice(i + at.length);
+    }
+    const lead = missing.map((n) => ({ mention: n }));
+    // Mentions found in order come first in `parts`; the ones the text didn't carry lead the message.
+    if (rest) parts.push({ text: rest });
+    return [...lead.flatMap((m) => [m, { text: " " }]), ...parts];
+  }
+
+  async function pickMention(editor, name) {
+    document.execCommand("insertText", false, "@" + name);
+    const options = await waitFor(() => {
+      const o = qa("mentionOption").filter(visible);
+      return o.length ? o : null;
+    }, 4000, 150);
+    if (!options) { lastDemandFail.mentionOption = true; throw new Error(`mention: no one matches "${name}"`); }
+    delete lastDemandFail.mentionOption;
+    // Exact person: the option's name is the wanted one (a job title or e-mail may follow it).
+    const want = name.toLowerCase();
+    const label = (o) => norm(o.getAttribute("aria-label") || o.textContent).toLowerCase();
+    const exact = options.filter((o) => label(o) === want || label(o).startsWith(want + " ") || label(o).startsWith(want + ","));
+    if (exact.length === 0) throw new Error(`mention: no one named exactly "${name}" in the picker`);
+    if (exact.length > 1) throw new Error(`mention: "${name}" matches ${exact.length} people`);
+    exact[0].click();
+    const ok = await waitFor(() => editor.querySelector(S.mention.css), 3000, 100);
+    if (!ok) throw new Error(`mention: picking "${name}" didn't insert a mention`);
+  }
+
+  async function resolveChat(item) {
+    const rows = chatList();
+    if (item.chat_id) {
+      const row = rows.find((r) => r.chat_id === item.chat_id);
+      if (row) return row;
+      if (!item.chat_title) throw new Error(`unknown chat id ${item.chat_id}`);
+    }
+    const want = norm(item.chat_title).toLowerCase();
+    const hits = rows.filter((r) => r.chat_title.toLowerCase() === want);
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) throw new Error(`chat title "${item.chat_title}" is ambiguous (${hits.length} chats)`);
+    throw new Error(`unknown chat "${item.chat_title || item.chat_id}"`);
+  }
+
+  async function sendItem(item) {
+    if (!q("signedInMarker")) throw new Error("not signed in to Teams");
+    const row = await resolveChat(item);
+    const cur = openChat();
+    if (!cur || cur.chat_id !== row.chat_id) {
+      if (!(await openRow(row))) {
+        const now = openChat();
+        throw new Error(`couldn't open chat "${row.chat_title}" (showing "${now?.chat_title || "nothing"}", ${now ? readMessages(now).length : 0} messages)`);
+      }
+    }
+    const editor = await waitFor(() => q("composeEditor"), 4000);
+    if (!editor) throw new Error("compose box not found");
+    if (composeText()) throw new Error("the compose box already has a draft; not overwriting it");
+    const before = new Set(qa("message").map((m) => m.getAttribute("data-mid")));
+    editor.focus();
+    try {
+      for (const part of planSegments(item.text, item.mentions || [])) {
+        if (part.mention) await pickMention(editor, part.mention);
+        else typeText(editor, part.text);
+      }
+      if (!composeText()) throw new Error("typing into the compose box failed (the Teams window may need focus)");
+    } catch (e) {
+      // Leave no half-typed text behind (the box was empty when we started).
+      editor.focus();
+      document.execCommand("selectAll");
+      document.execCommand("delete");
+      throw e;
+    }
+    const send = q("sendButton");
+    if (!send) throw new Error("send button not found");
+    send.click();
+    const mine = selfName();
+    const head = norm(String(item.text).replace(/@/g, "")).slice(0, 30);
+    const posted = await waitFor(() => qa("message").find((m) => {
+      const mid = m.getAttribute("data-mid");
+      return mid && !before.has(mid) && norm(m.querySelector(S.messageContent.css)?.textContent).replace(/@/g, "").includes(head.slice(0, 20));
+    }), 8000, 150);
+    void mine;
+    if (!posted) throw new Error("sent, but the message didn't appear in the chat");
+    const id = posted.getAttribute("data-mid");
+    sentByUs.add(id);
+    return { message_id: id };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === "state") { reply({ ...state(), selftest: selfTest() }); return false; }
+    if (msg?.type === "selftest") { reply(selfTest()); return false; }
+    if (msg?.type === "send") {
+      exclusive(() => sendItem(msg.item))
+        .then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e?.message || e).slice(0, 300) }));
+      return true; // async reply
+    }
+    return false;
+  });
+})();
