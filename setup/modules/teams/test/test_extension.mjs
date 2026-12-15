@@ -79,7 +79,8 @@ test("the heartbeat reports signed_in, the chat list and a passing self-test; th
   assert.equal(hb.chats[0].chat_id, "19:aaa@thread.v2");
   assert.deepEqual(hb.chats.map((c) => c.chat_kind), ["chat", "chat", "dm"]);
   const st = await until(() => stub.heartbeats.find((h) => h.selftest), 20000, "the self-test");
-  assert.deepEqual(st.selftest, { ok: true, failed: [] });
+  assert.equal(st.selftest.ok, true); assert.deepEqual(st.selftest.failed, []); assert.ok(Date.now() - Date.parse(st.selftest.at) < 60000);
+  assert.equal(hb.account, "Dhiraj Kumar Mourya");
   assert.equal(stub.badAuth, 0);
 });
 
@@ -152,7 +153,8 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
 test("a broken selector shows up in the heartbeat's self-test", async () => {
   await fx("breakSelector()");
   const hb = await until(() => stub.heartbeats.find((h) => h.selftest && !h.selftest.ok), 20000, "a failing self-test");
-  assert.ok(hb.selftest.failed.includes("sendButton"), JSON.stringify(hb.selftest));
+  const f = hb.selftest.failed.find((x) => x.name === "send button");
+  assert.ok(f && f.detail.includes("sendMessageCommands-send"), JSON.stringify(hb.selftest));
 });
 
 test("after sign-out the heartbeat says signed_in:false", async () => {

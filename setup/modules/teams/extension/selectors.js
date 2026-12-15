@@ -7,33 +7,34 @@
 //          "demand"  only exists mid-action (the @-picker); never self-tested, a failure when used is reported instead
 // `css` may list alternatives (comma); the first match wins in content.js.
 var TEAMS_SELECTORS = {
-  signedInMarker: { css: '[data-tid="me-control-avatar"]', scope: "always", verified: "live DOM" },
-  chatTree:       { css: '[data-tid="simple-collab-dnd-rail"], [role="tree"]', scope: "always", verified: "live DOM" },
+  signedInMarker: { label: "account avatar", css: '[data-tid="me-control-avatar"]', scope: "always", verified: "live DOM" },
+  chatTree:       { label: "chat list", css: '[data-tid="simple-collab-dnd-rail"], [role="tree"]', scope: "always", verified: "live DOM" },
   // A chat row. The chat id is the suffix of the id of its title span: title-chat-list-item_<chat id>.
-  chatItem:       { css: '[role="treeitem"][data-item-type="chat"], [role="treeitem"][data-item-type="muted-chat"]', scope: "always", verified: "live DOM" },
-  chatItemTitle:  { css: '[id^="title-chat-list-item_"]', scope: "always", verified: "live DOM" },
-  chatItemUnread: { css: '[data-tid="unread"]', scope: "demand", verified: "live DOM" },
-  searchInput:    { css: '[data-tid="AUTOSUGGEST_INPUT"]', scope: "always", verified: "live DOM" },
-  openChatTitle:  { css: '[data-tid="chat-title"]', scope: "chat", verified: "live DOM" },
-  messageList:    { css: '[data-tid="chat-pane-message-list"]', scope: "chat", verified: "live DOM" },
+  chatItem:       { label: "chat rows", css: '[role="treeitem"][data-item-type="chat"], [role="treeitem"][data-item-type="muted-chat"]', scope: "always", verified: "live DOM" },
+  chatItemTitle:  { label: "chat titles", css: '[id^="title-chat-list-item_"]', scope: "always", verified: "live DOM" },
+  chatItemUnread: { label: "unread marker", css: '[data-tid="unread"]', scope: "demand", verified: "live DOM" },
+  searchInput:    { label: "search box", css: '[data-tid="AUTOSUGGEST_INPUT"]', scope: "always", verified: "live DOM" },
+  openChatTitle:  { label: "chat header", css: '[data-tid="chat-title"]', scope: "chat", verified: "live DOM" },
+  messageList:    { label: "message list", css: '[data-tid="chat-pane-message-list"]', scope: "chat", verified: "live DOM" },
   // One message body: data-mid is the message id (epoch ms); its text is in [id^="content-"].
-  message:        { css: '[data-tid="chat-pane-message"]', scope: "chat", verified: "live DOM" },
-  messageContent: { css: '[id^="content-"]', scope: "chat", verified: "live DOM" },
+  message:        { label: "messages", css: '[data-tid="chat-pane-message"]', scope: "chat", verified: "live DOM" },
+  messageContent: { label: "message text", css: '[id^="content-"]', scope: "chat", verified: "live DOM" },
   // Shown only on the first message of a run by the same person.
-  messageAuthor:  { css: '[data-tid="message-author-name"]', scope: "chat", verified: "live DOM" },
-  messageTime:    { css: 'time[datetime]', scope: "demand", verified: "live DOM" },
-  mention:        { css: '[itemtype="http://schema.skype.com/Mention"]', scope: "demand", verified: "live DOM" },
-  mentionsMe:     { css: '[data-at-mention="me"]', scope: "demand", verified: "live DOM" },
-  quotedReply:    { css: '[data-tid="quoted-reply-card"]', scope: "demand", verified: "live DOM" },
-  quotedPreview:  { css: '[data-tid="quoted-reply-preview-content"]', scope: "demand", verified: "live DOM" },
-  composeEditor:  { css: '[data-tid="ckeditor"]', scope: "chat", verified: "live DOM" },
-  sendButton:     { css: '[data-tid="sendMessageCommands-send"]', scope: "chat", verified: "live DOM" },
+  messageAuthor:  { label: "message author", css: '[data-tid="message-author-name"]', scope: "chat", verified: "live DOM" },
+  messageTime:    { label: "message time", css: 'time[datetime]', scope: "demand", verified: "live DOM" },
+  mention:        { label: "mentions", css: '[itemtype="http://schema.skype.com/Mention"]', scope: "demand", verified: "live DOM" },
+  mentionsMe:     { label: "own mentions", css: '[data-at-mention="me"]', scope: "demand", verified: "live DOM" },
+  quotedReply:    { label: "quoted reply", css: '[data-tid="quoted-reply-card"]', scope: "demand", verified: "live DOM" },
+  quotedPreview:  { label: "quoted reply text", css: '[data-tid="quoted-reply-preview-content"]', scope: "demand", verified: "live DOM" },
+  composeEditor:  { label: "compose box", css: '[data-tid="ckeditor"]', scope: "chat", verified: "live DOM" },
+  sendButton:     { label: "send button", css: '[data-tid="sendMessageCommands-send"]', scope: "chat", verified: "live DOM" },
   // The @-picker that opens when "@Name" is typed in the compose box (not yet seen live: first live
   // test in the owner's test chat confirms it).
-  mentionPicker:  { css: '[data-tid="mentions-suggestions"], [role="listbox"]', scope: "demand", verified: "not yet" },
-  mentionOption:  { css: '[role="listbox"] [role="option"], [data-tid="mentions-suggestions"] [role="option"]', scope: "demand", verified: "not yet" }
+  mentionPicker:  { label: "people picker", css: '[data-tid="mentions-suggestions"], [role="listbox"]', scope: "demand", verified: "not yet" },
+  mentionOption:  { label: "people picker", css: '[role="listbox"] [role="option"], [data-tid="mentions-suggestions"] [role="option"]', scope: "demand", verified: "not yet" }
 };
-// The owner's display name: the avatar's label, "Profile picture of <name>."
+// `label` is the readable name the heartbeat's self-test reports.
+// The owner's display name (the heartbeat's `account`): the avatar's label, "Profile picture of <name>."
 var TEAMS_SELF_NAME_RE = /^Profile picture of (.+?)\.?$/;
 // Titles Teams uses for sign-in pages (the content script isn't loaded there; the worker checks the URL).
 var TEAMS_LOGIN_HOSTS = ["login.microsoftonline.com", "login.live.com", "login.microsoft.com"];

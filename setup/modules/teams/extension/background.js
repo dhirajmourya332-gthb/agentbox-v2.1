@@ -108,14 +108,14 @@ async function heartbeat() {
     body.url = (t.url || "").split("?")[0];
     if (isTeamsUrl(t.url)) {
       const s = await tabMessage({ type: "state" }, 8000);
-      body = { ...body, signed_in: !!s.signed_in, url: s.url || body.url, chats: s.chats || [] };
+      body = { ...body, signed_in: !!s.signed_in, ...(s.account ? { account: s.account } : {}), url: s.url || body.url, chats: s.chats || [] };
       if (Date.now() - state.selftestAt > (state.cfg?.selftest_every_ms || SELFTEST_EVERY_MS) && s.signed_in) {
         state.selftest = s.selftest;
         state.selftestAt = Date.now();
       }
     }
   } catch { /* signed_in stays false: no Teams page to ask */ }
-  if (state.selftest) body.selftest = { ok: state.selftest.ok, failed: state.selftest.failed };
+  if (state.selftest) body.selftest = { ok: state.selftest.ok, at: state.selftest.at, failed: state.selftest.failed };
   try { await call("POST", "/heartbeat", body); } catch { /* agentbox down: next beat */ }
   flush();
 }

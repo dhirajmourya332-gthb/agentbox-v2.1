@@ -177,29 +177,31 @@
     const signedIn = !!q("signedInMarker") && !!q("chatTree");
     return {
       signed_in: signedIn,
+      ...(selfName() ? { account: selfName() } : {}),
       url: location.origin + location.pathname,
       chats: signedIn ? chatList().map((c) => ({ chat_id: c.chat_id, chat_title: c.chat_title, chat_kind: c.chat_kind, unread: c.unread })) : [],
     };
   }
 
-  let lastDemandFail = {};
+  const lastDemandFail = {}; // selector name -> detail, set when a send needed it and it wasn't there
   function selfTest() {
     const failed = [];
+    const add = (key, detail) => failed.push({ name: S[key]?.label || key, detail });
     const chatOpen = !!q("messageList");
-    for (const [name, def] of Object.entries(S)) {
+    for (const [key, def] of Object.entries(S)) {
       if (def.scope === "demand") continue;
       if (def.scope === "chat" && !chatOpen) continue;
-      if (!document.querySelector(def.css)) failed.push(name);
+      if (!document.querySelector(def.css)) add(key, `nothing matches ${def.css}`);
     }
     if (chatOpen) {
       // The parts of a message the reader needs, on the messages actually showing.
       const msgs = qa("message");
-      if (msgs.length && !msgs.some((m) => m.getAttribute("data-mid") && m.querySelector(S.messageContent.css))) failed.push("message(data-mid/content)");
-      if (msgs.length && !q("messageAuthor")) failed.push("messageAuthor");
+      if (msgs.length && !msgs.some((m) => m.getAttribute("data-mid") && m.querySelector(S.messageContent.css))) add("message", "no message has a data-mid and a text body");
     }
-    if (!selfName()) failed.push("signedInMarker(label)");
-    failed.push(...Object.keys(lastDemandFail));
-    return { ok: failed.length === 0, failed: [...new Set(failed)], at: new Date().toISOString() };
+    if (q("signedInMarker") && !selfName()) add("signedInMarker", "the avatar has no readable name label");
+    for (const [key, detail] of Object.entries(lastDemandFail)) add(key, detail);
+    const seenNames = new Set();
+    return { ok: failed.length === 0, at: new Date().toISOString(), failed: failed.filter((f) => !seenNames.has(f.name) && seenNames.add(f.name)) };
   }
 
   // ---------- sending ----------
@@ -239,7 +241,7 @@
       const o = qa("mentionOption").filter(visible);
       return o.length ? o : null;
     }, 4000, 150);
-    if (!options) { lastDemandFail.mentionOption = true; throw new Error(`mention: no one matches "${name}"`); }
+    if (!options) { lastDemandFail.mentionOption = `no picker option appeared for "${name}"`; throw new Error(`mention: no one matches "${name}"`); }
     delete lastDemandFail.mentionOption;
     // Exact person: the option's name is the wanted one (a job title or e-mail may follow it).
     const want = name.toLowerCase();
