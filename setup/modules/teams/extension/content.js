@@ -281,6 +281,7 @@
   }
 
   async function sendItem(item) {
+    if (document.visibilityState !== "visible") throw new Error("not sent: the Teams tab is hidden");
     if (!q("signedInMarker")) throw new Error("not signed in to Teams");
     const row = await resolveChat(item);
     const cur = openChat();
@@ -319,14 +320,14 @@
       return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
     }), 8000, 150);
     void mine;
-    if (!posted) throw new Error("sent, but the message didn't appear in the chat");
+    if (!posted) throw new Error("not sent: the message didn't appear in the chat");
     const id = posted.getAttribute("data-mid");
     sentByUs.add(id);
     return { message_id: id };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-    if (msg?.type === "state") { reply({ ...state(), selftest: selfTest() }); return false; }
+    if (msg?.type === "state") { reply({ ...state(), visible: document.visibilityState === "visible", selftest: selfTest() }); return false; }
     if (msg?.type === "selftest") { reply(selfTest()); return false; }
     if (msg?.type === "send") {
       sendsWaiting++;
