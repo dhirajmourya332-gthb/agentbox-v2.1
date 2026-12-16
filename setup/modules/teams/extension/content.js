@@ -215,7 +215,11 @@
   function composeText() { return norm(q("composeEditor")?.textContent); }
 
   // Real keystrokes, from the service worker (see trustedInput there): the page ignores events a script makes.
+  // A send the service worker gave up on (its hard stop) is aborted: it types nothing more, clears its draft and ends.
+  const abortedSends = new Set();
+  let sendingId = null;
   async function input(op, arg) {
+    if (sendingId != null && abortedSends.has(sendingId) && op !== "clear") throw new Error("not sent: aborted (the send took too long)");
     let r = await bg({ type: "input", op, arg });
     if (!r?.ok) { await sleep(400); r = await bg({ type: "input", op, arg }); } // the first call after a page load can lose the race with the debugger attach
     if (!r?.ok) throw new Error("typing failed: " + (r?.error || "no answer from the service worker"));
@@ -281,6 +285,12 @@
   }
 
   async function sendItem(item) {
+    sendingId = item.id;
+    try { return await sendItemNow(item); } finally { sendingId = null; abortedSends.delete(item.id); }
+  }
+
+  async function sendItemNow(item) {
+    if (abortedSends.has(item.id)) throw new Error("not sent: aborted before it started");
     if (document.visibilityState !== "visible") throw new Error("not sent: the Teams tab is hidden");
     if (!q("signedInMarker")) throw new Error("not signed in to Teams");
     const row = await resolveChat(item);
@@ -293,47 +303,57 @@
     }
     const editor = await waitFor(() => q("composeEditor"), 4000);
     if (!editor) throw new Error("compose box not found");
-    if (composeText()) throw new Error("the compose box already has a draft; not overwriting it");
+    // Only one send runs at a time, so text already in the box is a leftover: clear it (and report it, in case the owner typed it).
+    let clearedDraft = "";
+    if (composeText()) {
+      clearedDraft = composeText().slice(0, 2000);
+      editor.focus();
+      for (let i = 0; i < 3 && composeText(); i++) { await input("clear"); await sleep(200); }
+      if (composeText()) throw Object.assign(new Error("the compose box has a draft that couldn't be cleared"), { cleared_draft: clearedDraft });
+    }
     const before = new Set(qa("message").map((m) => m.getAttribute("data-mid")));
     const startedAt = Date.now();
     editor.focus();
+    // The box was empty when we started, so whatever is in it after a failure is ours: it must not stay as a draft
+    // (it would block every later send to this chat).
+    const clearDraft = async () => {
+      for (let i = 0; i < 2 && composeText(); i++) { editor.focus(); await input("clear").catch(() => {}); await sleep(200); }
+    };
+    let posted;
     try {
       for (const part of planSegments(item.text, item.mentions || [])) {
         if (part.mention) await pickMention(editor, part.mention);
         else await typeText(editor, part.text);
       }
       if (!composeText()) throw new Error("typing into the compose box failed (the Teams window may need focus)");
+      await input("enter");
+      const squash = (t) => String(t || "").replace(/[@\s]/g, ""); // a mention adds spaces the typed text hasn't
+      const head = squash(item.text).slice(0, 30);
+      posted = await waitFor(() => abortedSends.has(item.id) || qa("message").find((m) => {
+        const mid = m.getAttribute("data-mid");
+        // data-mid is the post time in ms: an older message with the same words (a repeat) isn't ours.
+        return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
+      }), 8000, 150);
+      if (posted === true) throw new Error("not sent: aborted (the send took too long); it may still show up in the chat");
+      if (!posted) throw new Error("not sent: the message didn't appear in the chat");
     } catch (e) {
-      // Leave no half-typed text behind (the box was empty when we started).
-      editor.focus();
-      await input("clear").catch(() => {});
-      throw e;
+      await clearDraft();
+      throw Object.assign(e, clearedDraft ? { cleared_draft: clearedDraft } : {});
     }
-    if (!q("sendButton")) throw new Error("send button not found");
-    await input("enter");
-    const mine = selfName();
-    const squash = (t) => String(t || "").replace(/[@\s]/g, ""); // a mention adds spaces the typed text hasn't
-    const head = squash(item.text).slice(0, 30);
-    const posted = await waitFor(() => qa("message").find((m) => {
-      const mid = m.getAttribute("data-mid");
-      // data-mid is the post time in ms: an older message with the same words (a repeat) isn't ours.
-      return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
-    }), 8000, 150);
-    void mine;
-    if (!posted) throw new Error("not sent: the message didn't appear in the chat");
     const id = posted.getAttribute("data-mid");
     sentByUs.add(id);
-    return { message_id: id };
+    return { message_id: id, ...(clearedDraft ? { cleared_draft: clearedDraft } : {}) };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === "state") { reply({ ...state(), visible: document.visibilityState === "visible", selftest: selfTest() }); return false; }
     if (msg?.type === "selftest") { reply(selfTest()); return false; }
+    if (msg?.type === "abort") { abortedSends.add(msg.id); return false; }
     if (msg?.type === "send") {
       sendsWaiting++;
       exclusive(() => sendItem(msg.item))
         .finally(() => { sendsWaiting--; })
-        .then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e?.message || e).slice(0, 300) }));
+        .then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e?.message || e).slice(0, 300), ...(e?.cleared_draft ? { cleared_draft: e.cleared_draft } : {}) }));
       return true; // async reply
     }
     return false;

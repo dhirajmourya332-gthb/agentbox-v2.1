@@ -103,7 +103,7 @@ INT.setRoleIntegrations(coder.id, ["teams"]);
 INT.setRoleIntegrations(lead.id, ["teams"]);
 
 test("no existing table changed: teams.ts only creates teams_* tables and indexes", () => {
-  const src = fs.readFileSync(new URL("../src/teams.ts", import.meta.url), "utf8").replace(/DO UPDATE SET/g, "");
+  const src = fs.readFileSync(new URL("../src/teams.ts", import.meta.url), "utf8").replace(/DO UPDATE SET/g, "").replace("ALTER TABLE teams_outbox ADD COLUMN cleared_draft TEXT", ""); // the one column added after release
   assert.ok(!/ALTER\s+TABLE|DROP\s+TABLE/i.test(src));
   for (const m of src.matchAll(/(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS|INSERT (?:OR \w+ )?INTO|UPDATE|DELETE FROM)\s+(\w+)/gi)) assert.match(m[1], /^teams_/, m[0]);
   const tables = all<any>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'teams_%'`).map((r) => r.name).sort();
@@ -231,6 +231,39 @@ test("teams_send round trip against a fake extension: ok returns the message id"
   assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204);
 });
 
+test("a cleared leftover draft is recorded on the outbox row and shown to the agent", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "draft", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const sent = call(tl.teams_send, { chat: "Ops", text: "hello" });
+  const item = await extensionTakes(() => ({ body: { ok: true, message_id: "m-9", cleared_draft: "half a thought" } }));
+  assert.match(await sent, /Sent.*m-9.*cleared.*"half a thought"/);
+  assert.equal(get<any>(`SELECT cleared_draft FROM teams_outbox WHERE id = ?`, item.id).cleared_draft, "half a thought");
+});
+
+test("an item waiting behind a slow send isn't failed while the queue is moving", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "queue", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  T.LIMITS.sendWaitMs = 300;
+  try {
+    const first = tl.teams_send.handler({ chat: "Ops", text: "slow first" }, {});
+    const second = tl.teams_send.handler({ chat: "Ops", text: "second waits" }, {});
+    const a = await extensionTakes(null); // the first is in flight; the second sits queued past sendWaitMs
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE text = 'second waits'`).status, "queued", "still waiting its turn");
+    // 3 minutes old, but the queue is moving: not expired either
+    run(`UPDATE teams_outbox SET created_at = ? WHERE text = 'second waits'`, new Date(Date.now() - 3 * 60_000).toISOString());
+    T.expireOutbox();
+    assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE text = 'second waits'`).status, "queued");
+    await bridge("POST", `/api/teams/bridge/outbox/${a.id}/result`, { ok: true, message_id: "m-1" });
+    await first;
+    const b = await extensionTakes(() => ({ body: { ok: true, message_id: "m-2" } }));
+    assert.equal(b.text, "second waits");
+    assert.equal((await second).isError, undefined);
+  } finally { T.LIMITS.sendWaitMs = 60_000; }
+});
+
 test("teams_send errors are clear: chat not found, mention not found, bridge offline, never silently retried", async () => {
   await heartbeat();
   const inst = A.spawnInstance(coder.id, { label: "errs", createdBy: "owner" });
@@ -271,7 +304,7 @@ test("teams_send timeouts: not picked up → withdrawn (never sent later); picke
     assert.equal(r2.isError, true);
     assert.match(r2.content[0].text, /timeout.*(may or may not|check)/i);
     // 2 min later (clock moved back): marked timeout
-    run(`UPDATE teams_outbox SET created_at = ? WHERE id = ?`, new Date(Date.now() - 3 * 60_000).toISOString(), item.id);
+    run(`UPDATE teams_outbox SET created_at = ?, picked_at = ? WHERE id = ?`, new Date(Date.now() - 3 * 60_000).toISOString(), new Date(Date.now() - 3 * 60_000).toISOString(), item.id);
     T.expireOutbox();
     assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "timeout");
     assert.equal((await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "late" })).statusCode, 200, "a late result changes nothing");

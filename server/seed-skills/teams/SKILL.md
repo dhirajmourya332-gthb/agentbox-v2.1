@@ -15,6 +15,7 @@ Tools: `teams_chats`, `teams_read`, `teams_send`, `teams_subscribe`, `teams_unsu
 ## Rules
 - **Only chats your task is about.** Never post anywhere else, never start a conversation the owner didn't ask for.
 - **One message per send.** One point, short. Don't send a wall of text or several in a row.
+- **No quote-replies.** `teams_send` posts a new message; it can't reply to or quote a specific one. Say who or what you answer in the text (e.g. "@Priya re the build question: ...").
 - **@mention by display name**, exactly as Teams shows it: put the name in `mentions` and `@Name` in the text. A wrong name fails with "mention not found"; fix it, don't guess.
 - **`teams_send` never retries.** If it says "bridge offline", "chat not found" or a timeout, nothing is known to be sent: check with `teams_read` before trying again, and tell your lead or the owner if it stays broken.
 - **Read first.** `teams_read` shows what the bridge has stored (only since it started running). Check the recent messages before you reply.

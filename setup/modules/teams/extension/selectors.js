@@ -27,6 +27,9 @@ var TEAMS_SELECTORS = {
   quotedReply:    { label: "quoted reply", css: '[data-tid="quoted-reply-card"]', scope: "demand", verified: "live DOM" },
   quotedPreview:  { label: "quoted reply text", css: '[data-tid="quoted-reply-preview-content"]', scope: "demand", verified: "live DOM" },
   composeEditor:  { label: "compose box", css: '[data-tid="ckeditor"]', scope: "chat", verified: "live DOM" },
+  // Seen live (2026-12-16): the send button is in the DOM from the moment the chat opens, empty box or not, so its presence proves
+  // nothing about a message; the send path doesn't use it (Enter + "the message appeared" is the proof). Kept for the self-test only.
+  // The box also carries a link-preview area (url-preview*) and a formatting toolbar; neither blocked Enter.
   sendButton:     { label: "send button", css: '[data-tid="sendMessageCommands-send"]', scope: "chat", verified: "live DOM" },
   // The @-picker that opens when "@Name" is typed in the compose box (not yet seen live: first live
   // test in the owner's test chat confirms it).

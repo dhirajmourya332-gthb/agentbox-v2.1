@@ -66,8 +66,10 @@ run(`CREATE TABLE IF NOT EXISTS teams_outbox (
   message_id TEXT,
   created_at TEXT NOT NULL,
   picked_at TEXT,
-  done_at TEXT
+  done_at TEXT,
+  cleared_draft TEXT                   -- text that was in the compose box (a leftover) and was cleared before typing
 )`);
+if (!all<{ name: string }>(`PRAGMA table_info(teams_outbox)`).some((c) => c.name === "cleared_draft")) run(`ALTER TABLE teams_outbox ADD COLUMN cleared_draft TEXT`);
 
 export const LIMITS = {
   /** An event batch, one message's text, how long the extension may be silent before it's "offline". */
@@ -448,12 +450,12 @@ export const formatMessage = (m: TeamsMessage) =>
 // --- sending ---------------------------------------------------------------------------------------
 
 type Waiter = { resolve: (r: SendResult) => void };
-export type SendResult = { ok: true; message_id: string | null } | { ok: false; error: string };
+export type SendResult = { ok: true; message_id: string | null; cleared_draft?: string } | { ok: false; error: string; cleared_draft?: string };
 const resultWaiters = new Map<string, Waiter>();
 const pollers: Array<() => void> = [];
 
 /** Queue a message for the extension and wait for its result. Never retries: a timeout is reported, and the item is withdrawn if the extension hadn't taken it. */
-export async function sendMessage(agentId: string, input: { chat: string; text: string; mentions?: string[]; reply_to_id?: string }): Promise<SendResult> {
+export async function sendMessage(agentId: string, input: { chat: string; text: string; mentions?: string[] }): Promise<SendResult> {
   if (!teamsEnabled()) return { ok: false, error: "Teams is off on this computer." };
   if (!bridgeOnline()) return { ok: false, error: "bridge offline: the browser extension hasn't reported in recently (is Teams open and signed in?). Nothing was sent." };
   const text = input.text.trim();
@@ -462,13 +464,15 @@ export async function sendMessage(agentId: string, input: { chat: string; text: 
   const chat = resolveChat(input.chat);
   if ("error" in chat) return { ok: false, error: chat.error };
   const id = newId();
-  run(`INSERT INTO teams_outbox (id, agent_id, chat_id, chat_title, text, mentions, reply_to_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
-    id, agentId, chat.chat_id, chat.chat_title, text, JSON.stringify((input.mentions ?? []).map((m) => str(m, 200)).filter(Boolean)), input.reply_to_id ?? null, now());
+  run(`INSERT INTO teams_outbox (id, agent_id, chat_id, chat_title, text, mentions, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`,
+    id, agentId, chat.chat_id, chat.chat_title, text, JSON.stringify((input.mentions ?? []).map((m) => str(m, 200)).filter(Boolean)), now());
   const done = new Promise<SendResult>((resolve) => resultWaiters.set(id, { resolve }));
   for (const wake of pollers.splice(0)) wake();
-  const timer = setTimeout(() => {
-    const row = get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, id);
-    if (row?.status === "queued") {
+  const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+    const row = get<any>(`SELECT status, picked_at FROM teams_outbox WHERE id = ?`, id);
+    if ((row?.status === "queued" && queueMoving()) || (row?.status === "picked" && Date.now() - Date.parse(row.picked_at) < LIMITS.sendWaitMs)) {
+      timer.refresh(); // only waiting its turn behind a slow send: it isn't stuck
+    } else if (row?.status === "queued") {
       finishOutbox(id, "timeout", "timeout: the extension didn't pick the message up in time. It was NOT sent.");
     } else if (row?.status === "picked") {
       resultWaiters.get(id)?.resolve({ ok: false, error: "timeout: the extension took the message but hasn't confirmed it. It may or may not have been posted; check with teams_read before sending again." });
@@ -480,20 +484,30 @@ export async function sendMessage(agentId: string, input: { chat: string; text: 
   return r;
 }
 
-function finishOutbox(id: string, status: "sent" | "failed" | "timeout", error: string | null, messageId: string | null = null) {
-  run(`UPDATE teams_outbox SET status = ?, error = ?, message_id = ?, done_at = ? WHERE id = ?`, status, error, messageId, now(), id);
+function finishOutbox(id: string, status: "sent" | "failed" | "timeout", error: string | null, messageId: string | null = null, clearedDraft: string | null = null) {
+  run(`UPDATE teams_outbox SET status = ?, error = ?, message_id = ?, done_at = ?, cleared_draft = COALESCE(?, cleared_draft) WHERE id = ?`, status, error, messageId, now(), clearedDraft, id);
   if (status === "sent" && messageId) run(`UPDATE teams_messages SET from_bridge = 1 WHERE id = ?`, messageId);
   const w = resultWaiters.get(id);
   if (w) {
     resultWaiters.delete(id);
-    w.resolve(status === "sent" ? { ok: true, message_id: messageId } : { ok: false, error: error ?? status });
+    const cleared = clearedDraft ? { cleared_draft: clearedDraft } : {};
+    w.resolve(status === "sent" ? { ok: true, message_id: messageId, ...cleared } : { ok: false, error: error ?? status, ...cleared });
   }
   notify();
 }
 
+/** True while the extension is busy with the queue: an item is in flight (picked, not stale) or one just finished. Queued items are then waiting their turn, not stuck. */
+function queueMoving(): boolean {
+  const cutoff = new Date(Date.now() - LIMITS.outboxMs).toISOString();
+  const justNow = new Date(Date.now() - 5000).toISOString();
+  return !!get(`SELECT 1 FROM teams_outbox WHERE (status = 'picked' AND picked_at >= ?) OR done_at >= ? LIMIT 1`, cutoff, justNow);
+}
+
 export function expireOutbox() {
   const cutoff = new Date(Date.now() - LIMITS.outboxMs).toISOString();
-  for (const r of all<{ id: string }>(`SELECT id FROM teams_outbox WHERE status IN ('queued', 'picked') AND created_at <= ?`, cutoff)) {
+  // A picked item is judged by when it was picked; a queued one by its age, unless the queue is moving (it's waiting behind a slow send).
+  const moving = queueMoving();
+  for (const r of all<{ id: string }>(`SELECT id FROM teams_outbox WHERE (status = 'picked' AND COALESCE(picked_at, created_at) <= ?) OR (status = 'queued' AND created_at <= ? AND ?)`, cutoff, cutoff, moving ? 0 : 1)) {
     finishOutbox(r.id, "timeout", "timeout: no result from the extension within 2 minutes");
   }
 }
@@ -505,7 +519,7 @@ export async function nextOutbox(waitS: number, signal?: { aborted: boolean }): 
     const row = get<any>(`SELECT * FROM teams_outbox WHERE status = 'queued' ORDER BY created_at LIMIT 1`);
     if (!row) return null;
     run(`UPDATE teams_outbox SET status = 'picked', picked_at = ? WHERE id = ?`, now(), row.id);
-    return { id: row.id, chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, text: row.text, mentions: parseNames(row.mentions), reply_to_id: row.reply_to_id ?? undefined };
+    return { id: row.id, chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, text: row.text, mentions: parseNames(row.mentions) };
   };
   const deadline = Date.now() + Math.min(Math.max(0, waitS), LIMITS.longPollMaxS) * 1000;
   for (;;) {
@@ -525,8 +539,9 @@ export function outboxResult(id: string, body: any) {
   const row = get<any>(`SELECT * FROM teams_outbox WHERE id = ?`, id);
   if (!row) throw Object.assign(new Error("No such outbox item"), { statusCode: 404 });
   if (row.status === "sent" || row.status === "failed") return; // idempotent
-  if (body?.ok === true) finishOutbox(id, "sent", null, str(body.message_id, 300) || null);
-  else finishOutbox(id, "failed", str(body?.error, 500) || "the extension couldn't send it");
+  const cleared = typeof body?.cleared_draft === "string" && body.cleared_draft ? body.cleared_draft.slice(0, 2000) : null;
+  if (body?.ok === true) finishOutbox(id, "sent", null, str(body.message_id, 300) || null, cleared);
+  else finishOutbox(id, "failed", str(body?.error, 500) || "the extension couldn't send it", null, cleared);
 }
 
 // --- status, housekeeping ---------------------------------------------------------------------------
