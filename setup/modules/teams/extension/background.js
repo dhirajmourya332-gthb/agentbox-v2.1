@@ -14,7 +14,7 @@ async function config() {
   const c = await r.json();
   if (!c.url || !c.secret) throw new Error("config.json needs url and secret");
   // teams_url, selftest_every_ms and send_timeout_ms are optional (tests point them at a fixture page / a short interval).
-  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS, send_timeout_ms: Number(c.send_timeout_ms) || 0 };
+  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS, send_timeout_ms: Number(c.send_timeout_ms) || 0, post_wait_ms: Number(c.post_wait_ms) || 0 };
   return state.cfg;
 }
 
@@ -234,7 +234,7 @@ async function sendToTab(item) {
   const t = await teamsTab();
   if (!isTeamsUrl(t.url)) throw new Error("the Teams window is not on Teams (sign-in page?)");
   const hardStop = (state.cfg && state.cfg.send_timeout_ms) || SEND_TIMEOUT_MS;
-  const answer = chrome.tabs.sendMessage(t.id, { type: "send", item });
+  const answer = chrome.tabs.sendMessage(t.id, { type: "send", item: item.post_wait_ms || !state.cfg.post_wait_ms ? item : { ...item, post_wait_ms: state.cfg.post_wait_ms } });
   const TIMED_OUT = Symbol("timeout");
   let timer;
   const first = await Promise.race([answer, new Promise((r) => { timer = setTimeout(() => r(TIMED_OUT), hardStop); })]);

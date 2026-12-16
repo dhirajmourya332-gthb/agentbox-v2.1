@@ -89,7 +89,7 @@ export const LIMITS = {
   /** An event batch, one message's text, how long the extension may be silent before it's "offline". */
   batch: 200, text: 20_000, offlineMs: 90_000,
   ttlDefaultH: 24, ttlMaxH: 24 * 7, subsPerAgent: 10, note: 1000,
-  sendWaitMs: 60_000, historyWaitMs: Number(process.env.AGENTBOX_TEAMS_HISTORY_WAIT_MS ?? 60_000), historyMaxDays: 30, historyMaxMessages: 500, outboxMs: 2 * 60_000, longPollMaxS: 30,
+  sendWaitMs: 60_000, historyWaitMs: Number(process.env.AGENTBOX_TEAMS_HISTORY_WAIT_MS ?? 60_000), historyMaxDays: 30, historyMaxMessages: 500, outboxMs: 2 * 60_000, ambiguousResendMs: 10 * 60_000, longPollMaxS: 30,
   /** A burst becomes one wake-up: it goes out this long after the last message, but at most `burstMaxMs` after the first. */
   burstQuietMs: Number(process.env.AGENTBOX_TEAMS_QUIET_MS ?? 3000), burstMaxMs: Number(process.env.AGENTBOX_TEAMS_BURST_MS ?? 10_000),
   /** An own message seen by the extension this long after it was queued still counts as the bridge's. */
@@ -556,6 +556,11 @@ export async function sendMessage(agentId: string, input: { chat: string; text: 
   if (text.length > LIMITS.text) return { ok: false, error: `Message too long (max ${LIMITS.text} characters).` };
   const chat = resolveChat(input.chat);
   if ("error" in chat) return { ok: false, error: chat.error };
+  // The same text to the same chat right after an "it may still be posted" failure is most likely a duplicate (it usually did post).
+  const since = new Date(Date.now() - LIMITS.ambiguousResendMs).toISOString();
+  if (get(`SELECT 1 FROM teams_outbox WHERE kind = 'send' AND chat_id = ? AND text = ? AND status = 'failed' AND created_at >= ? AND (error LIKE '%may still be posted%' OR error LIKE '%may or may not have been posted%')`, chat.chat_id, text, since)) {
+    return { ok: false, error: "Not sent: an earlier send of this exact text to this chat ended unconfirmed (\"it may still be posted\") in the last 10 minutes, and it usually HAS posted. Run teams_read on the chat first. If it really isn't there, change the wording slightly and send again. Nothing was sent now." };
+  }
   const id = newId();
   run(`INSERT INTO teams_outbox (id, agent_id, chat_id, chat_title, text, mentions, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`,
     id, agentId, chat.chat_id, chat.chat_title, text, JSON.stringify((input.mentions ?? []).map((m) => str(m, 200)).filter(Boolean)), now());

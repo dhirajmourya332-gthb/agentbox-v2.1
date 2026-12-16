@@ -165,6 +165,16 @@ test("a failure after typing leaves the compose box empty", async () => {
   } finally { await fx("noPost = false"); }
 });
 
+test("Teams emptied the compose box but no bubble shows: reported as sent (no id), not as a failure", async () => {
+  await fx("clearNoPost = true");
+  try {
+    stub.queue({ id: "cn1", kind: "send", chat_id: "19:aaa@thread.v2", text: "accepted but invisible", post_wait_ms: 2000 });
+    const r = await until(() => stub.results.find((x) => x.id === "cn1"), 20000, "result cn1");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(!r.message_id);
+  } finally { await fx("clearNoPost = false"); }
+});
+
 test("a long message with two mentions and URLs posts even when there is no send button", async () => {
   const urls = "https://example.com/a/very/long/path/one?x=1&y=2 https://example.org/second/link https://github.com/org/repo/pull/53";
   const text = "@Allwin N and @Priya Shah please look: " + "lorem ipsum dolor sit amet ".repeat(12) + urls + " " + urls;
