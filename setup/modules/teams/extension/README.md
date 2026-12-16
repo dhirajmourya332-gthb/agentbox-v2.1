@@ -29,3 +29,9 @@ Opening an unread chat to read it marks it read in Teams (also for the owner's o
 ## Tests
 `node setup/modules/teams/test/test_extension.mjs` (real extension in a throwaway headless Chromium, a fixture page with the
 Teams DOM landmarks and a stub of the bridge routes) and `python3 setup/modules/teams/test/test_teams_module.py`.
+
+## Watchdog
+Every beat (30 s) and before each send, `tidy()` in background.js keeps the Teams tab healthy, touching only the extension's own window:
+`autoDiscardable:false` on the tab; any stray tab in the window is moved out; the tab is re-activated if it isn't the active one; a discarded or frozen tab is reloaded.
+If content.js doesn't answer `state` on 3 beats in a row, the tab is reloaded in place. The heartbeat carries `visible` and, when something is wrong, `unhealthy` (`hidden`, `not answering`, `reloading`); the portal status shows both.
+A send while the page isn't visible fails at once with "not sent: the Teams tab is hidden".
