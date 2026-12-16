@@ -4,7 +4,7 @@
 import http from "node:http";
 
 export async function startStub({ secret = "test-secret", port = 0 } = {}) {
-  const st = { events: [], heartbeats: [], results: [], outbox: [], badAuth: 0, waiters: [], seenIds: new Set() };
+  const st = { events: [], heartbeats: [], results: [], outbox: [], badAuth: 0, failResults: false, waiters: [], seenIds: new Set() };
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, "http://x");
     const cors = { "Access-Control-Allow-Origin": req.headers.origin || "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" };
@@ -32,7 +32,8 @@ export async function startStub({ secret = "test-secret", port = 0 } = {}) {
         return;
       }
       const m = /^\/api\/teams\/bridge\/outbox\/([^/]+)\/result$/.exec(u.pathname);
-      if (req.method === "POST" && m) { st.results.push({ id: decodeURIComponent(m[1]), ...JSON.parse(body), at: Date.now() }); return json(200, { ok: true }); }
+      if (req.method === "POST" && m) {
+        if (st.failResults) return json(503, { error: "down" }); st.results.push({ id: decodeURIComponent(m[1]), ...JSON.parse(body), at: Date.now() }); return json(200, { ok: true }); }
       json(404, { error: "no route" });
     });
   });

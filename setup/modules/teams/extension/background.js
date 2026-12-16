@@ -164,7 +164,7 @@ async function flush() {
 
 // ---------- heartbeat ----------
 async function heartbeat() {
-  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, visible: false };
+  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, build: chrome.runtime.getManifest().version_name || "", visible: false };
   try {
     const { t, unhealthy } = await tidy(await teamsTab());
     body.url = (t.url || "").split("?")[0];
@@ -183,8 +183,35 @@ async function heartbeat() {
     }
   } catch { /* signed_in stays false: no Teams page to ask */ }
   if (state.selftest) body.selftest = { ok: state.selftest.ok, at: state.selftest.at, failed: state.selftest.failed };
-  try { await call("POST", "/heartbeat", body); } catch { /* agentbox down: next beat */ }
+  try {
+    await call("POST", "/heartbeat", body);
+  } catch { /* agentbox down: next beat */ }
   flush();
+  flushResults();
+}
+
+// ---------- send results: kept until agentbox has them ----------
+// A result is stored before it is posted and removed only when the server answers (any 2xx or 4xx: it has it, or it doesn't know the item).
+// If agentbox is down or restarting meanwhile, the next beat posts it again; the server takes it even after the item timed out, so the
+// message it records is known as our own. Nothing is ever sent to Teams again: only the result is retried.
+async function storeResult(id, body) {
+  const { results = [] } = await chrome.storage.local.get("results");
+  await chrome.storage.local.set({ results: results.filter((r) => r.id !== id).concat({ id, body, at: Date.now() }).slice(-100) });
+}
+let flushingResults = false;
+async function flushResults() {
+  if (flushingResults) return;
+  flushingResults = true;
+  try {
+    const { results = [] } = await chrome.storage.local.get("results");
+    for (const r of results) {
+      let res;
+      try { res = await call("POST", `/outbox/${encodeURIComponent(r.id)}/result`, r.body); } catch { return; } // down: next beat
+      if (res.status >= 500 || res.status === 401 || res.status === 403) return;
+      const now = (await chrome.storage.local.get("results")).results || [];
+      await chrome.storage.local.set({ results: now.filter((x) => x.id !== r.id) });
+    }
+  } finally { flushingResults = false; }
 }
 
 // One send at a time, end to end: the next item isn't taken until this one has answered. At the hard stop the page is told
@@ -227,10 +254,7 @@ async function outboxLoop() {
       }
       const cleared = result.cleared_draft ? { cleared_draft: String(result.cleared_draft).slice(0, 2000) } : {};
       const body = result.ok ? { ok: true, message_id: result.message_id, ...cleared } : { ok: false, error: result.error || "send failed", ...cleared };
-      for (let i = 0; i < 3; i++) {
-        try { const r = await call("POST", `/outbox/${encodeURIComponent(item.id)}/result`, body); if (r.ok) break; } catch { /* retry */ }
-        await sleep(1000);
-      }
+      await storeResult(item.id, body); await flushResults();
     }
   } finally { state.loop = false; }
 }

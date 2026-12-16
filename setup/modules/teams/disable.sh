@@ -4,7 +4,7 @@
 source "$(dirname "$0")/../../lib/common.sh"
 need_root
 EXT_DIR="${TEAMS_EXT_DIR:-$AGENT_HOME/.agentbox/teams-bridge-ext}"
-rm -rf "$EXT_DIR"
+rm -rf "$EXT_DIR" "$EXT_DIR.next"
 [ "${TEAMS_SKIP_RESTART:-}" = 1 ] && exit 0
 has_systemd || exit 0
 if systemctl is-active --quiet agentbox-chromium && pgrep -af "[-]-load-extension=" >/dev/null; then
