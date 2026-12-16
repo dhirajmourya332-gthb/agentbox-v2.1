@@ -14,7 +14,7 @@ import { linkedList, linkedSection } from "./linkedWork.ts";
 import { groupLeadNote, groupLeadState, workspaceNote } from "./groupWork.ts";
 import { departmentNote, departmentState } from "./departments.ts";
 import { sharedNote } from "./shares.ts";
-import { afterAgentReply, groupPrompt, holdingGroupOf, isNoReply } from "./groups.ts";
+import { afterAgentReply, groupPrompt, holdingGroupOf, isNoReply, mayStaySilent } from "./groups.ts";
 import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
 import { displayState, releaseDisplay, isPaused, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
 import { heartbeat } from "./progress.ts";
@@ -870,8 +870,8 @@ async function runTask(taskId: string) {
       // In a group chat the note would be noise for everyone: skip it there.
       if (get(`SELECT 1 FROM threads WHERE id = ? AND kind = 'group'`, task.thread_id) === undefined) postSystemNote(task.thread_id, content);
       if (c?.post_tokens) contextTokens = c.post_tokens;
-    } else if (task.source === "group" && isNoReply(texts.at(-1) ?? content)) {
-      // In a group, a turn that ends with "nothing to add" isn't posted (or routed).
+    } else if (mayStaySilent(task) && isNoReply(texts.at(-1) ?? content)) {
+      // In a group, a turn that ends with "nothing to add" isn't posted (or routed). Same for a workspace check-in there.
       content = "NO_REPLY";
     } else postAgentMessage(agent, task, content);
     if (contextTokens !== null) {

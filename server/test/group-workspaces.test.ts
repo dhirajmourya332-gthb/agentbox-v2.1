@@ -126,7 +126,7 @@ test("a question from inside a workspace goes to the group lead first, blocks it
   assert.match(r.text, /went to tech-lead#\d+, the lead of the group/);
   assert.equal(all(`SELECT 1 FROM attention`).length, 0, "the owner isn't asked");
   const q = get<any>(`SELECT * FROM tasks WHERE agent_id = ? AND title LIKE 'Question from%'`, lead.id);
-  assert.equal(q.thread_id, A.dmThreadOf(lead.id), "outside the group chat");
+  assert.equal(q.thread_id, group.id, "runs in the lead's group session");
   assert.equal(q.from_agent_id, helper.id, "the lead's reply goes back to the asker");
   assert.equal(step("payments-dead-code").status, "blocked");
   assert.match(step("payments-dead-code").note, /Delete the v1 refund path/);
@@ -178,6 +178,13 @@ test("a crew lead (not the group lead) launches: recorded, linked, its questions
   assert.equal(row.launched_by, m1.id);
   const first = get<any>(`SELECT * FROM tasks WHERE agent_id = ? ORDER BY created_at LIMIT 1`, w.id);
   assert.equal(first.from_agent_id, m1.id, "first report goes to the launcher");
+  // ...and its report lands in the launcher's group thread (short header shown, full text in the prompt).
+  run(`UPDATE tasks SET status = 'done', result = ? WHERE id = ?`, "Plan: three steps. " + "x".repeat(300), first.id);
+  TM.returnResult(get<any>(`SELECT * FROM tasks WHERE id = ?`, first.id));
+  const back = get<any>(`SELECT * FROM tasks WHERE agent_id = ? AND source = 'result' AND title = 'Report: Flaky tests'`, m1.id);
+  assert.equal(back.thread_id, g2.id, "group thread");
+  assert.match(back.prompt, /Plan: three steps/);
+  assert.equal(get<any>(`SELECT content FROM messages WHERE task_id = ?`, back.id).content, "Finished **Flaky tests**");
   assert.match(first.prompt, /Workspace from qa-lead#\d+, a member of #qa/);
   assert.equal(L.linksOf(m1.id).links.some((l: any) => l.work.id === w.id), true);
   assert.equal(L.linksOf(lead2.id).links.some((l: any) => l.work.id === w.id), false);
@@ -378,7 +385,10 @@ test("a helper's report turn ending with the tree idle sends the launcher exactl
   assert.match(r[0].prompt, /All shipped\. PR #5\./);
   assert.match(r[0].prompt, /Roadmap|no roadmap/);
   assert.equal(r[0].from_agent_id, null);
-  assert.equal(r[0].thread_id, A.dmThreadOf(gl.id));
+  assert.equal(r[0].thread_id, rg.id, "in the group thread, not the lead's DM");
+  const shown = get<any>(`SELECT content FROM messages WHERE task_id = ?`, r[0].id).content;
+  assert.equal(shown, "**Workspace: idle-ws — idle**", "the group shows a one-line header");
+  assert.doesNotMatch(r[0].prompt, /post_to_group/);
   GW.settleWorkspace(root.id); // same idle period again: nothing more
   assert.equal(reports(gl.id, "idle-ws").length, 1);
   // New work, then idle again: a second report.
@@ -467,6 +477,9 @@ test("a setup request from a workspace instance tells its launcher once; other w
   const n = needs(gl.id);
   assert.equal(n.length, before + 1);
   assert.equal(n.at(-1).title, "Workspace: setup-ws — needs setup");
+  assert.equal(n.at(-1).thread_id, rg.id, "in the group thread");
+  assert.match(get<any>(`SELECT content FROM messages WHERE task_id = ?`, n.at(-1).id).content, /^\*\*Workspace: setup-ws — needs setup\*\*$/);
+  assert.doesNotMatch(n.at(-1).prompt, /post_to_group/);
   assert.match(n.at(-1).prompt, /Connect GCP[\s\S]*You can:[\s\S]*Only the owner can:/);
   // The same card seen again (joined by the lead, or any later update): no second notice.
   const reqId = get<any>(`SELECT id FROM setup_requests WHERE requester_id = ?`, helper.id).id;
@@ -591,7 +604,7 @@ test("setup, plan and approval cards from a workspace are mirrored once into its
   const { g, gl, root, helper } = await launched("mirror-ws");
   const tasks = () => all<any>(`SELECT id FROM tasks`).length;
   const t0 = tasks();
-  const queued = () => all<any>(`SELECT id FROM tasks WHERE thread_id = ? AND status = 'queued'`, g.id).length;
+  const queued = () => all<any>(`SELECT id FROM tasks WHERE thread_id = ? AND status = 'queued' AND title NOT LIKE 'Workspace:%'`, g.id).length;
   const notes0 = queued();
   // Setup request
   await call(helper, "request_setup", { title: "Mirror GCP", why: "w", for_setup_agent: "x" }, A.dmThreadOf(helper.id)!);
@@ -690,7 +703,9 @@ test("check-in: a silent workspace past the interval gets one check-in with the 
   const c = checkins(gl.id, "silent-ws");
   assert.equal(c.length, 1);
   assert.equal(c[0].from_agent_id, null);
-  assert.equal(c[0].thread_id, A.dmThreadOf(gl.id));
+  assert.equal(c[0].thread_id, rg.id, "in the group thread");
+  assert.equal(get<any>(`SELECT content FROM messages WHERE task_id = ?`, c[0].id).content, "**Workspace: silent-ws — check-in due**");
+  assert.match(c[0].prompt, /NO_REPLY/);
   assert.match(c[0].prompt, /check-in due/);
   assert.match(c[0].prompt, /LIKELY STALL/);
   assert.match(c[0].prompt, /"building" has been running for/);
@@ -736,4 +751,16 @@ test("check-in: instructions tell launchers that following up is their job", asy
   const r = await call(gl, "launch_workspace", { title: "note-ws", brief: "b" }, rg.id);
   assert.match(r.text, /You own this workspace until it's finished/);
   assert.match((await call(gl, "message_workspace", { workspace: "note-ws", text: "go" }, rg.id)).text, /You still own this workspace until it's finished/);
+});
+
+test("workspace turns in a group thread: only check-ins may end with NO_REPLY; replies route @mentions", () => {
+  const t = (source: string, thread: string, title: string) => ({ source, thread_id: thread, title });
+  assert.equal(G.mayStaySilent(t("group", group.id, "x")), true);
+  assert.equal(G.mayStaySilent(t("result", group.id, "Workspace: A — check-in due")), true);
+  assert.equal(G.mayStaySilent(t("result", group.id, "Workspace: A — idle")), false);
+  assert.equal(G.mayStaySilent(t("result", A.dmThreadOf(lead.id)!, "Workspace: A — check-in due")), false, "a DM turn always replies");
+  assert.equal(G.inGroupThread(t("result", group.id, "Report: x")), true);
+  assert.equal(G.inGroupThread(t("result", A.dmThreadOf(lead.id)!, "Report: x")), false);
+  assert.equal(GW.launcherThread(lead), group.id);
+  assert.equal(GW.launcherThread(mk("loner")), A.dmThreadOf(A.getAgent(A.listAgents().find((a) => a.name === "loner")!.id)!.id));
 });
