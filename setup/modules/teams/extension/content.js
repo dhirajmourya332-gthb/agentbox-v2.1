@@ -257,13 +257,13 @@
       const o = qa("mentionOption").filter(visible);
       return o.length ? o : null;
     }, 4000, 150);
-    if (!options) { lastDemandFail.mentionOption = `no picker option appeared for "${name}"`; throw new Error(`mention: no one matches "${name}"`); }
+    if (!options) { lastDemandFail.mentionOption = `no picker option appeared for "${name}"`; throw new Error(`mention: no one matches "${name}"; they may not be a member of this chat`); }
     delete lastDemandFail.mentionOption;
     // Exact person: the option's name is the wanted one (a job title or e-mail may follow it).
     const want = name.toLowerCase();
     const label = (o) => norm(o.getAttribute("aria-label") || o.textContent).toLowerCase();
     const exact = options.filter((o) => label(o) === want || label(o).startsWith(want + " ") || label(o).startsWith(want + ","));
-    if (exact.length === 0) throw new Error(`mention: no one named exactly "${name}" in the picker`);
+    if (exact.length === 0) throw new Error(`mention: no one named exactly "${name}" in the picker; they may not be a member of this chat`);
     if (exact.length > 1) throw new Error(`mention: "${name}" matches ${exact.length} people`);
     exact[0].click();
     const ok = await waitFor(() => editor.querySelector(S.mention.css), 3000, 100);
@@ -327,15 +327,16 @@
       }
       if (!composeText()) throw new Error("typing into the compose box failed (the Teams window may need focus)");
       await input("enter");
+      const postWaitMs = Math.min(Number(item.post_wait_ms) || 8000, 8000); // the shorter value is for tests only
       const squash = (t) => String(t || "").replace(/[@\s]/g, ""); // a mention adds spaces the typed text hasn't
       const head = squash(item.text).slice(0, 30);
       posted = await waitFor(() => abortedSends.has(item.id) || qa("message").find((m) => {
         const mid = m.getAttribute("data-mid");
         // data-mid is the post time in ms: an older message with the same words (a repeat) isn't ours.
         return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
-      }), 8000, 150);
+      }), postWaitMs, 150);
       if (posted === true) throw new Error("not sent: aborted (the send took too long); it may still show up in the chat");
-      if (!posted) throw new Error("not sent: the message didn't appear in the chat");
+      if (!posted) throw new Error(`Enter was pressed but the message didn't appear within ${postWaitMs / 1000} s; it may still be posted. Check with teams_read before sending again.`);
     } catch (e) {
       await clearDraft();
       throw Object.assign(e, clearedDraft ? { cleared_draft: clearedDraft } : {});

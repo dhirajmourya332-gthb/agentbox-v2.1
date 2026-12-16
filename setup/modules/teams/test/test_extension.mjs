@@ -137,7 +137,7 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
   for (const id of ["e1", "e2", "e3"]) await until(() => stub.results.find((x) => x.id === id), 15000, "result " + id);
   const by = (id) => stub.results.find((x) => x.id === id);
   assert.equal(by("e1").ok, false); assert.match(by("e1").error, /unknown chat/);
-  assert.equal(by("e2").ok, false); assert.match(by("e2").error, /no one/);
+  assert.equal(by("e2").ok, false); assert.match(by("e2").error, /no one.*may not be a member of this chat/);
   assert.equal(by("e3").ok, false); assert.match(by("e3").error, /matches 2 people/);
   const posted = await fx(`state()`);
   assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, 2, "failed sends must not post anything");
@@ -148,9 +148,9 @@ test("a failure after typing leaves the compose box empty", async () => {
   const box = () => evalPage(`document.getElementById("editor").textContent`);
   await fx("noPost = true");
   try {
-    stub.queue({ id: "d1", chat_id: "19:aaa@thread.v2", text: "this never posts @Allwin N", mentions: ["Allwin N"] });
+    stub.queue({ id: "d1", chat_id: "19:aaa@thread.v2", text: "this never posts @Allwin N", mentions: ["Allwin N"], post_wait_ms: 2000 });
     const r = await until(() => stub.results.find((x) => x.id === "d1"), 20000, "result d1");
-    assert.equal(r.ok, false); assert.match(r.error, /not sent/);
+    assert.equal(r.ok, false); assert.match(r.error, /^Enter was pressed but the message didn.t appear within 2 s; it may still be posted. Check with teams_read before sending again\./);
     assert.equal(await box(), "", "Enter that doesn't post must not leave a draft");
   } finally { await fx("noPost = false"); }
 });
