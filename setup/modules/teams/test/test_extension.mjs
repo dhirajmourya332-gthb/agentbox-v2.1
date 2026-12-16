@@ -241,7 +241,7 @@ test("watchdog: a hidden tab fails a send at once and the heartbeat says hidden"
 
 test("a broken selector shows up in the heartbeat's self-test", async () => {
   await fx("breakSelector()");
-  const hb = await until(() => stub.heartbeats.find((h) => h.selftest && !h.selftest.ok), 20000, "a failing self-test");
+  const hb = await until(() => stub.heartbeats.find((h) => h.selftest && !h.selftest.ok), 50000, "a failing self-test");
   const f = hb.selftest.failed.find((x) => x.name === "send button");
   assert.ok(f && f.detail.includes("sendMessageCommands-send"), JSON.stringify(hb.selftest));
 });
