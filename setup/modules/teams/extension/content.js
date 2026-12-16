@@ -290,6 +290,7 @@
   }
 
   async function sendItemNow(item) {
+    if (item?.kind !== "send" || typeof item.text !== "string" || !item.text) throw new Error("not sent: not a message to send (kind " + JSON.stringify(item?.kind) + ")");
     if (abortedSends.has(item.id)) throw new Error("not sent: aborted before it started");
     if (document.visibilityState !== "visible") throw new Error("not sent: the Teams tab is hidden");
     if (!q("signedInMarker")) throw new Error("not signed in to Teams");

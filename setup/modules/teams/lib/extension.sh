@@ -16,7 +16,8 @@ teams_ext_stage() {
   install -d -m 0700 -o "$user" -g "$user" "$new"
   for f in $TEAMS_EXT_FILES; do install -m 0644 -o "$user" -g "$user" "$src/$f" "$new/$f"; done
   build="$(teams_ext_build "$src")"
-  sed -i "s/^\(  \"version\": \"[^\"]*\",\)\$/\1\n  \"version_name\": \"$build\",/" "$new/manifest.json"
+  # The version changes with the build (0.1.<first 4 hex digits as a number>), so Chromium sees a new extension and reloads its worker.
+  sed -i "s/^  \"version\": \"[^\"]*\",\$/  \"version\": \"0.1.$((16#${build:0:4}))\",\n  \"version_name\": \"$build\",/" "$new/manifest.json"
   grep -q "\"version_name\": \"$build\"" "$new/manifest.json" || { echo "error: couldn't stamp the extension build" >&2; return 1; }
 }
 

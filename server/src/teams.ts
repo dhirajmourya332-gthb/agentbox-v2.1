@@ -162,6 +162,8 @@ export function recordHeartbeat(body: any) {
   setState("url", str(body?.url, 500));
   setState("version", str(body?.version, 40));
   setState("build", str(body?.build, 40));
+  // What this extension can do. An older one sends none: it must never be handed a kind of item it doesn't know (it would type it).
+  setState("caps", Array.isArray(body?.caps) ? body.caps.filter((c: any) => typeof c === "string").map((c: string) => c.slice(0, 20)).slice(0, 20).join(",") : "");
   // Optional (older extensions don't send them): whether the Teams tab is visible, and why it isn't healthy.
   setState("visible", typeof body?.visible === "boolean" ? (body.visible ? "1" : "0") : "");
   setState("unhealthy", str(body?.unhealthy, 40));
@@ -605,15 +607,25 @@ export function expireOutbox() {
   }
 }
 
+/** Whether the connected extension declared a capability in its last heartbeat (older ones declare none). */
+const bridgeCan = (cap: string) => (getState("caps") ?? "").split(",").includes(cap);
+
 /** The extension's long-poll: the oldest queued item (now marked picked), or null after `waitS` seconds. */
 export async function nextOutbox(waitS: number, signal?: { aborted: boolean }): Promise<any | null> {
   const take = () => {
     expireOutbox();
-    const row = get<any>(`SELECT * FROM teams_outbox WHERE status = 'queued' ORDER BY created_at LIMIT 1`);
-    if (!row) return null;
-    run(`UPDATE teams_outbox SET status = 'picked', picked_at = ? WHERE id = ?`, now(), row.id);
-    if (row.kind === "history") return { id: row.id, kind: "history", chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, since: row.since, max: LIMITS.historyMaxMessages };
-    return { id: row.id, chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, text: row.text, mentions: parseNames(row.mentions) };
+    for (;;) {
+      const row = get<any>(`SELECT * FROM teams_outbox WHERE status = 'queued' ORDER BY created_at LIMIT 1`);
+      if (!row) return null;
+      if (row.kind === "history" && !bridgeCan("history")) {
+        // An extension that predates history would take this for a message and type it. Never hand it over.
+        finishOutbox(row.id, "failed", "history was not loaded: the Teams extension is out of date (restart the Teams window to load the new one)");
+        continue;
+      }
+      run(`UPDATE teams_outbox SET status = 'picked', picked_at = ? WHERE id = ?`, now(), row.id);
+      if (row.kind === "history") return { id: row.id, kind: "history", chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, since: row.since, max: LIMITS.historyMaxMessages };
+      return { id: row.id, kind: "send", chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, text: row.text, mentions: parseNames(row.mentions) };
+    }
   };
   const deadline = Date.now() + Math.min(Math.max(0, waitS), LIMITS.longPollMaxS) * 1000;
   for (;;) {
