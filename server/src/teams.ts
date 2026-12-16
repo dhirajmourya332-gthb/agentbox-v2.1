@@ -74,6 +74,10 @@ run(`CREATE TABLE IF NOT EXISTS teams_outbox (
 )`);
 if (!all<{ name: string }>(`PRAGMA table_info(teams_outbox)`).some((c) => c.name === "cleared_draft")) run(`ALTER TABLE teams_outbox ADD COLUMN cleared_draft TEXT`);
 
+// A history request shares the outbox with sends (one operation at a time in the extension): kind 'history' carries `since` and no text.
+if (!all<{ name: string }>(`PRAGMA table_info(teams_outbox)`).some((c) => c.name === "kind")) run(`ALTER TABLE teams_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'send'`);
+if (!all<{ name: string }>(`PRAGMA table_info(teams_outbox)`).some((c) => c.name === "since")) run(`ALTER TABLE teams_outbox ADD COLUMN since TEXT`);
+
 // Wake-ups waiting in the burst window: kept so a restart doesn't lose them (the message itself is already stored and de-duplicated).
 run(`CREATE TABLE IF NOT EXISTS teams_pending (
   sub_id TEXT PRIMARY KEY,
@@ -85,7 +89,7 @@ export const LIMITS = {
   /** An event batch, one message's text, how long the extension may be silent before it's "offline". */
   batch: 200, text: 20_000, offlineMs: 90_000,
   ttlDefaultH: 24, ttlMaxH: 24 * 7, subsPerAgent: 10, note: 1000,
-  sendWaitMs: 60_000, outboxMs: 2 * 60_000, longPollMaxS: 30,
+  sendWaitMs: 60_000, historyWaitMs: Number(process.env.AGENTBOX_TEAMS_HISTORY_WAIT_MS ?? 60_000), historyMaxDays: 30, historyMaxMessages: 500, outboxMs: 2 * 60_000, longPollMaxS: 30,
   /** A burst becomes one wake-up: it goes out this long after the last message, but at most `burstMaxMs` after the first. */
   burstQuietMs: Number(process.env.AGENTBOX_TEAMS_QUIET_MS ?? 3000), burstMaxMs: Number(process.env.AGENTBOX_TEAMS_BURST_MS ?? 10_000),
   /** An own message seen by the extension this long after it was queued still counts as the bridge's. */
@@ -210,6 +214,7 @@ export function resolveChat(name: string): { chat_id: string; chat_title: string
 export function ingestEvents(events: unknown): number {
   const list = Array.isArray(events) ? events.slice(0, LIMITS.batch) : [];
   const fresh: string[] = [];
+  let live = false;
   const at = now();
   for (const e of list as any[]) {
     const id = str(e?.id, 300), chat_id = str(e?.chat_id, 300);
@@ -224,9 +229,11 @@ export function ingestEvents(events: unknown): number {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, chat_id, str(e.chat_title, 300), kinds.includes(e.chat_kind) ? e.chat_kind : "chat", sender, str(e.sender_id, 200) || null, text,
       JSON.stringify(mentions), str(e.reply_to_id, 300) || null, ts, at, mine ? 1 : 0);
-    if (r.changes) fresh.push(id);
+    // History the extension scrolled back to is stored, but never wakes anyone (it isn't news).
+    if (r.changes && e.history !== true) fresh.push(id);
+    if (e.history !== true) live = true;
   }
-  if (list.length) setState("last_event_at", at);
+  if (live) setState("last_event_at", at);
   for (const id of fresh) matchMessage(id);
   if (list.length) notify();
   return fresh.length;
@@ -237,7 +244,7 @@ function ownMessage(m: { id: string; chat_id: string; chat_title: string; text: 
   if (get(`SELECT 1 FROM teams_outbox WHERE message_id = ?`, m.id)) return true;
   const since = new Date(Date.now() - LIMITS.echoMs).toISOString();
   return !!get(
-    `SELECT 1 FROM teams_outbox WHERE status IN ('queued', 'picked', 'sent') AND created_at >= ? AND text = ?
+    `SELECT 1 FROM teams_outbox WHERE kind = 'send' AND status IN ('queued', 'picked', 'sent') AND created_at >= ? AND text = ?
        AND (chat_id = ? OR (chat_title != '' AND LOWER(chat_title) = ?)) LIMIT 1`,
     since, m.text, m.chat_id, lc(m.chat_title));
 }
@@ -280,7 +287,7 @@ export function portalMessages(limit: number) {
   const incoming = all<any>(`SELECT * FROM teams_messages WHERE from_bridge = 0 ORDER BY ts DESC LIMIT ?`, n).map((m) => ({
     id: m.id, direction: "in" as const, chat_id: m.chat_id, chat_title: m.chat_title, sender: m.sender, text: m.text, ts: m.ts, status: "received",
   }));
-  const outgoing = all<any>(`SELECT * FROM teams_outbox ORDER BY created_at DESC LIMIT ?`, n).map((o) => {
+  const outgoing = all<any>(`SELECT * FROM teams_outbox WHERE kind = 'send' ORDER BY created_at DESC LIMIT ?`, n).map((o) => {
     const a = o.agent_id ? getAgent(o.agent_id) : null;
     return {
       id: o.id, direction: "out" as const, chat_id: o.chat_id, chat_title: o.chat_title, text: o.text, ts: o.created_at,
@@ -473,6 +480,61 @@ export function readMessages(chatId: string, since: string | null, limit: number
     chatId, since ?? "", limit).map(messageOf);
 }
 
+// --- history (teams_read loading what the bridge never saw) ---------------------------------------
+
+/** `history_from:<chat>`: the oldest time the stored messages are known complete back to ("" = back to the chat's start). */
+const histKey = (chatId: string) => "history_from:" + chatId;
+export const historyFrom = (chatId: string): string | null => getState(histKey(chatId));
+
+const histWaiters = new Map<string, Promise<HistoryAnswer>>();
+export type HistoryAnswer = { note: string };
+
+function lessIso(a: string, b: string) { return a < b ? a : b; }
+
+/**
+ * Make sure the stored messages of a chat reach back to `since` (an ISO time): queue a history request, wait up to historyWaitMs,
+ * and return a note for the answer when something is worth saying (not complete, capped, bridge offline). "" when nothing to add.
+ */
+export async function ensureHistory(chat: { chat_id: string; chat_title: string }, since: string): Promise<string> {
+  const have = historyFrom(chat.chat_id);
+  if (have !== null && (have === "" || have <= since)) return "";
+  if (!teamsEnabled() || !bridgeOnline()) return "(bridge offline: answered from stored messages only; older history was not loaded)";
+  const start = () => {
+    const p = requestHistory(chat, since).finally(() => histWaiters.delete(chat.chat_id));
+    histWaiters.set(chat.chat_id, p);
+    return p;
+  };
+  const running = histWaiters.get(chat.chat_id);
+  if (!running) return (await start()).note;
+  // Another agent's request for this chat is in flight, maybe for a newer `since`: join it, and ask again only if it didn't reach back far enough.
+  const joined = await running;
+  const from = historyFrom(chat.chat_id);
+  if (from === null || (from !== "" && from > since)) return (await start()).note;
+  return joined.note;
+}
+
+async function requestHistory(chat: { chat_id: string; chat_title: string }, since: string): Promise<HistoryAnswer> {
+  const id = newId();
+  run(`INSERT INTO teams_outbox (id, agent_id, chat_id, chat_title, text, mentions, status, created_at, kind, since) VALUES (?, NULL, ?, ?, '', '[]', 'queued', ?, 'history', ?)`,
+    id, chat.chat_id, chat.chat_title, now(), since);
+  const done = new Promise<SendResult>((resolve) => resultWaiters.set(id, { resolve }));
+  for (const wake of pollers.splice(0)) wake();
+  const timer = setTimeout(() => {
+    const row = get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, id);
+    if (row?.status === "queued") finishOutbox(id, "timeout", "not picked up in time");
+    else if (row?.status === "picked") { resultWaiters.get(id)?.resolve({ ok: false, error: "still loading" }); resultWaiters.delete(id); }
+  }, LIMITS.historyWaitMs);
+  const r = await done;
+  clearTimeout(timer);
+  const from = historyFrom(chat.chat_id);
+  const reach = from === null ? "" : from === "" ? "the start of the chat" : from;
+  if (!r.ok) {
+    return { note: `(history was not loaded${r.error ? `: ${r.error}` : ""}${from !== null && from !== "" ? `; loaded back to ${reach}` : ""}; older messages may be missing)` };
+  }
+  if (from !== null && from !== "" && from > since) return { note: `(history fetched back to ${from}; older not loaded)` };
+  return { note: "" };
+}
+
 export const formatMessage = (m: TeamsMessage) =>
   `[${m.ts.slice(0, 16).replace("T", " ")} UTC] ${m.sender || "?"}${m.from_bridge ? " (sent by an agent)" : ""}: ${m.text}${m.mentions.length ? `  (mentions: ${m.mentions.join(", ")})` : ""}  {id ${m.id}}`;
 
@@ -534,9 +596,11 @@ function queueMoving(): boolean {
 
 export function expireOutbox() {
   const cutoff = new Date(Date.now() - LIMITS.outboxMs).toISOString();
+  // A history read runs up to ~100 s in the extension (60 s of scrolling plus the tab call), so it gets its own, longer limit.
+  const histCutoff = new Date(Date.now() - LIMITS.outboxMs - 120_000).toISOString();
   // A picked item is judged by when it was picked; a queued one by its age, unless the queue is moving (it's waiting behind a slow send).
   const moving = queueMoving();
-  for (const r of all<{ id: string }>(`SELECT id FROM teams_outbox WHERE (status = 'picked' AND COALESCE(picked_at, created_at) <= ?) OR (status = 'queued' AND created_at <= ? AND ?)`, cutoff, cutoff, moving ? 0 : 1)) {
+  for (const r of all<{ id: string }>(`SELECT id FROM teams_outbox WHERE (status = 'picked' AND COALESCE(picked_at, created_at) <= CASE WHEN kind = 'history' THEN ? ELSE ? END) OR (status = 'queued' AND created_at <= ? AND ?)`, histCutoff, cutoff, cutoff, moving ? 0 : 1)) {
     finishOutbox(r.id, "timeout", "timeout: no result from the extension within 2 minutes");
   }
 }
@@ -548,6 +612,7 @@ export async function nextOutbox(waitS: number, signal?: { aborted: boolean }): 
     const row = get<any>(`SELECT * FROM teams_outbox WHERE status = 'queued' ORDER BY created_at LIMIT 1`);
     if (!row) return null;
     run(`UPDATE teams_outbox SET status = 'picked', picked_at = ? WHERE id = ?`, now(), row.id);
+    if (row.kind === "history") return { id: row.id, kind: "history", chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, since: row.since, max: LIMITS.historyMaxMessages };
     return { id: row.id, chat_id: row.chat_id ?? undefined, chat_title: row.chat_title, text: row.text, mentions: parseNames(row.mentions) };
   };
   const deadline = Date.now() + Math.min(Math.max(0, waitS), LIMITS.longPollMaxS) * 1000;
@@ -570,6 +635,19 @@ export function outboxResult(id: string, body: any) {
   if (row.status === "sent" || row.status === "failed") return; // idempotent
   // A late result (the item already ended `timeout`, e.g. the server was down when the extension had it) is still taken: it records the
   // message id, so the echo of our own message isn't mistaken for someone else's. The agent that waited was told "may or may not be posted".
+  if (row.kind === "history") {
+    // The marker moves only when the extension says how far it got; a capped or timed-out fetch is complete back to the oldest it reached.
+    if (body?.ok === true) {
+      const oldest = Number.isFinite(Date.parse(body.oldest_ts)) ? new Date(body.oldest_ts).toISOString() : null;
+      const cur = historyFrom(row.chat_id);
+      const target = body.reached === "start" ? "" : body.reached === "since" ? row.since : oldest;
+      if (target !== null && target !== undefined) setState(histKey(row.chat_id), cur === null ? target : cur === "" || target === "" ? "" : lessIso(cur, target));
+      if (body.reached === "cap" || body.reached === "time") setState(histKey(row.chat_id) + ":capped", body.reached);
+      else run(`DELETE FROM teams_state WHERE key = ?`, histKey(row.chat_id) + ":capped");
+      finishOutbox(id, "sent", null);
+    } else finishOutbox(id, "failed", str(body?.error, 500) || "the extension couldn't load history");
+    return;
+  }
   const cleared = typeof body?.cleared_draft === "string" && body.cleared_draft ? body.cleared_draft.slice(0, 2000) : null;
   if (body?.ok === true) finishOutbox(id, "sent", null, str(body.message_id, 300) || null, cleared);
   else finishOutbox(id, "failed", str(body?.error, 500) || "the extension couldn't send it", null, cleared);

@@ -216,6 +216,57 @@ test("two sends queued back to back never overlap", async () => {
   assert.equal(html, "");
 });
 
+// ---- history (teams_read loads past messages on demand) ----
+test("a history request scrolls back to `since`, reports the messages as history events, and puts the open chat back", async () => {
+  await fx(`addHistoryChat(120)`);
+  await until(async () => (await fx("state()")).chats.length === 4, 5000, "the history chat");
+  const sinceIso = new Date(now - 24 * 3600000 - 70 * 3600000 - 1000).toISOString(); // 70 messages back
+  const n0 = stub.events.length;
+  stub.queue({ id: "hist-h1", kind: "history", chat_id: "19:hist@thread.v2", chat_title: "History Chat", since: sinceIso, max: 500 });
+  const r = await until(() => stub.results.find((x) => x.id === "hist-h1"), 40000, "the history result");
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.reached, "since");
+  assert.ok(Date.parse(r.oldest_ts) <= Date.parse(sinceIso));
+  const ev = stub.events.slice(n0).filter((e) => e.chat_id === "19:hist@thread.v2");
+  assert.ok(ev.length >= 70 && ev.length <= 120, "got " + ev.length);
+  assert.ok(ev.every((e) => e.history === true), "history events are flagged");
+  assert.ok(ev.some((e) => e.text === "hist message 120") && ev.some((e) => Date.parse(e.ts) <= Date.parse(sinceIso)));
+  assert.equal(r.count, ev.length);
+  assert.ok((await fx("loads")) >= 3, "it scrolled up repeatedly");
+  assert.ok(stub.events.slice(0, n0).concat(stub.events.slice(n0)).filter((e) => e.history).every((e) => e.chat_id === "19:hist@thread.v2"));
+  assert.equal((await fx("state()")).open, "19:aaa@thread.v2", "the previously open chat is back");
+  assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "it never types");
+});
+
+test("history stops at the cap and says so; asking again for older than the chat's start says 'start'", async () => {
+  stub.queue({ id: "hist-h2", kind: "history", chat_id: "19:hist@thread.v2", chat_title: "History Chat", since: "2000-01-01T00:00:00Z", max: 30 });
+  const r = await until(() => stub.results.find((x) => x.id === "hist-h2"), 40000, "the capped result");
+  assert.equal(r.ok, true); assert.equal(r.reached, "cap"); assert.ok(r.count >= 30);
+  stub.queue({ id: "hist-h3", kind: "history", chat_id: "19:hist@thread.v2", chat_title: "History Chat", since: "2000-01-01T00:00:00Z", max: 500 });
+  const r3 = await until(() => stub.results.find((x) => x.id === "hist-h3"), 40000, "the full result");
+  assert.equal(r3.reached, "start"); assert.equal(r3.count, 120);
+  assert.equal((await fx("state()")).open, "19:aaa@thread.v2");
+});
+
+test("a history request waits behind a send in the same queue: the send's result comes first, history events after it", async () => {
+  const n0 = stub.events.length;
+  stub.queue({ id: "hist-s9", chat_id: "19:bbb@thread.v2", chat_title: "Other Group", text: "queue order test", mentions: [] });
+  stub.queue({ id: "hist-h4", kind: "history", chat_id: "19:hist@thread.v2", chat_title: "History Chat", since: new Date(now - 30 * 3600000).toISOString(), max: 500 });
+  const h = await until(() => stub.results.find((x) => x.id === "hist-h4"), 40000, "the history result");
+  const s = stub.results.find((x) => x.id === "hist-s9");
+  assert.ok(s && s.ok, JSON.stringify(s));
+  assert.ok(s.at <= h.at);
+  const firstHist = stub.events.slice(n0).find((e) => e.history);
+  assert.ok(!firstHist || firstHist.at >= s.at, "no history event before the send finished");
+  assert.equal(stub.results.filter((x) => x.id === "hist-h4" || x.id === "hist-s9").length, 2);
+});
+
+test("history for an unknown chat fails cleanly", async () => {
+  stub.queue({ id: "hist-h5", kind: "history", chat_title: "No Such Chat", since: new Date(now - 1e6).toISOString(), max: 10 });
+  const r = await until(() => stub.results.find((x) => x.id === "hist-h5"), 15000, "the result");
+  assert.equal(r.ok, false); assert.match(r.error, /unknown chat/);
+});
+
 // ---- the Teams window is a popup; stray tabs are moved out; an old normal-window Teams tab migrates ----
 const sw = async (expr) => {
   const ts = (await cdp("Target.getTargets")).targetInfos.filter((x) => x.type === "service_worker" && x.url.endsWith("/background.js"));

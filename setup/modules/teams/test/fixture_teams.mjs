@@ -9,7 +9,7 @@ export function page({ now }) {
 <div data-tid="simple-collab-dnd-rail" role="tree" id="rail"></div>
 <div id="main">
   <div data-tid="chat-title" id="title"></div>
-  <div data-tid="chat-pane-message-list" id="list"></div>
+  <div data-tid="chat-pane-message-list" id="list" style="overflow-y:auto;height:240px"></div>
   <div data-tid="chat-pane-compose-message-footer">
     <div data-tid="ckeditor" id="editor" contenteditable="true" aria-label="Type a message" tabindex="0" style="min-height:30px;border:1px solid #888"></div>
     <button data-tid="sendMessageCommands-send" id="send">Send</button>
@@ -50,7 +50,20 @@ function renderList() {
     w.innerHTML += '<time datetime="' + new Date(Number(m.mid)).toISOString() + '"></time><div data-tid="chat-pane-message" data-mid="' + m.mid + '" role="group"><div id="content-' + m.mid + '"><div>' + m.html + '</div></div></div>';
     list.appendChild(w);
   }
+  list.scrollTop = list.scrollHeight;
 }
+// Older messages load a moment after the list is scrolled to its top, like Teams does (only chats with a .hidden backlog).
+$("#list").addEventListener("scroll", () => {
+  const c = chats.find((x) => x.id === open); const list = $("#list");
+  if (!c || !c.hidden || !c.hidden.length || list.scrollTop > 5 || c.loading) return;
+  c.loading = true;
+  setTimeout(() => {
+    const before = list.scrollHeight;
+    c.msgs.unshift(...c.hidden.splice(-20));
+    const keep = list.scrollTop; renderList(); list.scrollTop = list.scrollHeight - before + keep; c.loading = false;
+    window.__fx.loads = (window.__fx.loads || 0) + 1;
+  }, 250);
+});
 function openChat(id) { open = id; const c = chats.find((x) => x.id === id); c.unread = false; $("#title").textContent = c.title; renderRail(); renderList(); }
 function mentionHtml(n, me) { return '<span itemtype="http://schema.skype.com/Mention" data-mention-type="person"' + (me ? ' data-at-mention="me"' : "") + ">" + n + "</span>"; }
 window.__fx = {
@@ -60,6 +73,13 @@ window.__fx = {
     if (open === chatId) renderList(); else { c.unread = true; renderRail(); }
   },
   mention: (n, me) => mentionHtml(n, me),
+  // A chat with \`total\` messages, one per hour, the newest 20 loaded and the rest loading 20 at a time as the list is scrolled up.
+  addHistoryChat(total) {
+    const all = [];
+    for (let i = total; i >= 1; i--) all.push({ mid: String(NOW - i * 3600000 - 86400000), author: i % 2 ? "Priya Shah" : "Allwin N", html: "hist message " + (total - i + 1) });
+    chats.push({ id: "19:hist@thread.v2", title: "History Chat", group: true, unread: false, msgs: all.slice(-20), hidden: all.slice(0, -20) });
+    renderRail();
+  },
   rerender() { renderRail(); renderList(); },           // the same messages, new DOM nodes
   signOut() { document.querySelector('[data-tid="me-control-avatar"]').remove(); },
   breakSelector() { document.getElementById("send").removeAttribute("data-tid"); },

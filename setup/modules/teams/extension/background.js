@@ -162,6 +162,16 @@ async function flush() {
   } catch { /* retried on the next event or heartbeat */ } finally { flushing = false; }
 }
 
+// Wait (a few seconds at most) until every buffered event has been posted.
+async function drainEvents() {
+  for (let i = 0; i < 40; i++) {
+    await flush();
+    const { pending = [] } = await chrome.storage.local.get("pending");
+    if (!pending.length && !flushing) return;
+    await sleep(250);
+  }
+}
+
 // ---------- heartbeat ----------
 async function heartbeat() {
   let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, build: chrome.runtime.getManifest().version_name || "", visible: false };
@@ -245,6 +255,18 @@ async function outboxLoop() {
         else if (res.status !== 204) await sleep(5000);
       } catch { await sleep(3000); continue; }
       if (!item) continue;
+      if (item.kind === "history") {
+        // History is read, never typed: same one-at-a-time loop as a send, its own page call.
+        let r;
+        try {
+          await tidy(await teamsTab());
+          r = await tabMessage({ type: "history", item }, 100000);
+        } catch (e) { r = { ok: false, error: String(e.message || e).slice(0, 300) }; }
+        if (r.ok) await drainEvents(); // the messages are on the server before the result says "done"
+        await storeResult(item.id, r.ok ? { ok: true, oldest_ts: r.oldest_ts, reached: r.reached, count: r.count } : { ok: false, error: r.error || "history failed" });
+        await flushResults();
+        continue;
+      }
       let result;
       try {
         await tidy(await teamsTab());

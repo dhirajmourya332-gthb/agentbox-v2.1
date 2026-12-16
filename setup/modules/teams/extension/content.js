@@ -345,6 +345,70 @@
     return { message_id: id, ...(clearedDraft ? { cleared_draft: clearedDraft } : {}) };
   }
 
+  // ---------- reading history (teams_read on demand) ----------
+  // Opens the chat, scrolls the message list up until it is past `item.since` (or the start, 500 messages, 60 s) and reports what it
+  // read as history events (stored, never waking anyone). Never types. Leaves the previously open chat open.
+  const HISTORY_MS = 60_000;
+  function scrollerOf(list) {
+    for (let el = list; el && el !== document.documentElement; el = el.parentElement) {
+      const o = getComputedStyle(el).overflowY;
+      if ((o === "auto" || o === "scroll") && el.scrollHeight > el.clientHeight) return el;
+    }
+    return list;
+  }
+
+  async function historyItem(item) {
+    if (document.visibilityState !== "visible") throw new Error("history not loaded: the Teams tab is hidden");
+    if (!q("signedInMarker")) throw new Error("not signed in to Teams");
+    const row = await resolveChat(item);
+    const home = openChat();
+    if (!home || home.chat_id !== row.chat_id) {
+      if (!(await openRow(row, { reading: true }))) throw new Error(`couldn't open chat "${row.chat_title}"`);
+    }
+    try {
+      const chat = openChat();
+      const sinceMs = Date.parse(item.since) || 0;
+      const max = Math.min(Number(item.max) || 500, 500);
+      const end = Date.now() + HISTORY_MS;
+      const got = new Map();
+      const collect = () => { for (const m of readMessages(chat)) got.set(m.id, m); };
+      const oldest = () => { let o = Infinity; for (const m of got.values()) o = Math.min(o, Number(m.id)); return o; };
+      collect();
+      let reached = null, still = 0;
+      for (;;) {
+        if (got.size && oldest() <= sinceMs) { reached = "since"; break; }
+        if (got.size >= max) { reached = "cap"; break; }
+        if (Date.now() > end) { reached = "time"; break; }
+        if (still >= 3) { reached = "start"; break; }
+        const list = q("messageList");
+        if (!list) throw new Error("the message list went away");
+        const before = got.size, top = oldest();
+        const sc = scrollerOf(list);
+        sc.scrollTop = 0;
+        list.firstElementChild?.scrollIntoView?.({ block: "start" });
+        // older messages load a moment after the scroll: wait for the list to grow (or for 3 quiet rounds = the start of the chat)
+        await waitFor(() => { collect(); return got.size > before || oldest() < top; }, 2500, 150);
+        collect();
+        still = got.size > before || oldest() < top ? 0 : still + 1;
+      }
+      const all = [...got.values()].sort((a, b) => Number(a.id) - Number(b.id));
+      const events = all.map((m) => {
+        const { mentions_me, quoted, ...ev } = m;
+        void mentions_me; void quoted;
+        seen.add(ev.chat_id + "/" + ev.id);
+        return { ...ev, history: true };
+      });
+      for (let i = 0; i < events.length; i += 100) await bg({ type: "events", events: events.slice(i, i + 100) });
+      return { oldest_ts: got.size ? tsOf(oldest()) : undefined, reached, count: got.size };
+    } finally {
+      // put the view back where it was
+      if (home?.chat_id && openChat()?.chat_id !== home.chat_id) {
+        const back = chatList().find((c) => c.chat_id === home.chat_id);
+        if (back) await openRow(back).catch(() => {});
+      }
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === "state") { reply({ ...state(), visible: document.visibilityState === "visible", selftest: selfTest() }); return false; }
     if (msg?.type === "selftest") { reply(selfTest()); return false; }
@@ -354,6 +418,11 @@
       exclusive(() => sendItem(msg.item))
         .finally(() => { sendsWaiting--; })
         .then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e?.message || e).slice(0, 300), ...(e?.cleared_draft ? { cleared_draft: e.cleared_draft } : {}) }));
+      return true; // async reply
+    }
+    if (msg?.type === "history") {
+      exclusive(() => historyItem(msg.item))
+        .then((r) => reply({ ok: true, ...r }), (e) => reply({ ok: false, error: String(e?.message || e).slice(0, 300) }));
       return true; // async reply
     }
     return false;
