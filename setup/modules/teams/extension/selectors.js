@@ -29,7 +29,7 @@ var TEAMS_SELECTORS = {
   composeEditor:  { label: "compose box", css: '[data-tid="ckeditor"]', scope: "chat", verified: "live DOM" },
   // Seen live (2026-12-16): the send button is in the DOM from the moment the chat opens, empty box or not, so its presence proves
   // nothing about a message; the send path doesn't use it (Enter + "the message appeared" is the proof). Kept for the self-test only.
-  // The box also carries a link-preview area (url-preview*) and a formatting toolbar; neither blocked Enter.
+  // The box also carries a link-preview area (url-preview*) and a formatting toolbar (seen live next to the button; not shown to affect Enter).
   sendButton:     { label: "send button", css: '[data-tid="sendMessageCommands-send"]', scope: "chat", verified: "live DOM" },
   // The @-picker that opens when "@Name" is typed in the compose box (not yet seen live: first live
   // test in the owner's test chat confirms it).
