@@ -26,17 +26,13 @@ chmod 0600 "$SECRET_FILE"
 
 log "installing the extension into $EXT_DIR"
 user_dir "$(dirname "$EXT_DIR")" 0700
-rm -rf "$EXT_DIR.new"
-install -d -m 0700 -o "$AGENT_USER" -g "$AGENT_USER" "$EXT_DIR.new"
-for f in manifest.json selectors.js content.js background.js; do
-  install -m 0644 -o "$AGENT_USER" -g "$AGENT_USER" "$MODULE_DIR/extension/$f" "$EXT_DIR.new/$f"
-done
+source "$MODULE_DIR/lib/extension.sh"
+teams_ext_stage "$MODULE_DIR/extension" "$EXT_DIR.new" "$AGENT_USER"
 # config.json: the only file with the secret; readable only by the Chromium user.
 ( umask 077; printf '{"url":"http://127.0.0.1:%s","secret":"%s"}\n' "$PORT" "$(cat "$SECRET_FILE")" > "$EXT_DIR.new/config.json" )
 chown "$AGENT_USER:$AGENT_USER" "$EXT_DIR.new/config.json"
 chmod 0600 "$EXT_DIR.new/config.json"
-rm -rf "$EXT_DIR"
-mv "$EXT_DIR.new" "$EXT_DIR"
+teams_ext_swap "$EXT_DIR.new" "$EXT_DIR"
 
 # The launcher that adds --load-extension (the display module owns it; this refreshes the copy in /usr/local/bin).
 BIN="${TEAMS_BIN_DIR:-/usr/local/bin}"

@@ -25,6 +25,34 @@ sync_guide() {
   fi
 }
 
+# Refresh the Teams bridge extension and the Chromium launcher from the source tree when the module is on and installed.
+# config.json (address + secret) stays; the swap is atomic. Chromium is never restarted: the extension sees the new build id
+# in its next heartbeat and reloads itself (server/src/teams.ts).
+sync_teams_extension() {
+  [ "$(agentbox config get modules.teams 2>/dev/null || true)" = "true" ] || return 0
+  local mod="$SRC/setup/modules/teams" home ext bin new
+  [ -d "$mod/extension" ] || return 0
+  home="${AGENTBOX_HOME:-$(getent passwd "$AGENT_USER" | cut -d: -f6)}"
+  ext="${TEAMS_EXT_DIR:-$home/.agentbox/teams-bridge-ext}"
+  bin="${TEAMS_BIN_DIR:-/usr/local/bin}"
+  [ -f "$ext/config.json" ] || { echo "==> teams: extension not installed in $ext (agentbox module install teams): skipped"; return 0; }
+  # shellcheck source=setup/modules/teams/lib/extension.sh
+  source "$mod/lib/extension.sh"
+  new="$ext.new"
+  teams_ext_stage "$mod/extension" "$new" "$AGENT_USER"
+  if [ "$(grep -o '"version_name": "[^"]*"' "$new/manifest.json")" = "$(grep -o '"version_name": "[^"]*"' "$ext/manifest.json" 2>/dev/null)" ]; then
+    rm -rf "$new"; echo "==> teams: extension is current"
+  else
+    install -m 0600 -o "$AGENT_USER" -g "$AGENT_USER" "$ext/config.json" "$new/config.json"
+    teams_ext_swap "$new" "$ext"
+    echo "==> teams: extension refreshed in $ext (it reloads itself within a minute)"
+  fi
+  local f
+  for f in "$mod/../display/bin/agentbox-chromium:agentbox-chromium" "$mod/bin/agentbox-teams-check:agentbox-teams-check"; do
+    cmp -s "${f%%:*}" "$bin/${f##*:}" 2>/dev/null || install -m 0755 "${f%%:*}" "$bin/${f##*:}"
+  done
+}
+
 main() {
   cfg() { agentbox config get "$1" 2>/dev/null || true; }
   SRC="${AGENTBOX_SRC:-$(cfg paths.src)}"
@@ -46,6 +74,7 @@ main() {
   "
 
   sync_guide
+  sync_teams_extension
 
   if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/agentbox-web.service ]; then
     systemctl restart agentbox-web

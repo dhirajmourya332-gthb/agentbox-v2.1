@@ -3,7 +3,7 @@
   python3 setup/modules/teams/test/test_teams_module.py
 install/disable need root: the test uses passwordless sudo and skips if there is none.
 """
-import json, os, stat, subprocess, tempfile, unittest
+import json, os, shutil, stat, subprocess, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.join(HERE, "..")
@@ -85,6 +85,31 @@ class Module(unittest.TestCase):
     def test_verify_fails_when_not_installed(self):
         r = subprocess.run(["bash", os.path.join(MOD, "verify.sh")], env={**os.environ, **self.env}, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
+
+
+    def test_install_stamps_a_build_id_and_deploy_refreshes_the_extension_keeping_config(self):
+        self.assertEqual(root("install.sh", self.env).returncode, 0)
+        man = lambda: json.load(open(os.path.join(self.ext, "manifest.json")))
+        build = man()["version_name"]
+        self.assertRegex(build, r"^[0-9a-f]{12}$")
+        # a source tree with a changed extension, as `agentbox update` has it
+        src = os.path.join(self.tmp, "newsrc"); shutil.copytree(os.path.join(MOD, ".."), os.path.join(src, "setup", "modules"))
+        open(os.path.join(src, "setup/modules/teams/extension/background.js"), "a").write("\n// a new build\n")
+        cfg_before = open(os.path.join(self.ext, "config.json")).read()
+        def deploy():
+            script = f'. "{os.path.join(HERE, "../../../lib/deploy-app.sh")}"; agentbox() {{ echo true; }}; SRC="{src}" AGENT_USER={USER}; sync_teams_extension'
+            base = ["sudo", "-n", "env"] if os.geteuid() != 0 else ["env"]
+            return subprocess.run(base + [f"{k}={v}" for k, v in self.env.items()] + ["bash", "-c", script], capture_output=True, text=True)
+        r = deploy(); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("refreshed", r.stdout)
+        new = man()["version_name"]
+        self.assertNotEqual(new, build)
+        self.assertIn("a new build", open(os.path.join(self.ext, "background.js")).read())
+        self.assertEqual(open(os.path.join(self.ext, "config.json")).read(), cfg_before, "config.json is kept")
+        self.assertEqual(self.mode(os.path.join(self.ext, "config.json")), 0o600)
+        self.assertFalse(os.path.exists(self.ext + ".new") or os.path.exists(self.ext + ".old"))
+        r = deploy(); self.assertIn("current", r.stdout)  # same source: nothing swapped
+        self.assertEqual(man()["version_name"], new)
 
 
 if __name__ == "__main__":

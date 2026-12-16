@@ -5,15 +5,15 @@ importScripts("selectors.js");
 
 const API = "/api/teams/bridge";
 const SELFTEST_EVERY_MS = 60 * 60 * 1000;
-const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0 };
+const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0, sending: false };
 
 async function config() {
   if (state.cfg) return state.cfg;
   const r = await fetch(chrome.runtime.getURL("config.json"));
   const c = await r.json();
   if (!c.url || !c.secret) throw new Error("config.json needs url and secret");
-  // teams_url and selftest_every_ms are optional (tests point them at a fixture page / a short interval).
-  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS };
+  // teams_url and selftest_every_ms are optional (tests point them at a fixture page / a short interval). allow_reload: see heartbeat().
+  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS, allow_reload: c.allow_reload === true };
   return state.cfg;
 }
 
@@ -163,7 +163,7 @@ async function flush() {
 
 // ---------- heartbeat ----------
 async function heartbeat() {
-  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, visible: false };
+  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, build: chrome.runtime.getManifest().version_name || "", visible: false };
   try {
     const { t, unhealthy } = await tidy(await teamsTab());
     body.url = (t.url || "").split("?")[0];
@@ -182,8 +182,41 @@ async function heartbeat() {
     }
   } catch { /* signed_in stays false: no Teams page to ask */ }
   if (state.selftest) body.selftest = { ok: state.selftest.ok, at: state.selftest.at, failed: state.selftest.failed };
-  try { await call("POST", "/heartbeat", body); } catch { /* agentbox down: next beat */ }
+  try {
+    const res = await call("POST", "/heartbeat", body);
+    // An update replaced our files on disk: Chromium doesn't notice, so the server says "reload". Never in the middle of a send;
+    // the next beat asks again. Unsent events and results are in chrome.storage.local and survive the reload.
+    // Only with allow_reload in config.json: Chromium (138+) DISABLES a command-line-loaded unpacked extension on runtime.reload()
+    // ("unsupportedDeveloperExtension"; seen in the #56 live check) unless Developer mode is on in that profile, and a disabled
+    // extension stays off until the browser restarts. So it is opt-in, for browsers where reload is known to work.
+    if (res.ok && (await res.json().catch(() => ({}))).reload && !state.sending && state.cfg?.allow_reload) { chrome.runtime.reload(); return; }
+  } catch { /* agentbox down: next beat */ }
   flush();
+  flushResults();
+}
+
+// ---------- send results: kept until agentbox has them ----------
+// A result is stored before it is posted and removed only when the server answers (any 2xx or 4xx: it has it, or it doesn't know the item).
+// If agentbox is down or restarting meanwhile, the next beat posts it again; the server takes it even after the item timed out, so the
+// message it records is known as our own. Nothing is ever sent to Teams again: only the result is retried.
+async function storeResult(id, body) {
+  const { results = [] } = await chrome.storage.local.get("results");
+  await chrome.storage.local.set({ results: results.filter((r) => r.id !== id).concat({ id, body, at: Date.now() }).slice(-100) });
+}
+let flushingResults = false;
+async function flushResults() {
+  if (flushingResults) return;
+  flushingResults = true;
+  try {
+    const { results = [] } = await chrome.storage.local.get("results");
+    for (const r of results) {
+      let res;
+      try { res = await call("POST", `/outbox/${encodeURIComponent(r.id)}/result`, r.body); } catch { return; } // down: next beat
+      if (res.status >= 500 || res.status === 401 || res.status === 403) return;
+      const now = (await chrome.storage.local.get("results")).results || [];
+      await chrome.storage.local.set({ results: now.filter((x) => x.id !== r.id) });
+    }
+  } finally { flushingResults = false; }
 }
 
 // ---------- sending: long-poll the outbox, one item at a time ----------
@@ -200,6 +233,7 @@ async function outboxLoop() {
       } catch { await sleep(3000); continue; }
       if (!item) continue;
       let result;
+      state.sending = true;
       try {
         await tidy(await teamsTab());
         result = await tabMessage({ type: "send", item }, 60000);
@@ -207,10 +241,7 @@ async function outboxLoop() {
         result = { ok: false, error: String(e.message || e).slice(0, 300) };
       }
       const body = result.ok ? { ok: true, message_id: result.message_id } : { ok: false, error: result.error || "send failed" };
-      for (let i = 0; i < 3; i++) {
-        try { const r = await call("POST", `/outbox/${encodeURIComponent(item.id)}/result`, body); if (r.ok) break; } catch { /* retry */ }
-        await sleep(1000);
-      }
+      try { await storeResult(item.id, body); await flushResults(); } finally { state.sending = false; }
     }
   } finally { state.loop = false; }
 }

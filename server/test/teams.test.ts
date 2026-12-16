@@ -107,7 +107,7 @@ test("no existing table changed: teams.ts only creates teams_* tables and indexe
   assert.ok(!/ALTER\s+TABLE|DROP\s+TABLE/i.test(src));
   for (const m of src.matchAll(/(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS|INSERT (?:OR \w+ )?INTO|UPDATE|DELETE FROM)\s+(\w+)/gi)) assert.match(m[1], /^teams_/, m[0]);
   const tables = all<any>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'teams_%'`).map((r) => r.name).sort();
-  assert.deepEqual(tables, ["teams_chats", "teams_messages", "teams_outbox", "teams_state", "teams_subscriptions"]);
+  assert.deepEqual(tables, ["teams_chats", "teams_messages", "teams_outbox", "teams_pending", "teams_state", "teams_subscriptions"]);
 });
 
 test("bridge auth: secret, loopback, Origin only on bridge routes, 503 while the module is off", async () => {
@@ -641,4 +641,85 @@ test("owner mention matching ignores case, NBSP and repeated spaces", async () =
   T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Names", mentions: "owner", note: "n" });
   await bridge("POST", "/api/teams/bridge/events", { events: [ev("nb-1", { chat_title: "Names", text: "hi", mentions: ["dhiraj kumar  MOURYA"] })] });
   await until(() => wakes(inst.id).length === 1);
+});
+
+test("restart between a match and its wake: the agent is woken exactly once after boot", async () => {
+  const inst = A.spawnInstance(coder.id, { label: "restart-wake", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Restart", note: "n" });
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("rs-1", { chat_title: "Restart", text: "one" }), ev("rs-2", { chat_title: "Restart", text: "two" })] });
+  assert.equal(get<any>(`SELECT COUNT(*) AS n FROM teams_pending WHERE sub_id = ?`, s.id).n, 1, "the grouping is stored");
+  T.stopTeams(); // the server goes down inside the burst window
+  await sleep(700);
+  assert.equal(wakes(inst.id).length, 0, "nothing goes out while it is down");
+  T.startTeams(); // boot
+  await until(() => wakes(inst.id).length >= 1);
+  await sleep(800);
+  assert.equal(wakes(inst.id).length, 1, "exactly one wake-up");
+  assert.ok(wakes(inst.id)[0].prompt.includes("one") && wakes(inst.id)[0].prompt.includes("two"));
+  assert.equal(get<any>(`SELECT COUNT(*) AS n FROM teams_pending`).n, 0, "cleared once delivered");
+  T.stopTeams(); T.startTeams();
+  await sleep(500);
+  assert.equal(wakes(inst.id).length, 1, "a second boot doesn't wake again");
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("after a restart a pending wake is dropped when paused, retired or ended (pause stays silent, not queued)", async () => {
+  const paused = A.spawnInstance(coder.id, { label: "restart-paused", createdBy: "owner" });
+  const ended = A.spawnInstance(coder.id, { label: "restart-ended", createdBy: "owner" });
+  const sp = T.subscribeTo(paused.id, mkTask(paused).id, { chat: "RestartP", note: "n" });
+  const se = T.subscribeTo(ended.id, mkTask(ended).id, { chat: "RestartP", note: "n" });
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("rp-1", { chat_title: "RestartP" })] });
+  T.stopTeams();
+  T.endSubscription(se.id, "unsubscribed");
+  assert.equal(get<any>(`SELECT COUNT(*) AS n FROM teams_pending WHERE sub_id = ?`, se.id).n, 0);
+  setPaused(true);
+  T.startTeams();
+  await sleep(1500);
+  setPaused(false);
+  await sleep(500);
+  assert.equal(wakes(paused.id).length, 0);
+  assert.equal(wakes(ended.id).length, 0);
+  assert.equal(get<any>(`SELECT COUNT(*) AS n FROM teams_pending`).n, 0, "nothing stays queued for after the resume");
+  T.endSubscription(sp.id, "unsubscribed");
+});
+
+test("a send result that arrives after the item timed out (server was down) records the message id; the echo doesn't wake anyone", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "late-result", createdBy: "owner" });
+  const t = mkTask(inst);
+  const tl = tools(inst, t.id);
+  const s = T.subscribeTo(inst.id, t.id, { chat: "Defect Group", note: "late echo" });
+  const sent = tl.teams_send.handler({ chat: "Defect Group", text: "posted just before the restart" }, {});
+  const item = await extensionTakes(null);
+  run(`UPDATE teams_outbox SET created_at = ? WHERE id = ?`, new Date(Date.now() - 15 * 60_000).toISOString(), item.id); // older than the echo window
+  T.expireOutbox();
+  await sent;
+  assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "timeout");
+  await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "late-1" });
+  const row = get<any>(`SELECT status, message_id FROM teams_outbox WHERE id = ?`, item.id);
+  assert.deepEqual([row.status, row.message_id], ["sent", "late-1"]);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("late-1", { sender: "Dhiraj Mourya", text: "posted just before the restart" })] });
+  assert.equal(get<any>(`SELECT from_bridge FROM teams_messages WHERE id = 'late-1'`).from_bridge, 1);
+  await sleep(1000);
+  assert.equal(wakes(inst.id).length, 0, "its own message doesn't wake subscribers");
+  assert.equal((await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "late-1" })).statusCode, 200, "a repeat is harmless");
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("heartbeat: a build other than the one on disk is answered with reload; the status shows both builds", async () => {
+  const extDir = path.join(tmp, "ext");
+  fs.mkdirSync(extDir, { recursive: true });
+  process.env.AGENTBOX_TEAMS_EXT_DIR = extDir;
+  try {
+    const reload = async (build?: string) => (await heartbeat(build === undefined ? {} : { build })).json().reload === true;
+    assert.equal(await reload("old"), false, "no build on disk (a source copy): nothing to compare with");
+    fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify({ version: "0.1.0", version_name: "b2" }));
+    assert.equal(await reload("b1"), true);
+    assert.equal(await reload("b2"), false, "same build");
+    assert.equal(await reload(), false, "an extension that reports no build can't reload itself: not asked to");
+    await heartbeat({ build: "b1" });
+    const st = (await portal("GET", "/api/teams/status")).json();
+    assert.equal(st.build, "b1");
+    assert.equal(st.build_on_disk, "b2");
+  } finally { delete process.env.AGENTBOX_TEAMS_EXT_DIR; }
 });

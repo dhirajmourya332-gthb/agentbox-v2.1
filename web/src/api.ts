@@ -370,7 +370,7 @@ export type TeamsSubscription = {
 };
 export type TeamsStatus = {
   enabled: boolean; state: TeamsBridgeState; account: string | null; connected: boolean; last_heartbeat_at: string | null; last_event_at: string | null;
-  signed_in: boolean; selftest: { ok: boolean; at?: string; failed: { name: string; detail: string }[] } | null; subscriptions: TeamsSubscription[];
+  signed_in: boolean; build?: string | null; build_on_disk?: string | null; selftest: { ok: boolean; at?: string; failed: { name: string; detail: string }[] } | null; subscriptions: TeamsSubscription[];
 };
 export type TeamsMessage = {
   id: string; direction: "in" | "out"; chat_title: string; sender?: string; text: string; ts: string; status: string;
