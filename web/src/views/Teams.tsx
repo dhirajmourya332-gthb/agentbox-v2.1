@@ -79,7 +79,7 @@ export function TeamsPage() {
           <HealthLine h={health} loading={!st && !error} />
           {health?.detail && <div className="hint">{health.detail}</div>}
           {st?.account && !off && st.state !== "connecting" && <div className="hint">Posting as {st.account}</div>}
-          {st?.build && !off && <div className="hint">Extension build {st.build}{st.build_on_disk && st.build_on_disk !== st.build ? ` (${st.build_on_disk} is installed: it loads when the browser restarts)` : ""}</div>}
+          {st?.build && !off && <div className="hint">Extension build {st.build}{st.build_staged && st.build_staged !== st.build ? ` (${st.build_staged} staged). Update pending: loads on the next browser restart` : ""}</div>}
           {actError && <div className="error-box">{actError}</div>}
           {(off || st?.state === "connecting" || st?.state === "offline") && (
             <div className="int-actions">

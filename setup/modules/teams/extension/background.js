@@ -5,15 +5,15 @@ importScripts("selectors.js");
 
 const API = "/api/teams/bridge";
 const SELFTEST_EVERY_MS = 60 * 60 * 1000;
-const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0, sending: false };
+const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0 };
 
 async function config() {
   if (state.cfg) return state.cfg;
   const r = await fetch(chrome.runtime.getURL("config.json"));
   const c = await r.json();
   if (!c.url || !c.secret) throw new Error("config.json needs url and secret");
-  // teams_url and selftest_every_ms are optional (tests point them at a fixture page / a short interval). allow_reload: see heartbeat().
-  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS, allow_reload: c.allow_reload === true };
+  // teams_url and selftest_every_ms are optional (tests point them at a fixture page / a short interval).
+  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS };
   return state.cfg;
 }
 
@@ -183,13 +183,7 @@ async function heartbeat() {
   } catch { /* signed_in stays false: no Teams page to ask */ }
   if (state.selftest) body.selftest = { ok: state.selftest.ok, at: state.selftest.at, failed: state.selftest.failed };
   try {
-    const res = await call("POST", "/heartbeat", body);
-    // An update replaced our files on disk: Chromium doesn't notice, so the server says "reload". Never in the middle of a send;
-    // the next beat asks again. Unsent events and results are in chrome.storage.local and survive the reload.
-    // Only with allow_reload in config.json: Chromium (138+) DISABLES a command-line-loaded unpacked extension on runtime.reload()
-    // ("unsupportedDeveloperExtension"; seen in the #56 live check) unless Developer mode is on in that profile, and a disabled
-    // extension stays off until the browser restarts. So it is opt-in, for browsers where reload is known to work.
-    if (res.ok && (await res.json().catch(() => ({}))).reload && !state.sending && state.cfg?.allow_reload) { chrome.runtime.reload(); return; }
+    await call("POST", "/heartbeat", body);
   } catch { /* agentbox down: next beat */ }
   flush();
   flushResults();
@@ -233,7 +227,6 @@ async function outboxLoop() {
       } catch { await sleep(3000); continue; }
       if (!item) continue;
       let result;
-      state.sending = true;
       try {
         await tidy(await teamsTab());
         result = await tabMessage({ type: "send", item }, 60000);
@@ -241,7 +234,7 @@ async function outboxLoop() {
         result = { ok: false, error: String(e.message || e).slice(0, 300) };
       }
       const body = result.ok ? { ok: true, message_id: result.message_id } : { ok: false, error: result.error || "send failed" };
-      try { await storeResult(item.id, body); await flushResults(); } finally { state.sending = false; }
+      await storeResult(item.id, body); await flushResults();
     }
   } finally { state.loop = false; }
 }

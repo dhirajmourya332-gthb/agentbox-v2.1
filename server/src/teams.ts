@@ -134,13 +134,12 @@ export const bridgeOnline = () => {
 };
 export const teamsEnabled = () => moduleOn("teams");
 
-/** The build id (manifest `version_name`, stamped by the module's install and by `agentbox update`) of the extension installed on disk, or "" if unknown. */
-export function extensionBuild(): string {
-  const dir = process.env.AGENTBOX_TEAMS_EXT_DIR ?? path.join(os.homedir(), ".agentbox", "teams-bridge-ext");
-  try { return str(JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).version_name, 40); } catch { return ""; }
-}
-/** True when the extension runs another build than the one on disk: it should reload itself (its files were swapped). */
-export const staleBuild = (body: any) => { const disk = extensionBuild(); const run = str(body?.build, 40); return !!disk && !!run && disk !== run; };
+const extDir = () => process.env.AGENTBOX_TEAMS_EXT_DIR ?? path.join(os.homedir(), ".agentbox", "teams-bridge-ext");
+const buildIn = (dir: string): string => { try { return str(JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).version_name, 40); } catch { return ""; } };
+/** The build id (manifest `version_name`, stamped by the module's install and by `agentbox update`) of the extension dir on disk, or "" if unknown. */
+export const extensionBuild = () => buildIn(extDir());
+/** The build `agentbox update` staged in `<ext>.next`: the launcher moves it into place at the next Chromium start. "" when none. */
+export const stagedBuild = () => buildIn(extDir() + ".next");
 
 export function recordHeartbeat(body: any) {
   const chats: any[] = Array.isArray(body?.chats) ? body.chats.slice(0, 1000) : [];
@@ -580,7 +579,7 @@ export function teamsStatus() {
   return {
     enabled: teamsEnabled(), state: teamsState(), account: getState("account") || null, connected: bridgeOnline(),
     last_heartbeat_at: getState("last_heartbeat_at"), last_event_at: getState("last_event_at"),
-    signed_in: getState("signed_in") === "1", url: getState("url"), version: getState("version"), build: getState("build") || null, build_on_disk: extensionBuild() || null, selftest,
+    signed_in: getState("signed_in") === "1", url: getState("url"), version: getState("version"), build: getState("build") || null, build_on_disk: extensionBuild() || null, build_staged: stagedBuild() || null, selftest,
     visible: getState("visible") === "" || getState("visible") === null ? null : getState("visible") === "1", unhealthy: getState("unhealthy") || null,
     chats: knownChats().length, subscriptions: portalSubscriptions().filter((s) => s.status === "active"),
   };
@@ -639,7 +638,7 @@ export function registerTeamsRoutes(app: FastifyInstance) {
   app.post("/api/teams/bridge/heartbeat", async (req) => {
     on();
     recordHeartbeat(req.body ?? {});
-    return { ok: true, ...(staleBuild(req.body) ? { reload: true } : {}) };
+    return { ok: true };
   });
   app.get("/api/teams/bridge/outbox", async (req, reply) => {
     on();

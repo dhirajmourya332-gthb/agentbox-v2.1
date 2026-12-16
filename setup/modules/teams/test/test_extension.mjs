@@ -284,22 +284,9 @@ test("a send result the server couldn't take is kept in chrome.storage.local and
   assert.equal(stub.results.filter((x) => x.id === "r1").length, 1);
 });
 
-test("a build mismatch: no reload unless config allows it, and never in the middle of a send", async () => {
+test("the heartbeat carries the build id", async () => {
   const hb = await until(() => stub.heartbeats.slice(-1).find((h) => h.version), 40000, "a heartbeat");
-  assert.ok("build" in hb, "the heartbeat carries the build id");
-  // (a real chrome.runtime.reload() disables an unpacked extension in Chromium 138+ without Developer mode: count the calls instead)
-  await sw(`globalThis.__reloads = 0; chrome.runtime.reload = () => { globalThis.__reloads++; }; 0`);
-  stub.reload = true;
-  const beat = async () => { const n = stub.heartbeats.length; await sw(`heartbeat()`); await until(() => stub.heartbeats.length > n, 10000, "a heartbeat"); await sleep(500); };
-  await beat();
-  assert.equal(await sw(`globalThis.__reloads`), 0, "not allowed by config.json: no reload");
-  await sw(`state.cfg.allow_reload = true; state.sending = true; 0`);
-  await beat();
-  assert.equal(await sw(`globalThis.__reloads`), 0, "no reload while a send is in progress");
-  await sw(`state.sending = false; 0`);
-  await beat();
-  assert.equal(await sw(`globalThis.__reloads`), 1, "reload once idle");
-  stub.reload = false; await sw(`state.cfg.allow_reload = false; 0`);
+  assert.ok("build" in hb);
   assert.equal(teamsWin(await wins()).type, "popup");
 });
 

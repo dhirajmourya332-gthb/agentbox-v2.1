@@ -33,6 +33,7 @@ teams_ext_stage "$MODULE_DIR/extension" "$EXT_DIR.new" "$AGENT_USER"
 chown "$AGENT_USER:$AGENT_USER" "$EXT_DIR.new/config.json"
 chmod 0600 "$EXT_DIR.new/config.json"
 teams_ext_swap "$EXT_DIR.new" "$EXT_DIR"
+rm -rf "$EXT_DIR.next"  # a build staged by an older `agentbox update` is older than this one
 
 # The launcher that adds --load-extension (the display module owns it; this refreshes the copy in /usr/local/bin).
 BIN="${TEAMS_BIN_DIR:-/usr/local/bin}"

@@ -2,7 +2,7 @@
 #   teams_ext_stage <src-ext-dir> <new-dir> <user>   copy the four files into <new-dir> and stamp the build id
 #   teams_ext_swap  <new-dir> <ext-dir>              replace <ext-dir> by <new-dir> (the old one is gone before the next step)
 # The build id is a hash of the source files, written to manifest.json as version_name. The extension reports it in
-# every heartbeat; the server compares it with the one on disk and tells a stale extension to reload itself.
+# every heartbeat; the portal compares it with the one on disk and the one staged.
 TEAMS_EXT_FILES="manifest.json selectors.js content.js background.js"
 
 teams_ext_build() {

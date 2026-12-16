@@ -706,20 +706,17 @@ test("a send result that arrives after the item timed out (server was down) reco
   T.endSubscription(s.id, "unsubscribed");
 });
 
-test("heartbeat: a build other than the one on disk is answered with reload; the status shows both builds", async () => {
+test("heartbeat: the status shows the running build, the one on disk and the one staged; no reload is ever asked for", async () => {
   const extDir = path.join(tmp, "ext");
   fs.mkdirSync(extDir, { recursive: true });
   process.env.AGENTBOX_TEAMS_EXT_DIR = extDir;
+  const man = (dir: string, v: string) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ version: "0.1.0", version_name: v })); };
   try {
-    const reload = async (build?: string) => (await heartbeat(build === undefined ? {} : { build })).json().reload === true;
-    assert.equal(await reload("old"), false, "no build on disk (a source copy): nothing to compare with");
-    fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify({ version: "0.1.0", version_name: "b2" }));
-    assert.equal(await reload("b1"), true);
-    assert.equal(await reload("b2"), false, "same build");
-    assert.equal(await reload(), false, "an extension that reports no build can't reload itself: not asked to");
-    await heartbeat({ build: "b1" });
-    const st = (await portal("GET", "/api/teams/status")).json();
-    assert.equal(st.build, "b1");
-    assert.equal(st.build_on_disk, "b2");
-  } finally { delete process.env.AGENTBOX_TEAMS_EXT_DIR; }
+    assert.deepEqual((await heartbeat({ build: "b1" })).json(), { ok: true }, "a build other than the disk's: still no reload");
+    let st = (await portal("GET", "/api/teams/status")).json();
+    assert.deepEqual([st.build, st.build_on_disk, st.build_staged], ["b1", null, null]);
+    man(extDir, "b1"); man(extDir + ".next", "b2");
+    st = (await portal("GET", "/api/teams/status")).json();
+    assert.deepEqual([st.build, st.build_on_disk, st.build_staged], ["b1", "b1", "b2"]);
+  } finally { delete process.env.AGENTBOX_TEAMS_EXT_DIR; fs.rmSync(extDir + ".next", { recursive: true, force: true }); }
 });
