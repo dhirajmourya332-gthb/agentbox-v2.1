@@ -26,7 +26,7 @@ fs.writeFileSync(secretFile, SECRET + "\n", { mode: 0o600 });
 Object.assign(process.env, {
   AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
   AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
-  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_TEAMS_QUIET_MS: "300", AGENTBOX_TEAMS_BURST_MS: "1500", NO_COLOR: "1",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_TEAMS_QUIET_MS: "300", AGENTBOX_TEAMS_HISTORY_WAIT_MS: "800", AGENTBOX_TEAMS_BURST_MS: "1500", NO_COLOR: "1",
 });
 
 const { all, get, run } = await import("../src/db.ts");
@@ -103,8 +103,9 @@ INT.setRoleIntegrations(coder.id, ["teams"]);
 INT.setRoleIntegrations(lead.id, ["teams"]);
 
 test("no existing table changed: teams.ts only creates teams_* tables and indexes", () => {
-  const src = fs.readFileSync(new URL("../src/teams.ts", import.meta.url), "utf8").replace(/DO UPDATE SET/g, "").replace("ALTER TABLE teams_outbox ADD COLUMN cleared_draft TEXT", ""); // the one column added after release
-  assert.ok(!/ALTER\s+TABLE|DROP\s+TABLE/i.test(src));
+  const src = fs.readFileSync(new URL("../src/teams.ts", import.meta.url), "utf8").replace(/DO UPDATE SET/g, "");
+  assert.ok(!/DROP\s+TABLE/i.test(src));
+  assert.ok(![...src.matchAll(/ALTER\s+TABLE\s+(\w+)/gi)].some((m) => !m[1].startsWith("teams_")), "only teams_* tables may be altered");
   for (const m of src.matchAll(/(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS|INSERT (?:OR \w+ )?INTO|UPDATE|DELETE FROM)\s+(\w+)/gi)) assert.match(m[1], /^teams_/, m[0]);
   const tables = all<any>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'teams_%'`).map((r) => r.name).sort();
   assert.deepEqual(tables, ["teams_chats", "teams_messages", "teams_outbox", "teams_pending", "teams_state", "teams_subscriptions"]);
@@ -355,7 +356,7 @@ test("teams_read, teams_chats and the subscription tools", async () => {
   const all_ = await call(tl.teams_read, { chat: "Ops" });
   assert.ok(all_.indexOf("old") < all_.indexOf("new one"), "oldest first");
   const recent = await call(tl.teams_read, { chat: "Ops", since: "1d" });
-  assert.ok(recent.includes("new one") && !recent.includes("old"));
+  assert.ok(recent.includes("new one") && !recent.includes("{id r-1}"));
   assert.match(await call(tl.teams_read, { chat: "Ops", limit: 1 }), /new one/);
   assert.equal((await tl.teams_read.handler({ chat: "Nope" }, {})).isError, true);
 
@@ -752,4 +753,96 @@ test("heartbeat: the status shows the running build, the one on disk and the one
     st = (await portal("GET", "/api/teams/status")).json();
     assert.deepEqual([st.build, st.build_on_disk, st.build_staged], ["b1", "b1", "b2"]);
   } finally { delete process.env.AGENTBOX_TEAMS_EXT_DIR; fs.rmSync(extDir + ".next", { recursive: true, force: true }); }
+});
+
+
+// --- history on demand (#59) ---------------------------------------------------------------------------
+
+/** A fake extension that takes the next outbox item. */
+const takeItem = async () => { const r = await bridge("GET", "/api/teams/bridge/outbox?wait=5"); assert.equal(r.statusCode, 200); return r.json(); };
+const hev = (id: string, ts: string, o: any = {}) => ({ ...ev(id, { chat_id: "19:hist", chat_title: "History Chat", ts, text: "t-" + id, ...o }), history: true });
+
+test("teams_read since: queues a history request, stores what comes back oldest first without duplicates, never wakes subscribers, and doesn't fetch twice", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "histreader", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("h-live", { chat_id: "19:hist", chat_title: "History Chat", text: "stored one", ts: new Date(Date.now() - 3600_000).toISOString() })] });
+  const sub = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "History Chat", note: "n" });
+  const wakesBefore = wakes(inst.id).length;
+  const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const read = call(tl.teams_read, { chat: "History Chat", since: "3d" });
+  const item = await takeItem();
+  assert.equal(item.kind, "history");
+  assert.equal(item.chat_id, "19:hist");
+  assert.ok(Math.abs(Date.parse(item.since) - Date.parse(since)) < 5000);
+  assert.equal(item.max, 500);
+  const old1 = new Date(Date.now() - 2 * 86_400_000).toISOString(), old2 = new Date(Date.now() - 86_400_000).toISOString();
+  await bridge("POST", "/api/teams/bridge/events", { events: [hev("h-2", old2), hev("h-1", old1), hev("h-live", new Date(Date.now() - 3600_000).toISOString())] });
+  await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, reached: "since", oldest_ts: old1, count: 3 });
+  const out = await read;
+  assert.ok(out.indexOf("t-h-1") < out.indexOf("t-h-2") && out.indexOf("t-h-2") < out.indexOf("stored one"), "oldest first");
+  assert.equal(out.match(/\{id h-live\}/g)!.length, 1, "no duplicates");
+  assert.doesNotMatch(out, /history fetched back|not loaded/);
+  await sleep(1000);
+  assert.equal(wakes(inst.id).length, wakesBefore, "history wakes no one");
+  assert.equal(get<any>(`SELECT match_count AS n FROM teams_subscriptions WHERE id = ?`, sub.id).n, 0);
+  // a second call doesn't fetch again (the marker), and a plain portal view is unaffected
+  assert.match(await call(tl.teams_read, { chat: "History Chat", since: "3d" }), /t-h-1/);
+  assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204, "no second history request");
+  assert.equal(T.portalMessages(50).some((m: any) => m.chat_id === "19:hist" && m.direction === "out"), false, "history requests aren't shown as sent messages");
+  T.endSubscription(sub.id, "unsubscribed");
+});
+
+test("history: a cap is reported in the answer; an unanswered request is withdrawn with a note", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "histcap", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const cap = call(tl.teams_read, { chat: "19:cap-chat", since: "5d" }).catch((e) => String(e));
+  // an unknown chat is refused before anything is queued
+  assert.match(await cap, /chat not found/);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("c-1", { chat_id: "19:cap", chat_title: "Cap Chat", text: "newest", ts: new Date(Date.now() - 1000).toISOString() })] });
+  const read = call(tl.teams_read, { chat: "Cap Chat", since: "5d" });
+  const item = await takeItem();
+  const reached = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  await bridge("POST", "/api/teams/bridge/events", { events: [{ ...ev("c-0", { chat_id: "19:cap", chat_title: "Cap Chat", text: "capped oldest", ts: reached }), history: true }] });
+  await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, reached: "cap", oldest_ts: reached, count: 500 });
+  const out = await read;
+  assert.match(out, /capped oldest/);
+  assert.match(out, new RegExp(`history fetched back to ${reached.replace(/[.]/g, "\\.")}; older not loaded`));
+  // nobody answers: after the wait the request is withdrawn and the answer says so
+  const lone = call(tl.teams_read, { chat: "Ops", since: "20d" });
+  assert.match(await lone, /history was not loaded/);
+  assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204, "withdrawn: the extension never loads it late");
+});
+
+test("history waits behind a send: the extension gets the oldest item first, one at a time", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "histq", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const sent = call(tl.teams_send, { chat: "Defect Group", text: "queue test send" });
+  const hist = call(tl.teams_read, { chat: "Ops", since: "2d" });
+  const first = await takeItem();
+  assert.equal(first.text, "queue test send", "the send was queued first");
+  await bridge("POST", `/api/teams/bridge/outbox/${first.id}/result`, { ok: true, message_id: "q-1" });
+  await sent;
+  const second = await takeItem();
+  assert.equal(second.kind, "history");
+  await bridge("POST", `/api/teams/bridge/outbox/${second.id}/result`, { ok: true, reached: "start" });
+  assert.doesNotMatch(await hist, /not loaded/);
+  assert.equal(T.historyFrom("19:xyz"), "", "reached the start of the chat: complete");
+});
+
+test("history: a bridge that is offline is said so; since is limited to 30 days; the extension's failure is reported", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "histoff", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const far = call(tl.teams_read, { chat: "Defect Group", since: "90d" });
+  const item = await takeItem();
+  assert.ok(Date.now() - Date.parse(item.since) < 31 * 86_400_000, "limited to 30 days");
+  await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: false, error: "the Teams tab is hidden" });
+  const out = await far;
+  assert.match(out, /limited to 30 days/);
+  assert.match(out, /history was not loaded: the Teams tab is hidden/);
+  T.clock.now = () => Date.now() + 10 * 60_000;
+  try { assert.match(await call(tl.teams_read, { chat: "Defect Group", since: "60d" }), /bridge offline/); } finally { T.clock.now = () => Date.now(); }
 });

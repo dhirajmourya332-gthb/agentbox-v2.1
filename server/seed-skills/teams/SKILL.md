@@ -18,7 +18,7 @@ Tools: `teams_chats`, `teams_read`, `teams_send`, `teams_subscribe`, `teams_unsu
 - **No quote-replies.** `teams_send` posts a new message; it can't reply to or quote a specific one. Say who or what you answer in the text (e.g. "@Priya re the build question: ...").
 - **@mention by display name**, exactly as Teams shows it: put the name in `mentions` and `@Name` in the text. A wrong name fails with "mention not found"; fix it, don't guess.
 - **`teams_send` never retries.** If it says "bridge offline", "chat not found" or a timeout, nothing is known to be sent: check with `teams_read` before trying again, and tell your lead or the owner if it stays broken.
-- **Read first.** `teams_read` shows what the bridge has stored (only since it started running). Check the recent messages before you reply.
+- **Read first.** Check the recent messages before you reply. `teams_read` with `since` ("3d", up to 30 days) loads older messages from Teams itself when the bridge hasn't stored that far back, so you get the conversation's context. That can take up to about a minute; the answer says so if history could not be loaded all the way ("history fetched back to <time>; older not loaded", or "bridge offline"). Without `since` it only returns what is stored. `limit` goes up to 500 (default 30). Opening a chat to load history may mark it read in Teams, as the unread scan already does. It never types and never wakes subscribers.
 
 ## Waiting for a reply: subscribe narrowly
 Don't poll. `teams_subscribe` wakes you when a matching message arrives; every filter you give must match:
