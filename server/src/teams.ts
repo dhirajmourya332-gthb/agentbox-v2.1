@@ -138,6 +138,9 @@ export function recordHeartbeat(body: any) {
   setState("signed_in", body?.signed_in === true ? "1" : "0");
   setState("url", str(body?.url, 500));
   setState("version", str(body?.version, 40));
+  // Optional (older extensions don't send them): whether the Teams tab is visible, and why it isn't healthy.
+  setState("visible", typeof body?.visible === "boolean" ? (body.visible ? "1" : "0") : "");
+  setState("unhealthy", str(body?.unhealthy, 40));
   if (body?.selftest && typeof body.selftest === "object") {
     const st = body.selftest;
     const failed = (Array.isArray(st.failed) ? st.failed : []).slice(0, 20)
@@ -546,6 +549,7 @@ export function teamsStatus() {
     enabled: teamsEnabled(), state: teamsState(), account: getState("account") || null, connected: bridgeOnline(),
     last_heartbeat_at: getState("last_heartbeat_at"), last_event_at: getState("last_event_at"),
     signed_in: getState("signed_in") === "1", url: getState("url"), version: getState("version"), selftest,
+    visible: getState("visible") === "" || getState("visible") === null ? null : getState("visible") === "1", unhealthy: getState("unhealthy") || null,
     chats: knownChats().length, subscriptions: portalSubscriptions().filter((s) => s.status === "active"),
   };
 }

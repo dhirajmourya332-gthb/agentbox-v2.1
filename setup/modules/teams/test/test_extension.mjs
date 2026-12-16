@@ -210,6 +210,35 @@ test("an old Teams tab in a normal window is moved into a popup, with no duplica
   assert.equal(teamsTabs[0].id, tw.tabs[0].id, "the same tab moved; nothing reloaded");
 });
 
+test("watchdog: a stray tab that is active in the Teams window is moved out by the beat (no tab event needed)", async () => {
+  const tw = teamsWin(await wins());
+  // park the listener-driven eviction: create the stray, then check the beat's own sweep finds anything left
+  await sw(`chrome.tabs.create({ windowId: ${tw.id}, url: "about:blank#beat", active: true })`);
+  const after = await until(async () => { const l = await wins(); return teamsWin(l).tabs.length === 1 && l; }, 40000, "the stray to leave");
+  assert.equal(teamsWin(after).tabs[0].active, true);
+});
+
+test("watchdog: the heartbeat reports visible and the Teams tab is never discardable", async () => {
+  const hb = await until(() => stub.heartbeats.slice(-3).find((h) => h.signed_in === true && h.visible === true), 40000, "a visible heartbeat");
+  assert.equal(hb.unhealthy, undefined);
+  assert.equal(await sw(`chrome.tabs.get(state.tabId).then((t) => t.autoDiscardable)`), false);
+});
+
+test("watchdog: a hidden tab fails a send at once and the heartbeat says hidden", async () => {
+  const tw = teamsWin(await wins());
+  await sw(`chrome.windows.update(${tw.id}, { state: "minimized" })`);
+  const hb = await until(() => stub.heartbeats.slice(-3).find((h) => h.unhealthy === "hidden" && h.visible === false), 45000, "a hidden heartbeat");
+  assert.equal(hb.visible, false);
+  const t0 = Date.now();
+  stub.queue({ id: "h1", chat_id: "19:aaa@thread.v2", text: "x", mentions: [] });
+  const r = await until(() => stub.results.find((x) => x.id === "h1"), 10000, "result h1");
+  assert.equal(r.ok, false); assert.match(r.error, /^not sent: the Teams tab is hidden/);
+  assert.ok(Date.now() - t0 < 8000, "fails fast");
+  await sw(`chrome.windows.update(${tw.id}, { state: "normal" })`);
+  const n = stub.heartbeats.length;
+  await until(() => stub.heartbeats.slice(n).find((h) => h.visible === true && !h.unhealthy), 70000, "visible again");
+});
+
 test("a broken selector shows up in the heartbeat's self-test", async () => {
   await fx("breakSelector()");
   const hb = await until(() => stub.heartbeats.find((h) => h.selftest && !h.selftest.ok), 20000, "a failing self-test");
@@ -221,6 +250,17 @@ test("after sign-out the heartbeat says signed_in:false", async () => {
   await fx("signOut()");
   const hb = await until(() => stub.heartbeats.slice(-3).find((h) => h.signed_in === false), 40000, "signed_in:false");
   assert.equal(hb.signed_in, false);
+});
+
+test("watchdog: three missed answers in a row reload the tab in place", async () => {
+  // make the page deaf: drop the content script's listener by navigating the tab to a same-origin page the manifest doesn't match
+  const before = await sw(`chrome.tabs.get(state.tabId).then((t) => t.id)`);
+  await sw(`globalThis.__realSend = chrome.tabs.sendMessage; chrome.tabs.sendMessage = (id, m) => m.type === "state" ? Promise.reject(new Error("no answer")) : globalThis.__realSend(id, m); 0`);
+  const reloaded = await until(() => stub.heartbeats.slice(-4).find((h) => h.unhealthy === "reloading"), 120000, "a reload after 3 misses");
+  assert.ok(reloaded);
+  await sw(`chrome.tabs.sendMessage = globalThis.__realSend; 0`);
+  assert.equal(await sw(`state.tabId`), before, "reloaded in place: same tab");
+  await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 60000, "healthy again");
 });
 
 test("the secret never appears in anything the extension sent", () => {

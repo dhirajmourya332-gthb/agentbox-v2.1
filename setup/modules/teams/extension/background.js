@@ -5,7 +5,7 @@ importScripts("selectors.js");
 
 const API = "/api/teams/bridge";
 const SELFTEST_EVERY_MS = 60 * 60 * 1000;
-const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null };
+const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0 };
 
 async function config() {
   if (state.cfg) return state.cfg;
@@ -58,11 +58,11 @@ async function findOrOpenTeamsTab() {
     } catch { /* closed */ }
     state.windowId = null; state.tabId = null;
   }
-  // After a worker restart, find our window again: a popup holding only Teams tabs.
+  // After a worker restart, find our window again: a popup holding a Teams tab (strays that got in meanwhile are moved out by tidy()).
   const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal", "popup"] });
   const onlyTeams = (w) => (w.tabs || []).length >= 1 && w.tabs.every((t) => isTeamsUrl(t.url));
-  const mine = wins.find((w) => w.type === "popup" && onlyTeams(w));
-  if (mine) return remember(mine, mine.tabs[0]);
+  const mine = wins.find((w) => w.type === "popup" && (w.tabs || []).some((t) => isTeamsUrl(t.url)));
+  if (mine) return remember(mine, mine.tabs.find((t) => isTeamsUrl(t.url)));
   // Migration: the old version kept Teams in a normal window. Move its tab into a new popup (no second Teams tab).
   const old = wins.find((w) => w.type === "normal" && onlyTeams(w));
   if (old) {
@@ -91,7 +91,7 @@ async function evict(tabId) {
     await teamsTab(); // also waits for our own window to be created or found
     if (state.windowId == null) return;
     const t = await chrome.tabs.get(tabId);
-    if (t.windowId !== state.windowId || t.id === state.tabId || ours(t)) return;
+    if (t.windowId !== state.windowId || t.id === state.tabId || isTeamsUrl(t.url) || isTeamsUrl(t.pendingUrl)) return;
     const normals = await chrome.windows.getAll({ windowTypes: ["normal"] });
     const last = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
     const dest = normals.find((w) => last && w.id === last.id) || normals[0];
@@ -103,6 +103,29 @@ async function evict(tabId) {
 }
 chrome.tabs.onCreated.addListener((t) => { if (state.windowId == null || t.windowId === state.windowId) evict(t.id); });
 chrome.tabs.onAttached.addListener((id, info) => { if (info.newWindowId === state.windowId) evict(id); });
+
+// ---------- watchdog: keep the Teams tab alive, visible and answering ----------
+// Runs on every beat and before a send. Only ever touches our own window: strays are moved out, our own tab is re-activated,
+// a dead page is reloaded in place. Returns the tab (refreshed) and why it is unhealthy, if it is.
+async function tidy(t) {
+  let unhealthy = null;
+  try {
+    if (t.autoDiscardable !== false) await chrome.tabs.update(t.id, { autoDiscardable: false });
+    for (const x of await chrome.tabs.query({ windowId: state.windowId })) if (x.id !== t.id) await evict(x.id);
+    t = await chrome.tabs.get(t.id);
+    if (!t.active) { await chrome.tabs.update(t.id, { active: true }); t = await chrome.tabs.get(t.id); }
+    if (t.discarded || t.frozen) { await chrome.tabs.reload(t.id); state.misses = 0; unhealthy = "reloading"; }
+  } catch { /* the tab or window went away; the next beat finds it again */ }
+  return { t, unhealthy };
+}
+// Count beats where the page doesn't answer; the third in a row reloads it.
+async function missed(t) {
+  if (t.status !== "complete") return "not answering";
+  if (++state.misses < 3) return "not answering";
+  state.misses = 0;
+  await chrome.tabs.reload(t.id).catch(() => {});
+  return "reloading";
+}
 
 async function tabMessage(msg, timeoutMs = 20000) {
   const t = await teamsTab();
@@ -139,17 +162,22 @@ async function flush() {
 
 // ---------- heartbeat ----------
 async function heartbeat() {
-  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version };
+  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, visible: false };
   try {
-    const t = await teamsTab();
+    const { t, unhealthy } = await tidy(await teamsTab());
     body.url = (t.url || "").split("?")[0];
-    if (isTeamsUrl(t.url)) {
-      const s = await tabMessage({ type: "state" }, 8000);
-      body = { ...body, signed_in: !!s.signed_in, ...(s.account ? { account: s.account } : {}), url: s.url || body.url, chats: s.chats || [] };
-      if (Date.now() - state.selftestAt > (state.cfg?.selftest_every_ms || SELFTEST_EVERY_MS) && s.signed_in) {
-        state.selftest = s.selftest;
-        state.selftestAt = Date.now();
-      }
+    if (unhealthy) body.unhealthy = unhealthy;
+    if (isTeamsUrl(t.url) && !unhealthy) {
+      try {
+        const s = await tabMessage({ type: "state" }, 8000);
+        state.misses = 0;
+        body = { ...body, signed_in: !!s.signed_in, visible: s.visible !== false, ...(s.account ? { account: s.account } : {}), url: s.url || body.url, chats: s.chats || [] };
+        if (!body.visible) body.unhealthy = "hidden";
+        if (Date.now() - state.selftestAt > (state.cfg?.selftest_every_ms || SELFTEST_EVERY_MS) && s.signed_in) {
+          state.selftest = s.selftest;
+          state.selftestAt = Date.now();
+        }
+      } catch { body.unhealthy = await missed(t); }
     }
   } catch { /* signed_in stays false: no Teams page to ask */ }
   if (state.selftest) body.selftest = { ok: state.selftest.ok, at: state.selftest.at, failed: state.selftest.failed };
@@ -172,6 +200,7 @@ async function outboxLoop() {
       if (!item) continue;
       let result;
       try {
+        await tidy(await teamsTab());
         result = await tabMessage({ type: "send", item }, 60000);
       } catch (e) {
         result = { ok: false, error: String(e.message || e).slice(0, 300) };

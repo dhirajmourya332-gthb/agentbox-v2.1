@@ -529,6 +529,17 @@ test("status.state follows off → connecting → offline → signed_out → sel
   await heartbeat();
 });
 
+test("status shows the tab's visible/unhealthy fields; an old extension that omits them gives null", async () => {
+  const status = async () => (await portal("GET", "/api/teams/status")).json();
+  await heartbeat({ signed_in: true, visible: false, unhealthy: "hidden" });
+  let st = await status();
+  assert.deepEqual([st.visible, st.unhealthy], [false, "hidden"]);
+  await heartbeat({ signed_in: true });
+  st = await status();
+  assert.deepEqual([st.visible, st.unhealthy], [null, null]);
+  await heartbeat();
+});
+
 test("portal: list and cancel subscriptions (live + ended in the last 24 h); cancelling wakes no one", async () => {
   const inst = A.spawnInstance(coder.id, { label: "portal-subs", createdBy: "owner" });
   const t = mkTask(inst);
