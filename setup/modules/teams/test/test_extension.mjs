@@ -263,6 +263,14 @@ test("watchdog: three missed answers in a row reload the tab in place", async ()
   await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 60000, "healthy again");
 });
 
+test("watchdog: a tab stuck loading is reloaded too, after 6 missed beats instead of 3", async () => {
+  const r = await sw(`(async () => { state.misses = 0; const t = await chrome.tabs.get(state.tabId); const loading = { id: t.id, status: "loading" }; const out = [];
+    for (let i = 0; i < 6; i++) out.push(await missed(loading)); return { out, misses: state.misses, tabId: state.tabId, same: t.id === state.tabId }; })()`);
+  assert.deepEqual(r.out, ["not answering", "not answering", "not answering", "not answering", "not answering", "reloading"]);
+  assert.equal(r.misses, 0);
+  await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 90000, "healthy again after the reload");
+});
+
 test("the secret never appears in anything the extension sent", () => {
   const all = JSON.stringify([stub.events, stub.heartbeats, stub.results]);
   assert.ok(!all.includes(SECRET));

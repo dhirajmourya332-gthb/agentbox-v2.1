@@ -118,10 +118,11 @@ async function tidy(t) {
   } catch { /* the tab or window went away; the next beat finds it again */ }
   return { t, unhealthy };
 }
-// Count beats where the page doesn't answer; the third in a row reloads it.
+// Count beats where the page doesn't answer; the third in a row reloads it. A tab still loading gets twice as long (6 beats = 3 min),
+// so a slow load isn't interrupted but one stuck loading forever is reloaded too.
+const MISS_LIMIT = 3, LOADING_MISS_LIMIT = 6;
 async function missed(t) {
-  if (t.status !== "complete") return "not answering";
-  if (++state.misses < 3) return "not answering";
+  if (++state.misses < (t.status === "complete" ? MISS_LIMIT : LOADING_MISS_LIMIT)) return "not answering";
   state.misses = 0;
   await chrome.tabs.reload(t.id).catch(() => {});
   return "reloading";
