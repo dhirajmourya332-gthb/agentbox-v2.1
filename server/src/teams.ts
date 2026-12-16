@@ -1,4 +1,7 @@
 import type { FastifyInstance } from "fastify";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
 import { moduleOn, onModulesChange } from "./config.ts";
@@ -69,6 +72,13 @@ run(`CREATE TABLE IF NOT EXISTS teams_outbox (
   done_at TEXT
 )`);
 
+// Wake-ups waiting in the burst window: kept so a restart doesn't lose them (the message itself is already stored and de-duplicated).
+run(`CREATE TABLE IF NOT EXISTS teams_pending (
+  sub_id TEXT PRIMARY KEY,
+  ids TEXT NOT NULL,                   -- JSON: message ids
+  first_at INTEGER NOT NULL            -- ms since epoch of the first one (the burst's start)
+)`);
+
 export const LIMITS = {
   /** An event batch, one message's text, how long the extension may be silent before it's "offline". */
   batch: 200, text: 20_000, offlineMs: 90_000,
@@ -124,6 +134,13 @@ export const bridgeOnline = () => {
 };
 export const teamsEnabled = () => moduleOn("teams");
 
+const extDir = () => process.env.AGENTBOX_TEAMS_EXT_DIR ?? path.join(os.homedir(), ".agentbox", "teams-bridge-ext");
+const buildIn = (dir: string): string => { try { return str(JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).version_name, 40); } catch { return ""; } };
+/** The build id (manifest `version_name`, stamped by the module's install and by `agentbox update`) of the extension dir on disk, or "" if unknown. */
+export const extensionBuild = () => buildIn(extDir());
+/** The build `agentbox update` staged in `<ext>.next`: the launcher moves it into place at the next Chromium start. "" when none. */
+export const stagedBuild = () => buildIn(extDir() + ".next");
+
 export function recordHeartbeat(body: any) {
   const chats: any[] = Array.isArray(body?.chats) ? body.chats.slice(0, 1000) : [];
   const at = stamp();
@@ -138,6 +155,7 @@ export function recordHeartbeat(body: any) {
   setState("signed_in", body?.signed_in === true ? "1" : "0");
   setState("url", str(body?.url, 500));
   setState("version", str(body?.version, 40));
+  setState("build", str(body?.build, 40));
   // Optional (older extensions don't send them): whether the Teams tab is visible, and why it isn't healthy.
   setState("visible", typeof body?.visible === "boolean" ? (body.visible ? "1" : "0") : "");
   setState("unhealthy", str(body?.unhealthy, 40));
@@ -360,7 +378,21 @@ function matches(s: any, m: TeamsMessage): boolean {
 
 type Pending = { ids: string[]; first: number; timer: ReturnType<typeof setTimeout> };
 const pending = new Map<string, Pending>();
-function dropPending(subId: string) { const p = pending.get(subId); if (p) { clearTimeout(p.timer); pending.delete(subId); } }
+/** Forget a pending wake: its timer and its stored row (the subscription ended, or it was delivered). */
+function dropPending(subId: string) { const p = pending.get(subId); if (p) { clearTimeout(p.timer); pending.delete(subId); } run(`DELETE FROM teams_pending WHERE sub_id = ?`, subId); }
+function schedule(subId: string, ids: string[], first: number, wait: number) {
+  const timer = setTimeout(() => { pending.delete(subId); run(`DELETE FROM teams_pending WHERE sub_id = ?`, subId); try { deliver(subId, ids); } catch (e) { console.error("teams wake failed", subId, e); } }, wait);
+  timer.unref?.();
+  pending.set(subId, { ids, first, timer });
+  run(`INSERT INTO teams_pending (sub_id, ids, first_at) VALUES (?, ?, ?) ON CONFLICT(sub_id) DO UPDATE SET ids = excluded.ids, first_at = excluded.first_at`, subId, JSON.stringify(ids), first);
+}
+/** After a restart: the wakes that were waiting go out once the quiet time has passed (deliver() re-checks active, retired and paused). */
+function restorePending() {
+  for (const r of all<{ sub_id: string; ids: string; first_at: number }>(`SELECT * FROM teams_pending`)) {
+    if (pending.has(r.sub_id)) continue;
+    schedule(r.sub_id, parseNames(r.ids), r.first_at, Math.min(LIMITS.burstQuietMs, 1000));
+  }
+}
 
 function matchMessage(id: string) {
   const row = get<any>(`SELECT * FROM teams_messages WHERE id = ?`, id);
@@ -376,10 +408,7 @@ function matchMessage(id: string) {
     const first = p?.first ?? Date.now();
     if (p) clearTimeout(p.timer);
     const wait = Math.max(0, Math.min(LIMITS.burstQuietMs, first + LIMITS.burstMaxMs - Date.now()));
-    const timer = setTimeout(() => { pending.delete(s.id); try { deliver(s.id, ids); } catch (e) { console.error("teams wake failed", s.id, e); } }, wait);
-    timer.unref?.();
-    const ids = [...(p?.ids ?? []), id];
-    pending.set(s.id, { ids, first, timer });
+    schedule(s.id, [...(p?.ids ?? []), id], first, wait);
   }
 }
 
@@ -525,6 +554,8 @@ export function outboxResult(id: string, body: any) {
   const row = get<any>(`SELECT * FROM teams_outbox WHERE id = ?`, id);
   if (!row) throw Object.assign(new Error("No such outbox item"), { statusCode: 404 });
   if (row.status === "sent" || row.status === "failed") return; // idempotent
+  // A late result (the item already ended `timeout`, e.g. the server was down when the extension had it) is still taken: it records the
+  // message id, so the echo of our own message isn't mistaken for someone else's. The agent that waited was told "may or may not be posted".
   if (body?.ok === true) finishOutbox(id, "sent", null, str(body.message_id, 300) || null);
   else finishOutbox(id, "failed", str(body?.error, 500) || "the extension couldn't send it");
 }
@@ -548,7 +579,7 @@ export function teamsStatus() {
   return {
     enabled: teamsEnabled(), state: teamsState(), account: getState("account") || null, connected: bridgeOnline(),
     last_heartbeat_at: getState("last_heartbeat_at"), last_event_at: getState("last_event_at"),
-    signed_in: getState("signed_in") === "1", url: getState("url"), version: getState("version"), selftest,
+    signed_in: getState("signed_in") === "1", url: getState("url"), version: getState("version"), build: getState("build") || null, build_on_disk: extensionBuild() || null, build_staged: stagedBuild() || null, selftest,
     visible: getState("visible") === "" || getState("visible") === null ? null : getState("visible") === "1", unhealthy: getState("unhealthy") || null,
     chats: knownChats().length, subscriptions: portalSubscriptions().filter((s) => s.status === "active"),
   };
@@ -578,6 +609,7 @@ export function startTeams() {
   sweeper.unref?.();
   // A task ends (retire_instance, or its work marked done): its subscriptions end with it.
   unsubModules = onModulesChange((ids) => { if (ids.includes("teams")) { try { endAllIfOff(); } catch (e) { console.error("teams: module off", e); } } });
+  restorePending();
   unsub = subscribe((e) => { if (e.type === "group.deleted") { try { endSubscriptionsOfGroup(e.id, "group_deleted"); } catch (err) { console.error("teams: ending subscriptions", err); } } if (e.type === "agent.retired") { try { endSubscriptionsOf(e.agentId, "retired"); } catch (err) { console.error("teams: ending subscriptions", err); } } });
 }
 export function stopTeams() {
@@ -587,7 +619,9 @@ export function stopTeams() {
   unsub = null;
   unsubModules?.();
   unsubModules = null;
-  for (const id of [...pending.keys()]) dropPending(id);
+  // Only the timers: the stored rows stay for the next start.
+  for (const p of pending.values()) clearTimeout(p.timer);
+  pending.clear();
 }
 
 // --- routes ----------------------------------------------------------------------------------------

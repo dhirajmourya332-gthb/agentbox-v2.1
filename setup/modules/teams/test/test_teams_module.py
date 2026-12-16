@@ -3,7 +3,7 @@
   python3 setup/modules/teams/test/test_teams_module.py
 install/disable need root: the test uses passwordless sudo and skips if there is none.
 """
-import json, os, stat, subprocess, tempfile, unittest
+import json, os, shutil, stat, subprocess, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.join(HERE, "..")
@@ -85,6 +85,61 @@ class Module(unittest.TestCase):
     def test_verify_fails_when_not_installed(self):
         r = subprocess.run(["bash", os.path.join(MOD, "verify.sh")], env={**os.environ, **self.env}, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
+
+
+    def test_install_stamps_a_build_id_and_deploy_stages_the_next_build_keeping_config(self):
+        self.assertEqual(root("install.sh", self.env).returncode, 0)
+        man = lambda d: json.load(open(os.path.join(d, "manifest.json")))
+        build = man(self.ext)["version_name"]
+        self.assertRegex(build, r"^[0-9a-f]{12}$")
+        # a source tree with a changed extension, as `agentbox update` has it
+        src = os.path.join(self.tmp, "newsrc"); shutil.copytree(os.path.join(MOD, ".."), os.path.join(src, "setup", "modules"))
+        open(os.path.join(src, "setup/modules/teams/extension/background.js"), "a").write("\n// a new build\n")
+        cfg_before = open(os.path.join(self.ext, "config.json")).read()
+        def deploy():
+            script = f'. "{os.path.join(HERE, "../../../lib/deploy-app.sh")}"; agentbox() {{ echo true; }}; SRC="{src}" AGENT_USER={USER}; sync_teams_extension'
+            base = ["sudo", "-n", "env"] if os.geteuid() != 0 else ["env"]
+            return subprocess.run(base + [f"{k}={v}" for k, v in self.env.items()] + ["bash", "-c", script], capture_output=True, text=True)
+        nxt = self.ext + ".next"
+        r = deploy(); self.assertEqual(r.returncode, 0, r.stderr)
+        new = man(nxt)["version_name"]
+        self.assertNotEqual(new, build)
+        self.assertIn(f"extension {new} staged; it loads when the shared Chromium restarts (sudo systemctl restart agentbox-chromium)", r.stdout)
+        self.assertEqual(man(self.ext)["version_name"], build, "the running extension is untouched")
+        self.assertNotIn("a new build", open(os.path.join(self.ext, "background.js")).read())
+        self.assertIn("a new build", open(os.path.join(nxt, "background.js")).read())
+        self.assertEqual(open(os.path.join(nxt, "config.json")).read(), cfg_before, "config.json is copied in")
+        self.assertEqual(self.mode(os.path.join(nxt, "config.json")), 0o600)
+        self.assertFalse(any(os.path.exists(self.ext + x) for x in (".new", ".old", ".next.tmp")))
+        r = deploy(); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(man(nxt)["version_name"], new)  # again: still staged
+        # a source identical to the running build: nothing staged
+        shutil.rmtree(nxt)
+        src2 = os.path.join(self.tmp, "oldsrc"); shutil.copytree(os.path.join(MOD, ".."), os.path.join(src2, "setup", "modules"))
+        src = src2
+        r = deploy(); self.assertIn("is current", r.stdout); self.assertFalse(os.path.exists(nxt))
+
+    def test_launcher_moves_a_staged_build_into_place_before_chromium_starts(self):
+        chrome_dir = os.path.join(self.home, ".cache/ms-playwright/chromium-1/chrome-linux")
+        os.makedirs(chrome_dir)
+        fake = os.path.join(chrome_dir, "chrome")
+        open(fake, "w").write('#!/bin/sh\nprintf "%s\\n" "$@"\n'); os.chmod(fake, 0o755)
+        env = {**os.environ, "HOME": self.home, "AGENTBOX_TEAMS_EXT": self.ext}
+        run = lambda: subprocess.run(["bash", LAUNCHER], env=env, capture_output=True, text=True)
+        root("install.sh", self.env)
+        before = {f: open(os.path.join(self.ext, f)).read() for f in os.listdir(self.ext)}
+        r = run(); self.assertIn(f"--load-extension={self.ext}", r.stdout.split("\n"))
+        self.assertEqual({f: open(os.path.join(self.ext, f)).read() for f in os.listdir(self.ext)}, before, "no .next: nothing changes")
+        # stage a different build (with config.json inside), as deploy-app.sh does
+        nxt = self.ext + ".next"; shutil.copytree(self.ext, nxt)
+        open(os.path.join(nxt, "background.js"), "a").write("\n// staged\n")
+        r = run(); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(nxt)); self.assertFalse(os.path.exists(self.ext + ".old"))
+        self.assertIn("// staged", open(os.path.join(self.ext, "background.js")).read())
+        self.assertEqual(open(os.path.join(self.ext, "config.json")).read(), before["config.json"], "config.json is kept")
+        self.assertIn(f"--load-extension={self.ext}", r.stdout.split("\n"))
+        # a leftover .next without config.json is not moved in
+        shutil.copytree(self.ext, nxt); os.remove(os.path.join(nxt, "config.json")); open(os.path.join(nxt, "background.js"), "a").write("//x")
+        run(); self.assertTrue(os.path.exists(nxt)); self.assertNotIn("//x", open(os.path.join(self.ext, "background.js")).read())
 
 
 if __name__ == "__main__":

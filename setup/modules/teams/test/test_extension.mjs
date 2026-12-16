@@ -271,6 +271,25 @@ test("watchdog: a tab stuck loading is reloaded too, after 6 missed beats instea
   await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 90000, "healthy again after the reload");
 });
 
+test("a send result the server couldn't take is kept in chrome.storage.local and delivered once it can, never re-sent", async () => {
+  stub.failResults = true;
+  stub.queue({ id: "r1", chat_title: "No Such Chat", text: "x", mentions: [] });
+  const kept = await until(async () => (await sw(`chrome.storage.local.get("results").then((s) => s.results || [])`)).find((r) => r.id === "r1"), 15000, "the result to be stored");
+  assert.equal(kept.body.ok, false);
+  assert.equal(stub.results.find((x) => x.id === "r1"), undefined, "the stub refused it");
+  stub.failResults = false;
+  await sw(`heartbeat()`);
+  await until(() => stub.results.find((x) => x.id === "r1"), 10000, "the stored result to arrive on the next beat");
+  await until(async () => !(await sw(`chrome.storage.local.get("results").then((s) => s.results || [])`)).length, 5000, "the store to be emptied once acknowledged");
+  assert.equal(stub.results.filter((x) => x.id === "r1").length, 1);
+});
+
+test("the heartbeat carries the build id", async () => {
+  const hb = await until(() => stub.heartbeats.slice(-1).find((h) => h.version), 40000, "a heartbeat");
+  assert.ok("build" in hb);
+  assert.equal(teamsWin(await wins()).type, "popup");
+});
+
 test("the secret never appears in anything the extension sent", () => {
   const all = JSON.stringify([stub.events, stub.heartbeats, stub.results]);
   assert.ok(!all.includes(SECRET));

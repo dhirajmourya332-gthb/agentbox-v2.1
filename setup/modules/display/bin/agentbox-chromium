@@ -16,6 +16,15 @@ fi
 # install.sh puts it there, its disable.sh removes it). Loading it also needs the three flags that keep the
 # Teams window's page running when nobody is looking at it. Everything else stays as it is.
 ext="${AGENTBOX_TEAMS_EXT:-$HOME/.agentbox/teams-bridge-ext}"
+# `agentbox update` stages a new build in <ext>.next while the old one keeps running; it replaces the extension here, before
+# Chromium starts, so the browser never sees a half-old, half-new build. config.json travels inside .next. (Same two renames
+# as teams_ext_swap in setup/modules/teams/lib/extension.sh, which isn't installed next to this launcher.)
+if [ -f "$ext.next/manifest.json" ] && [ -s "$ext.next/config.json" ]; then
+  rm -rf "$ext.old"
+  [ ! -e "$ext" ] || mv "$ext" "$ext.old"
+  mv "$ext.next" "$ext"
+  rm -rf "$ext.old"
+fi
 extra=()
 if [ -f "$ext/manifest.json" ] && [ -s "$ext/config.json" ]; then
   extra=(
