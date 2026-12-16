@@ -123,12 +123,16 @@ class Module(unittest.TestCase):
         os.makedirs(chrome_dir)
         fake = os.path.join(chrome_dir, "chrome")
         open(fake, "w").write('#!/bin/sh\nprintf "%s\\n" "$@"\n'); os.chmod(fake, 0o755)
-        env = {**os.environ, "HOME": self.home, "AGENTBOX_TEAMS_EXT": self.ext}
+        prof = os.path.join(self.home, "profile"); sw = os.path.join(prof, "Default", "Service Worker")
+        for d in ("ScriptCache", "Database", "CacheStorage"): os.makedirs(os.path.join(sw, d)); open(os.path.join(sw, d, "f"), "w").write("x")
+        open(os.path.join(prof, "Default", "Cookies"), "w").write("login")
+        env = {**os.environ, "HOME": self.home, "AGENTBOX_TEAMS_EXT": self.ext, "AGENTBOX_CHROME_PROFILE": prof}
         run = lambda: subprocess.run(["bash", LAUNCHER], env=env, capture_output=True, text=True)
         root("install.sh", self.env)
         before = {f: open(os.path.join(self.ext, f)).read() for f in os.listdir(self.ext)}
         r = run(); self.assertIn(f"--load-extension={self.ext}", r.stdout.split("\n"))
         self.assertEqual({f: open(os.path.join(self.ext, f)).read() for f in os.listdir(self.ext)}, before, "no .next: nothing changes")
+        self.assertTrue(os.path.exists(os.path.join(sw, "ScriptCache", "f")), "no swap: the worker cache stays")
         # stage a different build (with config.json inside), as deploy-app.sh does
         nxt = self.ext + ".next"; shutil.copytree(self.ext, nxt)
         open(os.path.join(nxt, "background.js"), "a").write("\n// staged\n")
@@ -137,6 +141,10 @@ class Module(unittest.TestCase):
         self.assertIn("// staged", open(os.path.join(self.ext, "background.js")).read())
         self.assertEqual(open(os.path.join(self.ext, "config.json")).read(), before["config.json"], "config.json is kept")
         self.assertIn(f"--load-extension={self.ext}", r.stdout.split("\n"))
+        # the swap evicted the cached workers (so the new background.js runs), and nothing else
+        self.assertFalse(os.path.exists(os.path.join(sw, "ScriptCache"))); self.assertFalse(os.path.exists(os.path.join(sw, "Database")))
+        self.assertTrue(os.path.exists(os.path.join(sw, "CacheStorage", "f"))); self.assertTrue(os.path.exists(os.path.join(prof, "Default", "Cookies")))
+        self.assertIn(f"--user-data-dir={prof}", r.stdout.split("\n"))
         # a leftover .next without config.json is not moved in
         shutil.copytree(self.ext, nxt); os.remove(os.path.join(nxt, "config.json")); open(os.path.join(nxt, "background.js"), "a").write("//x")
         run(); self.assertTrue(os.path.exists(nxt)); self.assertNotIn("//x", open(os.path.join(self.ext, "background.js")).read())

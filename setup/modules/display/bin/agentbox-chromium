@@ -24,6 +24,11 @@ if [ -f "$ext.next/manifest.json" ] && [ -s "$ext.next/config.json" ]; then
   [ ! -e "$ext" ] || mv "$ext" "$ext.old"
   mv "$ext.next" "$ext"
   rm -rf "$ext.old"
+  # Chromium keeps the old extension's service worker (a cached copy of background.js) running even though the new manifest loads,
+  # so a swapped-in build ran its old worker. Drop the worker registrations and their script cache (the extension's, and the
+  # sites' own workers, which re-register on their next visit); logins (cookies, storage) stay. Only on a swap, not every start.
+  rm -rf "${AGENTBOX_CHROME_PROFILE:-$HOME/.agentbox/chrome-profile}/Default/Service Worker/ScriptCache" \
+         "${AGENTBOX_CHROME_PROFILE:-$HOME/.agentbox/chrome-profile}/Default/Service Worker/Database"
 fi
 extra=()
 if [ -f "$ext/manifest.json" ] && [ -s "$ext/config.json" ]; then
@@ -43,7 +48,7 @@ exec "$bin" \
   --no-first-run \
   --no-default-browser-check \
   --password-store=basic \
-  --user-data-dir="$HOME/.agentbox/chrome-profile" \
+  --user-data-dir="${AGENTBOX_CHROME_PROFILE:-$HOME/.agentbox/chrome-profile}" \
   --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port=9222 \
   --window-position=0,0 \
