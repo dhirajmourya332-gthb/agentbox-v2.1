@@ -48,7 +48,7 @@ before(async () => {
   const man = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8"));
   man.content_scripts[0].matches.push("http://127.0.0.1/*");
   fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify(man));
-  fs.writeFileSync(path.join(ext, "config.json"), JSON.stringify({ url: stub.url, secret: SECRET, teams_url: `http://127.0.0.1:${port}/v2/`, selftest_every_ms: 1500 }));
+  fs.writeFileSync(path.join(ext, "config.json"), JSON.stringify({ url: stub.url, secret: SECRET, teams_url: `http://127.0.0.1:${port}/v2/`, selftest_every_ms: 1500, send_timeout_ms: 6000 }));
   chrome = spawn(chromeBin, ["--headless=new", "--no-sandbox", `--user-data-dir=${path.join(tmp, "profile")}`, `--load-extension=${ext}`, "--remote-debugging-port=0", "--no-first-run", "about:blank"], { stdio: "ignore" });
   const portFile = path.join(tmp, "profile", "DevToolsActivePort");
   await until(() => fs.existsSync(portFile), 15000, "chromium to start");
@@ -142,12 +142,78 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
   const posted = await fx(`state()`);
   assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, 2, "failed sends must not post anything");
   assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "a failed send must clear what it typed");
-  // the owner's own draft in the compose box is never overwritten
-  await evalPage(`document.getElementById("editor").textContent = "my own draft"`);
-  stub.queue({ id: "e4", chat_id: "19:aaa@thread.v2", text: "x", mentions: [] });
-  const r = await until(() => stub.results.find((x) => x.id === "e4"), 10000, "result e4");
-  assert.equal(r.ok, false); assert.match(r.error, /draft/);
-  await evalPage(`document.getElementById("editor").innerHTML = ""`);
+});
+
+test("a failure after typing leaves the compose box empty", async () => {
+  const box = () => evalPage(`document.getElementById("editor").textContent`);
+  await fx("noPost = true");
+  try {
+    stub.queue({ id: "d1", chat_id: "19:aaa@thread.v2", text: "this never posts @Allwin N", mentions: ["Allwin N"] });
+    const r = await until(() => stub.results.find((x) => x.id === "d1"), 20000, "result d1");
+    assert.equal(r.ok, false); assert.match(r.error, /not sent/);
+    assert.equal(await box(), "", "Enter that doesn't post must not leave a draft");
+  } finally { await fx("noPost = false"); }
+});
+
+test("a long message with two mentions and URLs posts even when there is no send button", async () => {
+  const urls = "https://example.com/a/very/long/path/one?x=1&y=2 https://example.org/second/link https://github.com/org/repo/pull/53";
+  const text = "@Allwin N and @Priya Shah please look: " + "lorem ipsum dolor sit amet ".repeat(12) + urls + " " + urls;
+  await evalPage(`document.getElementById("send").removeAttribute("data-tid")`);
+  try {
+    stub.queue({ id: "L1", chat_id: "19:aaa@thread.v2", text, mentions: ["Allwin N", "Priya Shah"] });
+    const r = await until(() => stub.results.find((x) => x.id === "L1"), 30000, "result L1");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const last = await fx(`lastMessage("19:aaa@thread.v2")`);
+    assert.equal(last.mid, r.message_id);
+    assert.ok(last.html.includes("https://github.com/org/repo/pull/53"));
+    assert.equal(await evalPage(`document.getElementById("editor").textContent`), "");
+  } finally { await evalPage(`document.getElementById("send").setAttribute("data-tid", "sendMessageCommands-send")`); }
+});
+
+test("a leftover draft is cleared (and reported) before typing, and the message posts once", async () => {
+  await evalPage(`document.getElementById("editor").textContent = "left over from before"`);
+  const n = (await fx(`state()`)).chats.find((c) => c.id === "19:aaa@thread.v2").n;
+  stub.queue({ id: "c1", chat_id: "19:aaa@thread.v2", text: "fresh message after a draft", mentions: [] });
+  const r = await until(() => stub.results.find((x) => x.id === "c1"), 15000, "result c1");
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.cleared_draft, "left over from before");
+  const last = await fx(`lastMessage("19:aaa@thread.v2")`);
+  assert.equal(last.mid, r.message_id);
+  assert.ok(last.html.includes("fresh message after a draft") && !last.html.includes("left over"), last.html);
+  assert.equal((await fx(`state()`)).chats.find((c) => c.id === "19:aaa@thread.v2").n, n + 1);
+  assert.equal(await evalPage(`document.getElementById("editor").textContent`), "");
+});
+
+test("one send at a time: a slow send past the hard stop is aborted and cleaned up before the next one types", async () => {
+  await fx("postDelay = 9000");
+  let r1, r2;
+  try {
+    stub.queue({ id: "s1", chat_id: "19:aaa@thread.v2", text: "slow one", mentions: [] });
+    stub.queue({ id: "s2", chat_id: "19:aaa@thread.v2", text: "quick two", mentions: [] });
+    r1 = await until(() => stub.results.find((x) => x.id === "s1"), 30000, "result s1");
+    await fx("postDelay = 0");
+    r2 = await until(() => stub.results.find((x) => x.id === "s2"), 30000, "result s2");
+  } finally { await fx("postDelay = 0"); }
+  assert.equal(r1.ok, false); assert.match(r1.error, /took too long|aborted/);
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  const log = await fx("log");
+  const typedTwo = log.map((l) => l.split(" ")).find((l) => l.slice(1).join(" ").includes("quick"));
+  assert.ok(typedTwo, "the second send typed");
+  assert.ok(Number(typedTwo[0]) >= r1.at - 50, "the second send started typing only after the first one's result");
+  assert.equal(await evalPage(`document.getElementById("editor").textContent`), "");
+});
+
+test("two sends queued back to back never overlap", async () => {
+  stub.queue({ id: "b1", chat_id: "19:aaa@thread.v2", text: "back to back one", mentions: [] });
+  stub.queue({ id: "b2", chat_id: "19:aaa@thread.v2", text: "back to back two", mentions: [] });
+  const r1 = await until(() => stub.results.find((x) => x.id === "b1"), 20000, "result b1");
+  const r2 = await until(() => stub.results.find((x) => x.id === "b2"), 20000, "result b2");
+  assert.equal(r1.ok, true); assert.equal(r2.ok, true);
+  const log = (await fx("log")).map((l) => l.split(" "));
+  const two = log.find((l) => l.slice(1).join(" ").includes("back to back two"));
+  assert.ok(Number(two[0]) >= r1.at - 50, "the second typed only after the first's result");
+  const html = (await evalPage(`document.getElementById("editor").textContent`));
+  assert.equal(html, "");
 });
 
 // ---- the Teams window is a popup; stray tabs are moved out; an old normal-window Teams tab migrates ----

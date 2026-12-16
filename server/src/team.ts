@@ -553,17 +553,17 @@ export function teamTools(agent: Agent, taskId: string) {
 
       tool(
         "teams_send",
-        "Post one message in a Teams chat as the owner (a normal message, no bot marker). It waits up to about a minute for the extension to confirm and returns the message id, or says what went wrong ('bridge offline', 'chat not found', 'mention not found', a timeout). It never retries: if it fails, decide yourself whether to try again. Only post in chats your task is about.",
+        "Post one message in a Teams chat as the owner (a normal message, no bot marker). It waits up to about a minute for the extension to confirm and returns the message id, or says what went wrong ('bridge offline', 'chat not found', 'mention not found', a timeout). It posts a plain new message: quote-replying to a message isn't supported, so say who or what you answer in the text. It never retries: if it fails, decide yourself whether to try again. Only post in chats your task is about.",
         {
           chat: z.string().describe("Chat title or id (see teams_chats)"),
           text: z.string().describe("The message, one thing per send"),
           mentions: z.array(z.string()).optional().describe("Display names to @mention; each must also appear in the text as @Name"),
-          reply_to_id: z.string().optional().describe("A message id to reply to"),
         },
         async (args) => {
           if (!isConnected("teams")) return refuse("Teams isn't connected on this computer.");
           const r = await sendMessage(agent.id, args);
-          return r.ok ? text(`Sent${r.message_id ? ` (message id ${r.message_id})` : ""}.`) : refuse(r.error);
+          const cleared = r.cleared_draft ? ` Note: the compose box held a leftover draft that was cleared first: "${r.cleared_draft}"` : "";
+          return r.ok ? text(`Sent${r.message_id ? ` (message id ${r.message_id})` : ""}.${cleared}`) : refuse(r.error + cleared);
         },
       ),
 

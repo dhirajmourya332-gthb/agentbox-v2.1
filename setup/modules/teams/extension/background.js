@@ -5,6 +5,7 @@ importScripts("selectors.js");
 
 const API = "/api/teams/bridge";
 const SELFTEST_EVERY_MS = 60 * 60 * 1000;
+const SEND_TIMEOUT_MS = 60_000, ABORT_GRACE_MS = 15_000; // a send's hard stop, then how long the page gets to clean up after the abort
 const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0 };
 
 async function config() {
@@ -12,8 +13,8 @@ async function config() {
   const r = await fetch(chrome.runtime.getURL("config.json"));
   const c = await r.json();
   if (!c.url || !c.secret) throw new Error("config.json needs url and secret");
-  // teams_url and selftest_every_ms are optional (tests point them at a fixture page / a short interval).
-  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS };
+  // teams_url, selftest_every_ms and send_timeout_ms are optional (tests point them at a fixture page / a short interval).
+  state.cfg = { url: String(c.url).replace(/\/$/, ""), secret: c.secret, teams_url: c.teams_url || "https://teams.cloud.microsoft/v2/", selftest_every_ms: Number(c.selftest_every_ms) || SELFTEST_EVERY_MS, send_timeout_ms: Number(c.send_timeout_ms) || 0 };
   return state.cfg;
 }
 
@@ -213,6 +214,24 @@ async function flushResults() {
   } finally { flushingResults = false; }
 }
 
+// One send at a time, end to end: the next item isn't taken until this one has answered. At the hard stop the page is told
+// to abort (stop typing, clear its draft) and we wait for that answer too, so a slow send never overlaps the next one.
+async function sendToTab(item) {
+  const t = await teamsTab();
+  if (!isTeamsUrl(t.url)) throw new Error("the Teams window is not on Teams (sign-in page?)");
+  const hardStop = (state.cfg && state.cfg.send_timeout_ms) || SEND_TIMEOUT_MS;
+  const answer = chrome.tabs.sendMessage(t.id, { type: "send", item });
+  const TIMED_OUT = Symbol("timeout");
+  let timer;
+  const first = await Promise.race([answer, new Promise((r) => { timer = setTimeout(() => r(TIMED_OUT), hardStop); })]);
+  clearTimeout(timer);
+  if (first !== TIMED_OUT) return first;
+  chrome.tabs.sendMessage(t.id, { type: "abort", id: item.id }).catch(() => {});
+  const late = await Promise.race([answer.catch(() => null), sleep(ABORT_GRACE_MS).then(() => null)]);
+  const note = late && late.cleared_draft ? { cleared_draft: late.cleared_draft } : {};
+  return { ok: false, error: "not sent: the Teams page took too long (aborted); the message may or may not have been posted. Check with teams_read before sending again.", ...note };
+}
+
 // ---------- sending: long-poll the outbox, one item at a time ----------
 async function outboxLoop() {
   if (state.loop) return;
@@ -229,11 +248,12 @@ async function outboxLoop() {
       let result;
       try {
         await tidy(await teamsTab());
-        result = await tabMessage({ type: "send", item }, 60000);
+        result = await sendToTab(item);
       } catch (e) {
         result = { ok: false, error: String(e.message || e).slice(0, 300) };
       }
-      const body = result.ok ? { ok: true, message_id: result.message_id } : { ok: false, error: result.error || "send failed" };
+      const cleared = result.cleared_draft ? { cleared_draft: String(result.cleared_draft).slice(0, 2000) } : {};
+      const body = result.ok ? { ok: true, message_id: result.message_id, ...cleared } : { ok: false, error: result.error || "send failed", ...cleared };
       await storeResult(item.id, body); await flushResults();
     }
   } finally { state.loop = false; }
