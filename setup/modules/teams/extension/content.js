@@ -289,6 +289,7 @@
     try { return await sendItemNow(item); } finally { sendingId = null; abortedSends.delete(item.id); }
   }
 
+  const POST_WAIT_MS = 30_000;
   async function sendItemNow(item) {
     if (item?.kind !== "send" || typeof item.text !== "string" || !item.text) throw new Error("not sent: not a message to send (kind " + JSON.stringify(item?.kind) + ")");
     if (abortedSends.has(item.id)) throw new Error("not sent: aborted before it started");
@@ -328,7 +329,7 @@
       }
       if (!composeText()) throw new Error("typing into the compose box failed (the Teams window may need focus)");
       await input("enter");
-      const postWaitMs = Math.min(Number(item.post_wait_ms) || 8000, 8000); // the shorter value is for tests only
+      const postWaitMs = Math.min(Number(item.post_wait_ms) || POST_WAIT_MS, 50_000); // long: a busy Teams shows the bubble late; under the 60 s hard stop
       const squash = (t) => String(t || "").replace(/[@\s]/g, ""); // a mention adds spaces the typed text hasn't
       const head = squash(item.text).slice(0, 30);
       posted = await waitFor(() => abortedSends.has(item.id) || qa("message").find((m) => {
@@ -337,6 +338,8 @@
         return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
       }), postWaitMs, 150);
       if (posted === true) throw new Error("not sent: aborted (the send took too long); it may still show up in the chat");
+      // Teams empties the compose box when it accepts a message. If it did but the bubble is still not there, count it as posted.
+      if (!posted && !composeText()) return { message_id: null, unconfirmed: true, ...(clearedDraft ? { cleared_draft: clearedDraft } : {}) };
       if (!posted) throw new Error(`Enter was pressed but the message didn't appear within ${postWaitMs / 1000} s; it may still be posted. Check with teams_read before sending again.`);
     } catch (e) {
       await clearDraft();

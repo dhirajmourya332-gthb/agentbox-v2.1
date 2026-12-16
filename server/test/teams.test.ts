@@ -266,6 +266,28 @@ test("an item waiting behind a slow send isn't failed while the queue is moving"
   } finally { T.LIMITS.sendWaitMs = 60_000; }
 });
 
+test("a resend of text whose earlier send ended 'may still be posted' is refused; other text and old failures are not", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "dup", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const first = call(tl.teams_send, { chat: "Ops", text: "ship it" });
+  await extensionTakes(() => ({ body: { ok: false, error: "Enter was pressed but the message didn't appear within 30 s; it may still be posted. Check with teams_read before sending again." } }));
+  await first;
+  const dup = await tl.teams_send.handler({ chat: "Ops", text: "ship it" }, {});
+  assert.equal(dup.isError, true);
+  assert.match(dup.content[0].text, /teams_read/);
+  assert.equal(all<any>(`SELECT 1 FROM teams_outbox WHERE status = 'queued'`).length, 0, "the duplicate was never queued");
+  // different text goes through
+  const other = call(tl.teams_send, { chat: "Ops", text: "ship it now" });
+  await extensionTakes(() => ({ body: { ok: true, message_id: "m-dup-2" } }));
+  assert.match(await other, /Sent/);
+  // a plain failure ("nothing sent") never blocks a resend, and the block ends after 10 min
+  run(`UPDATE teams_outbox SET created_at = ? WHERE text = 'ship it'`, new Date(Date.now() - 11 * 60_000).toISOString());
+  const later = call(tl.teams_send, { chat: "Ops", text: "ship it" });
+  await extensionTakes(() => ({ body: { ok: true, message_id: "m-dup-3" } }));
+  assert.match(await later, /Sent/);
+});
+
 test("teams_send errors are clear: chat not found, mention not found, bridge offline, never silently retried", async () => {
   await heartbeat();
   const inst = A.spawnInstance(coder.id, { label: "errs", createdBy: "owner" });

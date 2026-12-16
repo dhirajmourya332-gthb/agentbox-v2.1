@@ -106,6 +106,7 @@ ed.addEventListener("input", () => {
 ed.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && picker.style.display !== "block") { e.preventDefault(); $("#send").onclick(); } });
 $("#send").onclick = () => {
   if (window.__fx.noPost) return; // a send that never posts: Enter does nothing
+  if (window.__fx.clearNoPost) { ed.innerHTML = ""; return; } // Teams took it (the box empties) but the bubble never shows
   const c = chats.find((x) => x.id === open); if (!c || !ed.textContent.trim()) return;
   const html = ed.innerHTML.replace(/<span itemtype="http:\\/\\/schema.skype.com\\/Mention"[^>]*>/g, (s) => s);
   setTimeout(() => { c.msgs.push({ mid: String(Date.now()), author: ${JSON.stringify(ME)}, html }); ed.innerHTML = ""; renderList(); }, window.__fx.postDelay || 300);
