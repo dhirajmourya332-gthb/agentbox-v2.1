@@ -118,7 +118,7 @@ test("a message in a chat that isn't open is picked up within 5 s, and the view 
 test("a send with two @mentions is typed, mentioned for real, posted in the right chat and reported", async () => {
   if (process.env.DEBUG_TEAMS_TEST) console.log("DIAG", JSON.stringify(await evalPage(`(()=>{const e=document.getElementById('editor');e.focus();const r=[document.hasFocus(), document.activeElement===e, document.execCommand('insertText',false,'zz'), e.innerHTML];e.innerHTML='';return r})()`)));
   const t0 = Date.now();
-  stub.queue({ id: "o1", chat_id: "19:bbb@thread.v2", chat_title: "Other Group", text: "ping @Allwin N and @Priya Shah: build is green", mentions: ["Allwin N", "Priya Shah"] });
+  stub.queue({ id: "o1", kind: "send", chat_id: "19:bbb@thread.v2", chat_title: "Other Group", text: "ping @Allwin N and @Priya Shah: build is green", mentions: ["Allwin N", "Priya Shah"] });
   const r = await until(() => stub.results.find((x) => x.id === "o1"), 10000, "the result");
   if (process.env.DEBUG_TEAMS_TEST) console.log("DEBUG5", JSON.stringify(await evalPage(`JSON.stringify({ed: document.getElementById("editor").innerHTML, log: window.__fx.log, picker: document.getElementById("picker").outerHTML})`)));
   assert.equal(r.ok, true, JSON.stringify(r));
@@ -131,9 +131,9 @@ test("a send with two @mentions is typed, mentioned for real, posted in the righ
 });
 
 test("errors: unknown chat, unknown person, ambiguous person, a draft in the box", async () => {
-  stub.queue({ id: "e1", chat_title: "No Such Chat", text: "x", mentions: [] });
-  stub.queue({ id: "e2", chat_id: "19:aaa@thread.v2", text: "hey @Nobody Here", mentions: ["Nobody Here"] });
-  stub.queue({ id: "e3", chat_id: "19:aaa@thread.v2", text: "hey @Sam Lee", mentions: ["Sam Lee"] });
+  stub.queue({ id: "e1", kind: "send", chat_title: "No Such Chat", text: "x", mentions: [] });
+  stub.queue({ id: "e2", kind: "send", chat_id: "19:aaa@thread.v2", text: "hey @Nobody Here", mentions: ["Nobody Here"] });
+  stub.queue({ id: "e3", kind: "send", chat_id: "19:aaa@thread.v2", text: "hey @Sam Lee", mentions: ["Sam Lee"] });
   for (const id of ["e1", "e2", "e3"]) await until(() => stub.results.find((x) => x.id === id), 15000, "result " + id);
   const by = (id) => stub.results.find((x) => x.id === id);
   assert.equal(by("e1").ok, false); assert.match(by("e1").error, /unknown chat/);
@@ -144,11 +144,21 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
   assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "a failed send must clear what it typed");
 });
 
+test("an item that is not a send with text is refused with an error and nothing is typed", async () => {
+  stub.queue({ id: "k1", chat_id: "19:aaa@thread.v2", text: "no kind given", mentions: [] });
+  stub.queue({ id: "k2", kind: "send", chat_id: "19:aaa@thread.v2", text: "", mentions: [] });
+  for (const id of ["k1", "k2"]) await until(() => stub.results.find((x) => x.id === id), 15000, "result " + id);
+  const by = (id) => stub.results.find((x) => x.id === id);
+  assert.equal(by("k1").ok, false); assert.match(by("k1").error, /unsupported outbox item \(kind undefined, with text\)/);
+  assert.equal(by("k2").ok, false); assert.match(by("k2").error, /unsupported outbox item \(kind "send", no text\)/);
+  assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "nothing may be typed");
+});
+
 test("a failure after typing leaves the compose box empty", async () => {
   const box = () => evalPage(`document.getElementById("editor").textContent`);
   await fx("noPost = true");
   try {
-    stub.queue({ id: "d1", chat_id: "19:aaa@thread.v2", text: "this never posts @Allwin N", mentions: ["Allwin N"], post_wait_ms: 2000 });
+    stub.queue({ id: "d1", kind: "send", chat_id: "19:aaa@thread.v2", text: "this never posts @Allwin N", mentions: ["Allwin N"], post_wait_ms: 2000 });
     const r = await until(() => stub.results.find((x) => x.id === "d1"), 20000, "result d1");
     assert.equal(r.ok, false); assert.match(r.error, /^Enter was pressed but the message didn.t appear within 2 s; it may still be posted. Check with teams_read before sending again\./);
     assert.equal(await box(), "", "Enter that doesn't post must not leave a draft");
@@ -160,7 +170,7 @@ test("a long message with two mentions and URLs posts even when there is no send
   const text = "@Allwin N and @Priya Shah please look: " + "lorem ipsum dolor sit amet ".repeat(12) + urls + " " + urls;
   await evalPage(`document.getElementById("send").removeAttribute("data-tid")`);
   try {
-    stub.queue({ id: "L1", chat_id: "19:aaa@thread.v2", text, mentions: ["Allwin N", "Priya Shah"] });
+    stub.queue({ id: "L1", kind: "send", chat_id: "19:aaa@thread.v2", text, mentions: ["Allwin N", "Priya Shah"] });
     const r = await until(() => stub.results.find((x) => x.id === "L1"), 30000, "result L1");
     assert.equal(r.ok, true, JSON.stringify(r));
     const last = await fx(`lastMessage("19:aaa@thread.v2")`);
@@ -173,7 +183,7 @@ test("a long message with two mentions and URLs posts even when there is no send
 test("a leftover draft is cleared (and reported) before typing, and the message posts once", async () => {
   await evalPage(`document.getElementById("editor").textContent = "left over from before"`);
   const n = (await fx(`state()`)).chats.find((c) => c.id === "19:aaa@thread.v2").n;
-  stub.queue({ id: "c1", chat_id: "19:aaa@thread.v2", text: "fresh message after a draft", mentions: [] });
+  stub.queue({ id: "c1", kind: "send", chat_id: "19:aaa@thread.v2", text: "fresh message after a draft", mentions: [] });
   const r = await until(() => stub.results.find((x) => x.id === "c1"), 15000, "result c1");
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.cleared_draft, "left over from before");
@@ -188,8 +198,8 @@ test("one send at a time: a slow send past the hard stop is aborted and cleaned 
   await fx("postDelay = 9000");
   let r1, r2;
   try {
-    stub.queue({ id: "s1", chat_id: "19:aaa@thread.v2", text: "slow one", mentions: [] });
-    stub.queue({ id: "s2", chat_id: "19:aaa@thread.v2", text: "quick two", mentions: [] });
+    stub.queue({ id: "s1", kind: "send", chat_id: "19:aaa@thread.v2", text: "slow one", mentions: [] });
+    stub.queue({ id: "s2", kind: "send", chat_id: "19:aaa@thread.v2", text: "quick two", mentions: [] });
     r1 = await until(() => stub.results.find((x) => x.id === "s1"), 30000, "result s1");
     await fx("postDelay = 0");
     r2 = await until(() => stub.results.find((x) => x.id === "s2"), 30000, "result s2");
@@ -204,8 +214,8 @@ test("one send at a time: a slow send past the hard stop is aborted and cleaned 
 });
 
 test("two sends queued back to back never overlap", async () => {
-  stub.queue({ id: "b1", chat_id: "19:aaa@thread.v2", text: "back to back one", mentions: [] });
-  stub.queue({ id: "b2", chat_id: "19:aaa@thread.v2", text: "back to back two", mentions: [] });
+  stub.queue({ id: "b1", kind: "send", chat_id: "19:aaa@thread.v2", text: "back to back one", mentions: [] });
+  stub.queue({ id: "b2", kind: "send", chat_id: "19:aaa@thread.v2", text: "back to back two", mentions: [] });
   const r1 = await until(() => stub.results.find((x) => x.id === "b1"), 20000, "result b1");
   const r2 = await until(() => stub.results.find((x) => x.id === "b2"), 20000, "result b2");
   assert.equal(r1.ok, true); assert.equal(r2.ok, true);
@@ -250,7 +260,7 @@ test("history stops at the cap and says so; asking again for older than the chat
 
 test("a history request waits behind a send in the same queue: the send's result comes first, history events after it", async () => {
   const n0 = stub.events.length;
-  stub.queue({ id: "hist-s9", chat_id: "19:bbb@thread.v2", chat_title: "Other Group", text: "queue order test", mentions: [] });
+  stub.queue({ id: "hist-s9", kind: "send", chat_id: "19:bbb@thread.v2", chat_title: "Other Group", text: "queue order test", mentions: [] });
   stub.queue({ id: "hist-h4", kind: "history", chat_id: "19:hist@thread.v2", chat_title: "History Chat", since: new Date(now - 30 * 3600000).toISOString(), max: 500 });
   const h = await until(() => stub.results.find((x) => x.id === "hist-h4"), 40000, "the history result");
   const s = stub.results.find((x) => x.id === "hist-s9");
@@ -347,7 +357,7 @@ test("watchdog: a hidden tab fails a send at once and the heartbeat says hidden"
   const hb = await until(() => stub.heartbeats.slice(-3).find((h) => h.unhealthy === "hidden" && h.visible === false), 45000, "a hidden heartbeat");
   assert.equal(hb.visible, false);
   const t0 = Date.now();
-  stub.queue({ id: "h1", chat_id: "19:aaa@thread.v2", text: "x", mentions: [] });
+  stub.queue({ id: "h1", kind: "send", chat_id: "19:aaa@thread.v2", text: "x", mentions: [] });
   const r = await until(() => stub.results.find((x) => x.id === "h1"), 10000, "result h1");
   assert.equal(r.ok, false); assert.match(r.error, /^not sent: the Teams tab is hidden/);
   assert.ok(Date.now() - t0 < 8000, "fails fast");
@@ -390,7 +400,7 @@ test("watchdog: a tab stuck loading is reloaded too, after 6 missed beats instea
 
 test("a send result the server couldn't take is kept in chrome.storage.local and delivered once it can, never re-sent", async () => {
   stub.failResults = true;
-  stub.queue({ id: "r1", chat_title: "No Such Chat", text: "x", mentions: [] });
+  stub.queue({ id: "r1", kind: "send", chat_title: "No Such Chat", text: "x", mentions: [] });
   const kept = await until(async () => (await sw(`chrome.storage.local.get("results").then((s) => s.results || [])`)).find((r) => r.id === "r1"), 15000, "the result to be stored");
   assert.equal(kept.body.ok, false);
   assert.equal(stub.results.find((x) => x.id === "r1"), undefined, "the stub refused it");
