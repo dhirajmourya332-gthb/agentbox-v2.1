@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import Fastify from "fastify";
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentbox-teams-")));
@@ -85,7 +86,7 @@ const ev = (id: string, o: Record<string, any> = {}) => ({
   id, chat_id: "19:abc", chat_title: "Defect Group", chat_kind: "chat", sender: "Priya", text: "hello", mentions: [], ts: new Date().toISOString(), ...o,
 });
 const heartbeat = (o: Record<string, any> = {}) => bridge("POST", "/api/teams/bridge/heartbeat", {
-  signed_in: true, url: "https://teams.microsoft.com", version: "1", account: "Dhiraj Mourya",
+  signed_in: true, url: "https://teams.microsoft.com", version: "1", caps: ["history"], account: "Dhiraj Mourya",
   chats: [{ chat_id: "19:abc", chat_title: "Defect Group", chat_kind: "chat" }, { chat_id: "19:xyz", chat_title: "Ops", chat_kind: "channel" }], ...o,
 });
 
@@ -845,4 +846,52 @@ test("history: a bridge that is offline is said so; since is limited to 30 days;
   assert.match(out, /history was not loaded: the Teams tab is hidden/);
   T.clock.now = () => Date.now() + 10 * 60_000;
   try { assert.match(await call(tl.teams_read, { chat: "Defect Group", since: "60d" }), /bridge offline/); } finally { T.clock.now = () => Date.now(); }
+});
+
+// --- hotfix: a history item must never reach a bridge that would type it ------------------------------------
+
+test("an extension that doesn't declare history is never handed a history item: it fails with a clear error, and later sends still flow", async () => {
+  await heartbeat({ caps: undefined, chats: [{ chat_id: "19:old", chat_title: "Legacy Chat", chat_kind: "chat" }] }); // an old extension: no capabilities in its heartbeat
+  const inst = A.spawnInstance(coder.id, { label: "histold", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const read = call(tl.teams_read, { chat: "Legacy Chat", since: "2d" });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await bridge("GET", "/api/teams/bridge/outbox?wait=0")).statusCode, 204, "the history item is not handed over");
+  assert.match(await read, /out of date/);
+  assert.equal(all<any>(`SELECT status FROM teams_outbox WHERE kind = 'history' ORDER BY created_at DESC LIMIT 1`)[0].status, "failed");
+  await heartbeat();
+});
+
+test("every item the extension takes says its kind: sends are kind 'send' with text, history is kind 'history' without text", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "kinds", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const send = call(tl.teams_send, { chat: "Defect Group", text: "kind check" });
+  const item = await takeItem();
+  assert.equal(item.kind, "send");
+  assert.equal(item.text, "kind check");
+  await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "k-1" });
+  await send;
+});
+
+test("the extension never types anything but a send with text, and declares history in its heartbeat", () => {
+  const dir = path.join(import.meta.dirname, "../../setup/modules/teams/extension");
+  const bg = fs.readFileSync(path.join(dir, "background.js"), "utf8"), content = fs.readFileSync(path.join(dir, "content.js"), "utf8");
+  assert.match(bg, /caps: \["history"\]/);
+  assert.match(bg, /item\.kind !== "history" && !\(item\.kind === "send" && typeof item\.text === "string" && item\.text\)/);
+  assert.match(content, /async function sendItemNow\(item\) \{\n\s+if \(item\?\.kind !== "send" \|\| typeof item\.text !== "string" \|\| !item\.text\) throw/);
+});
+
+test("staging the extension changes its manifest version with the build, so Chromium reloads the worker", () => {
+  const src = path.join(import.meta.dirname, "../../setup/modules/teams/extension");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ext-"));
+  const sh = path.join(import.meta.dirname, "../../setup/modules/teams/lib/extension.sh");
+  const stage = (from: string, to: string) => { const r = spawnSync("bash", ["-c", `. "${sh}"; teams_ext_stage "${from}" "${to}" "$(id -un)"`], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return JSON.parse(fs.readFileSync(path.join(to, "manifest.json"), "utf8")); };
+  const a = stage(src, path.join(tmp, "a"));
+  fs.cpSync(src, path.join(tmp, "src2"), { recursive: true });
+  fs.appendFileSync(path.join(tmp, "src2", "background.js"), "\n// changed\n");
+  const b = stage(path.join(tmp, "src2"), path.join(tmp, "b"));
+  assert.match(a.version, /^0\.1\.\d+$/);
+  assert.notEqual(a.version, b.version);
+  assert.notEqual(a.version_name, b.version_name);
 });

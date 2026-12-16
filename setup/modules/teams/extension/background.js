@@ -174,7 +174,7 @@ async function drainEvents() {
 
 // ---------- heartbeat ----------
 async function heartbeat() {
-  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, build: chrome.runtime.getManifest().version_name || "", visible: false };
+  let body = { signed_in: false, url: "", chats: [], version: chrome.runtime.getManifest().version, build: chrome.runtime.getManifest().version_name || "", caps: ["history"], visible: false };
   try {
     const { t, unhealthy } = await tidy(await teamsTab());
     body.url = (t.url || "").split("?")[0];
@@ -255,6 +255,11 @@ async function outboxLoop() {
         else if (res.status !== 204) await sleep(5000);
       } catch { await sleep(3000); continue; }
       if (!item) continue;
+      // Only a "send" item with text is ever typed. Anything else is answered with an error, never sent to the page.
+      if (item.kind !== "history" && !(item.kind === "send" && typeof item.text === "string" && item.text)) {
+        await storeResult(item.id, { ok: false, error: `not sent: unsupported outbox item (kind ${JSON.stringify(item.kind)}, ${typeof item.text === "string" && item.text ? "with" : "no"} text)` }); await flushResults();
+        continue;
+      }
       if (item.kind === "history") {
         // History is read, never typed: same one-at-a-time loop as a send, its own page call.
         let r;
