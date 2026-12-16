@@ -150,6 +150,66 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
   await evalPage(`document.getElementById("editor").innerHTML = ""`);
 });
 
+// ---- the Teams window is a popup; stray tabs are moved out; an old normal-window Teams tab migrates ----
+const sw = async (expr) => {
+  const ts = (await cdp("Target.getTargets")).targetInfos.filter((x) => x.type === "service_worker" && x.url.endsWith("/background.js"));
+  for (const t of ts) {
+    const sid = (await cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true })).sessionId;
+    try {
+      const me = await cdp("Runtime.evaluate", { expression: `chrome.runtime.getManifest().name`, returnByValue: true }, sid);
+      if (me.result.value !== "agentbox Teams bridge") continue;
+      const r = await cdp("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, sid);
+      if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 300));
+      return r.result.value;
+    } finally { await cdp("Target.detachFromTarget", { sessionId: sid }).catch(() => {}); }
+  }
+  throw new Error("the extension's service worker was not found");
+};
+const wins = () => sw(`chrome.tabs.query({}).then(async (ts) => { const ws = await chrome.windows.getAll(); return ws.map((w) => ({ id: w.id, type: w.type, focused: w.focused, tabs: ts.filter((t) => t.windowId === w.id).map((t) => ({ id: t.id, url: t.url || t.pendingUrl || "", active: t.active })) })); })`);
+const teamsWin = (ws) => { const w = ws.find((x) => x.tabs.some((t) => t.url.includes(`:${port}/v2/`))); if (!w && process.env.DBG) console.log(JSON.stringify(ws)); return w; };
+
+test("the Teams window is a popup holding only Teams", async () => {
+  const w = teamsWin(await wins());
+  assert.equal(w.type, "popup");
+  assert.equal(w.tabs.length, 1);
+  assert.equal(w.tabs[0].active, true);
+});
+
+test("a stray tab opened in the Teams window is moved to a normal window; Teams stays active, nothing is focused", async () => {
+  const before = await wins();
+  const tw = teamsWin(before);
+  const focusedBefore = before.find((w) => w.focused)?.id;
+  const stray = await sw(`chrome.tabs.create({ windowId: ${tw.id}, url: "about:blank#stray", active: true }).then((t) => t.id)`);
+  const after = await until(async () => { const ws = await wins(); const w = teamsWin(ws); return w.tabs.length === 1 && ws; }, 8000, "the stray tab to be moved");
+  const now = teamsWin(after);
+  assert.equal(now.id, tw.id, "same Teams window");
+  assert.equal(now.tabs[0].active, true, "Teams is the active tab again");
+  const home = after.find((w) => w.tabs.some((t) => t.id === stray));
+  assert.ok(home && home.type === "normal", "the stray tab is in a normal window");
+  assert.equal(after.find((w) => w.focused)?.id, focusedBefore, "the focused window did not change");
+});
+
+test("with no normal window, a stray tab gets its own unfocused normal window", async () => {
+  const ws = await wins();
+  const tw = teamsWin(ws);
+  for (const w of ws.filter((x) => x.type === "normal")) await sw(`chrome.windows.remove(${w.id})`);
+  const stray = await sw(`chrome.tabs.create({ windowId: ${tw.id}, url: "about:blank#stray2" }).then((t) => t.id)`);
+  const after = await until(async () => { const l = await wins(); return l.find((w) => w.type === "normal" && w.tabs.some((t) => t.id === stray)) && l; }, 8000, "a new normal window");
+  assert.equal(teamsWin(after).tabs.length, 1);
+  // (headless Chromium reports a fresh window as focused whatever is asked; the live check covers focus)
+  assert.equal(teamsWin(after).focused, false, "the Teams window took no focus");
+});
+
+test("an old Teams tab in a normal window is moved into a popup, with no duplicate", async () => {
+  // simulate the old version: pull the Teams tab out into a normal window; the extension must bring it back as a popup
+  const tw = teamsWin(await wins());
+  await sw(`chrome.windows.create({ tabId: ${tw.tabs[0].id}, type: "normal", focused: false })`);
+  const after = await until(async () => { const l = await wins(); const w = teamsWin(l); return w && w.type === "popup" && l; }, 15000, "the migration to a popup");
+  const teamsTabs = after.flatMap((w) => w.tabs).filter((t) => t.url.includes(`:${port}/v2/`));
+  assert.equal(teamsTabs.length, 1, "exactly one Teams tab");
+  assert.equal(teamsTabs[0].id, tw.tabs[0].id, "the same tab moved; nothing reloaded");
+});
+
 test("a broken selector shows up in the heartbeat's self-test", async () => {
   await fx("breakSelector()");
   const hb = await until(() => stub.heartbeats.find((h) => h.selftest && !h.selftest.ok), 20000, "a failing self-test");

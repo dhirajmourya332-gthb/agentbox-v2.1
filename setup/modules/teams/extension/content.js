@@ -319,7 +319,7 @@
       return mid && !before.has(mid) && Number(mid) >= startedAt - 10000 && squash(m.querySelector(S.messageContent.css)?.textContent).includes(head);
     }), 8000, 150);
     void mine;
-    if (!posted) throw new Error("sent, but the message didn't appear in the chat");
+    if (!posted) throw new Error("not sent: the message didn't appear in the chat");
     const id = posted.getAttribute("data-mid");
     sentByUs.add(id);
     return { message_id: id };

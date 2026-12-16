@@ -12,7 +12,7 @@ MV3, plain JS, no build step, no third-party code. Loaded into the shared Chromi
   the request header; it is never logged or sent in a body.
 
 ## The Teams window and focus
-The worker keeps **one separate window** on Teams (`teams.cloud.microsoft/v2/`), opened with `focused:false`, and re-opens
+The worker keeps **one separate popup window** on Teams (`teams.cloud.microsoft/v2/`), opened with `type:"popup"` and `focused:false` (Chrome opens other tabs, e.g. from `aws sso login`, in normal windows only; a stray tab that still lands in it is moved to a normal window, and an old normal-window Teams tab is moved into the popup), and re-opens
 it 2 s after it's closed. Nothing in the extension focuses or raises it: row clicks are DOM events, which work in an unfocused window; typing and Enter go through the `debugger` permission
 (`Input.insertText` / `Input.dispatchKeyEvent`, attached only while a send types), because Teams ignores script-made text with "@" and
 the send button's synthetic click (verified live). Chrome shows a "started debugging this browser" bar in that window while it does; the three Chromium flags the
