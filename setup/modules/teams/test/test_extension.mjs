@@ -382,6 +382,7 @@ test("after sign-out the heartbeat says signed_in:false", async () => {
 test("watchdog: three missed answers in a row reload the tab in place", async () => {
   // make the page deaf: drop the content script's listener by navigating the tab to a same-origin page the manifest doesn't match
   const before = await sw(`chrome.tabs.get(state.tabId).then((t) => t.id)`);
+  await sw(`state.navAt = 0; 0`); // past the post-navigation grace period
   await sw(`globalThis.__realSend = chrome.tabs.sendMessage; chrome.tabs.sendMessage = (id, m) => m.type === "state" ? Promise.reject(new Error("no answer")) : globalThis.__realSend(id, m); 0`);
   const reloaded = await until(() => stub.heartbeats.slice(-4).find((h) => h.unhealthy === "reloading"), 120000, "a reload after 3 misses");
   assert.ok(reloaded);
@@ -390,11 +391,19 @@ test("watchdog: three missed answers in a row reload the tab in place", async ()
   await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 60000, "healthy again");
 });
 
-test("watchdog: a tab stuck loading is reloaded too, after 10 missed beats instead of 3 (a slow cold Teams load must not be reloaded mid-load)", async () => {
-  const r = await sw(`(async () => { state.misses = 0; const t = await chrome.tabs.get(state.tabId); const loading = { id: t.id, status: "loading" }; const out = [];
-    for (let i = 0; i < 10; i++) out.push(await missed(loading)); return { out, misses: state.misses, tabId: state.tabId, same: t.id === state.tabId }; })()`);
-  assert.deepEqual(r.out, [...Array(9).fill("not answering"), "reloading"]);
+test("watchdog: no reload within 5 min of the last navigation however many beats are missed (a slow cold Teams load must not loop); after it, the third miss reloads", async () => {
+  const r = await sw(`(async () => { state.misses = 0; state.navAt = Date.now() - 60000; const t = await chrome.tabs.get(state.tabId); const done = { id: t.id, status: "complete" }; const out = [];
+    for (let i = 0; i < 8; i++) out.push(await missed(done));
+    state.navAt = Date.now() - 6 * 60000; state.misses = 0;
+    for (let i = 0; i < 3; i++) out.push(await missed(done)); return { out, misses: state.misses }; })()`);
+  assert.deepEqual(r.out, [...Array(8).fill("not answering"), "not answering", "not answering", "reloading"]);
   assert.equal(r.misses, 0);
+  await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 90000, "healthy again after the reload");
+});
+
+test("watchdog: a navigation of the Teams tab restarts the grace period", async () => {
+  const r = await sw(`(async () => { state.navAt = 0; await chrome.tabs.reload(state.tabId); await sleep(1500); return Date.now() - state.navAt; })()`);
+  assert.ok(r < 10000, `navAt was not refreshed by the reload (${r} ms ago)`);
   await until(() => stub.heartbeats.slice(-2).every((h) => !h.unhealthy), 90000, "healthy again after the reload");
 });
 

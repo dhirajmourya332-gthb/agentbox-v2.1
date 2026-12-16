@@ -119,11 +119,15 @@ async function tidy(t) {
   } catch { /* the tab or window went away; the next beat finds it again */ }
   return { t, unhealthy };
 }
-// Count beats where the page doesn't answer; the third in a row reloads it. A tab still loading gets five minutes (10 beats; a cold-cache Teams load after a restart takes >3 min),
-// so a slow load isn't interrupted but one stuck loading forever is reloaded too.
-const MISS_LIMIT = 3, LOADING_MISS_LIMIT = 10;
+// Count beats where the page doesn't answer; the third in a row reloads it, but never within RELOAD_GRACE_MS of the last navigation
+// (whatever the tab status): a cold-cache Teams load takes minutes, is "complete" long before the app renders, and a busy page
+// answers late. Reloading it restarts that load and loops forever. A page still silent after the grace period is reloaded.
+const MISS_LIMIT = 3, RELOAD_GRACE_MS = 5 * 60 * 1000;
+state.navAt = Date.now(); // a restarted worker doesn't know when the page last loaded: assume just now
+chrome.tabs.onUpdated.addListener((id, info) => { if (id === state.tabId && info.status === "loading") state.navAt = Date.now(); });
 async function missed(t) {
-  if (++state.misses < (t.status === "complete" ? MISS_LIMIT : LOADING_MISS_LIMIT)) return "not answering";
+  if (++state.misses < MISS_LIMIT) return "not answering";
+  if (Date.now() - state.navAt < (state.cfg?.reload_grace_ms ?? RELOAD_GRACE_MS)) { state.misses = MISS_LIMIT - 1; return "not answering"; }
   state.misses = 0;
   await chrome.tabs.reload(t.id).catch(() => {});
   return "reloading";
