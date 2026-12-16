@@ -24,12 +24,6 @@ export const TURN_LIMIT = turnLimitFrom(process.env.AGENTBOX_GROUP_TURN_LIMIT);
 /** What an agent replies when it has nothing to add; agentbox posts nothing. */
 export const NO_REPLY = "NO_REPLY";
 export const isNoReply = (text: string) => text.trim().replace(/[`*.]/g, "") === NO_REPLY;
-/** Title ending of a workspace check-in turn (groupWork.ts): the one report-type turn that may end with NO_REPLY. */
-export const CHECKIN_SUFFIX = "— check-in due";
-/** A turn that runs in a group conversation: a group turn, or a workspace report/notice delivered to the launcher there. */
-export const inGroupThread = (task: any) => task.source === "group" || (task.source === "result" && !!getGroup(task.thread_id));
-/** May this turn end with NO_REPLY (nothing posted)? Group turns, and workspace check-ins in the group. */
-export const mayStaySilent = (task: any) => task.source === "group" || (inGroupThread(task) && String(task.title ?? "").endsWith(CHECKIN_SUFFIX));
 
 export type Group = {
   id: string; name: string; purpose: string; lead_agent_id: string | null; members: string[];
@@ -321,7 +315,7 @@ function postAsOwnerSilently(groupId: string) {
 
 /** After an agent's group reply is posted: pass the turn to whoever it mentioned. */
 export function afterAgentReply(task: any, content: string) {
-  if (!inGroupThread(task) || task.status !== "done" || isNoReply(content)) return;
+  if (task.source !== "group" || task.status !== "done" || isNoReply(content)) return;
   const group = getGroup(task.thread_id);
   if (!group) return;
   const targets = mentions(group, content, task.agent_id);

@@ -4,7 +4,7 @@ import { publish, subscribe } from "./bus.ts";
 import { dmThreadOf, getAgent, instanceTree, listAgents, rootOf, spawnInstance, type Agent } from "./agents.ts";
 import { enqueueTask, openTasksOf, taskRow } from "./runner.ts";
 import { isGroupPaused } from "./control.ts";
-import { CHECKIN_SUFFIX, getGroup, groupInstance, type Group } from "./groups.ts";
+import { getGroup, groupInstance, type Group } from "./groups.ts";
 import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
 import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
 import { crewIdOf, crewLead, crewName, sameCrew } from "./crews.ts";
@@ -80,18 +80,6 @@ export function memberGroup(agent: Agent): Group | undefined {
 
 const groupOfInstance = (a: Agent) => (a.created_by?.startsWith("group:") ? getGroup(a.created_by.slice(6)) : undefined);
 const NOT_ALLOWED = (g?: Group) => `Only the group's lead or a crew lead${g ? ` in #${g.name}` : " in a group"} launches workspaces.`;
-
-/**
- * The thread a group instance hears workspace news on: its group's conversation (its session there has the group's
- * context, and its reply lands where the owner reads); any other agent gets its DM. Null: no thread.
- */
-export function launcherThread(agent: Agent): string | null {
-  const g = groupOfInstance(agent);
-  return g ? g.id : dmThreadOf(agent.id);
-}
-
-/** What the conversation shows of a workspace turn: in a group only the header (the full text stays in the prompt). */
-const shownIn = (thread: string, header: string, text: string) => (getGroup(thread) ? header : `${header}\n\n${text}`);
 
 /** The group lead's instance in its group, if it has one. */
 const leadInstanceOf = (g: Group) => g.lead_agent_id ? listAgents().find((a) => a.base_agent_id === g.lead_agent_id && a.created_by === `group:${g.id}`) : undefined;
@@ -364,7 +352,7 @@ export function askGroupLead(agent: Agent, taskId: string, question: string): st
   if (lead.id === agent.id) return null;
   const from = taskRow(taskId);
   const t = enqueueTask({
-    agentId: lead.id, threadId: launcherThread(lead)!, source: "agent", title: `Question from "${row.title}"`,
+    agentId: lead.id, threadId: dmThreadOf(lead.id)!, source: "agent", title: `Question from "${row.title}"`,
     prompt: `[agentbox] ${agent.name} (${agent.title}) in the workspace "${row.title}" (one ${lead.id === leadInstanceOf(group)?.id ? "" : "a member of "}#${group.name} launched) needs a decision:
 
 ${question}
@@ -475,7 +463,7 @@ function mapsLine(rootId: string) {
 /** Send the launcher (the group lead when it's gone) a report card as its next turn. */
 function reportToLauncher(row: Row, kind: "finished" | "idle" | "failed", body: string) {
   const to = launcherOf(row);
-  const thread = to ? launcherThread(to) : null;
+  const thread = to ? dmThreadOf(to.id) : null;
   if (!to || !thread) return;
   const group = getGroup(row.group_id);
   const head = kind === "finished" ? `Workspace "${row.title}" was marked done.`
@@ -484,10 +472,10 @@ function reportToLauncher(row: Row, kind: "finished" | "idle" | "failed", body: 
   const text = `${head}\n\n${body}`;
   enqueueTask({
     agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${row.title} — ${kind}`,
-    prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}. Check what it did against the brief, then steer it (message_workspace) or finish it (finish_workspace) if it's done.
-Your reply goes to the group chat, where the owner reads it: don't repeat the report; say what matters.`,
+    prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}. Check what it did against the brief, then steer it (message_workspace) or finish it (finish_workspace) if it's done,
+and tell the group what the owner should know with post_to_group. Don't repeat the report; say what matters.`,
     fromAgentId: null, parentTaskId: null, depth: 0,
-    input: { author: row.root_id, content: shownIn(thread, `**Workspace: ${row.title} — ${kind}**`, text) },
+    input: { author: row.root_id, content: `**Workspace: ${row.title} — ${kind}**\n\n${text}` },
   });
 }
 
@@ -593,7 +581,7 @@ export function checkinWorkspaces(nowMs = Date.now(), intervalMs = CHECKIN_MS) {
     try {
       const root = getAgent(row.root_id);
       const to = launcherOf(row);
-      const thread = to ? launcherThread(to) : null;
+      const thread = to ? dmThreadOf(to.id) : null;
       if (!root || root.retired_at || !to || !thread || isGroupPaused(row.group_id)) continue;
       if (nowMs - new Date(lastContact(row, to)).getTime() < intervalMs) continue;
       run(`UPDATE group_workspaces SET last_checkin_at = ? WHERE id = ?`, new Date(nowMs).toISOString(), row.id);
@@ -601,11 +589,11 @@ export function checkinWorkspaces(nowMs = Date.now(), intervalMs = CHECKIN_MS) {
       const group = getGroup(row.group_id);
       const text = `Workspace "${row.title}": check-in due. You've had no report from it, and no exchange with it, for ${mins(intervalMs)}.\n\n${b.text}`;
       enqueueTask({
-        agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${row.title} ${CHECKIN_SUFFIX}`,
-        prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}: following up is your job. If it's fine, set a wake-up (schedule_wakeup) to check again and reply with exactly NO_REPLY (nothing is posted to the group then). If it looks stuck, read it (read_linked_work),
-nudge it (message_workspace); your reply goes to the group, so say there what only the owner can unblock.`,
+        agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${row.title} — check-in due`,
+        prompt: `[agentbox] ${text}\n\nYou launched this workspace${group ? ` from #${group.name}` : ""}: following up is your job. If it's fine, say nothing more than needed and set a wake-up (schedule_wakeup) to check again. If it looks stuck, read it (read_linked_work),
+nudge it (message_workspace), or tell the group (post_to_group) if only the owner can unblock it.`,
         fromAgentId: null, parentTaskId: null, depth: 0,
-        input: { author: row.root_id, content: shownIn(thread, `**Workspace: ${row.title} ${CHECKIN_SUFFIX}**`, text) },
+        input: { author: row.root_id, content: `**Workspace: ${row.title} — check-in due**\n\n${text}` },
       });
     } catch (e) { console.error("groupWork: check-in", e); }
   }
@@ -698,16 +686,16 @@ function needNotice(n: Need) {
   mirrorCard(row, n.kind, n.card, n.what);
   const key = `${n.kind}:${n.card}:${row.root_id}`;
   const to = launcherOf(row);
-  const thread = to ? launcherThread(to) : null;
+  const thread = to ? dmThreadOf(to.id) : null;
   if (!to || !thread || get(`SELECT 1 FROM workspace_notices WHERE key = ?`, key)) return;
   const title = `Workspace: ${row.title} — needs ${n.kind === "setup" ? "setup" : n.kind === "plan" ? "plan approval" : "an approval"}`;
   run(`INSERT INTO workspace_notices (key, kind, launcher_id, title, created_at) VALUES (?, ?, ?, ?, ?)`, key, n.kind, to.id, n.what.slice(0, 200), now());
   const text = `${n.by.name} (${n.by.title}) in workspace "${row.title}" is waiting: ${n.what}\nWhere: ${n.link} (the workspace room: #/work/${row.root_id}).\n\nYou can: ${n.can}\nOnly the owner can: ${n.owner}\nThe owner's card stays as it is; this is an extra heads-up.`;
   enqueueTask({
     agentId: to.id, threadId: thread, source: "result", title,
-    prompt: `[agentbox] ${text}\n\nUnblock what you can (message_workspace to change course or answer). If it's the owner's call, say so in your reply: it goes to the group chat, where they see it. Don't wait on it.`,
+    prompt: `[agentbox] ${text}\n\nUnblock what you can (message_workspace to change course or answer). If it's the owner's call, tell the group with post_to_group so they see it. Don't wait on it.`,
     fromAgentId: null, parentTaskId: null, depth: 0,
-    input: { author: n.by.id, content: shownIn(thread, `**${title}**`, text) },
+    input: { author: n.by.id, content: `**${title}**\n\n${text}` },
   });
 }
 
@@ -720,7 +708,7 @@ function needResolved(kind: Need["kind"], card: string, outcome: string) {
     run(`UPDATE workspace_notices SET resolved_at = ? WHERE key = ?`, now(), n.key);
     if (ownerDone) continue;
     const to = getAgent(n.launcher_id);
-    const thread = to && !to.retired_at ? launcherThread(to) : null;
+    const thread = to && !to.retired_at ? dmThreadOf(to.id) : null;
     if (!to || !thread) continue;
     const text = `What you were told about is settled: ${n.title.split("\n")[0]} — ${outcome}.`;
     enqueueTask({ agentId: to.id, threadId: thread, source: "result", title: `Workspace: ${kind} ${outcome}`, prompt: `[agentbox] ${text}\nNothing for you to do unless you were holding the workspace for it.`, fromAgentId: null, parentTaskId: null, depth: 0, input: { author: "system", content: text } });

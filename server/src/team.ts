@@ -17,8 +17,7 @@ import { isOrchestrator } from "./roleGuards.ts";
 import { crewIdOf, crewName, crewmates, sameCrew } from "./crews.ts";
 import { linksOf, readLinked } from "./linkedWork.ts";
 import { askDepartment, connectionsOf, readDepartment, reportToDepartment } from "./departments.ts";
-import { getGroup } from "./groups.ts";
-import { askGroupLead, groupHandoffRefusal, launcherThread, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup, showCardInGroup } from "./groupWork.ts";
+import { askGroupLead, groupHandoffRefusal, repoRefusal, staffRefusal, describeWorkspaces, finishWorkspace, launchWorkspace, ledGroup, memberGroup, messageWorkspace, postToGroup, showCardInGroup } from "./groupWork.ts";
 import { roadmapsOf } from "./roadmaps.ts";
 import { armDeadline } from "./deadlines.ts";
 import { cachedIntegrations, isConnected, mappedIntegrations, visibleIntegrations } from "./integrations.ts";
@@ -225,8 +224,7 @@ export function returnResult(task: any) {
   const assignee = listAgents().find((a) => a.id === task.agent_id);
   if (!delegator || !assignee) return;
   const parent = task.parent_task_id ? taskRow(task.parent_task_id) : undefined;
-  // A parentless task is one a group instance handed into its workspace: its report lands in the group's thread.
-  const threadId = parent?.thread_id ?? launcherThread(delegator) ?? get<{ id: string }>(`SELECT id FROM threads WHERE kind = 'dm' AND agent_id = ?`, delegator.id)!.id;
+  const threadId = parent?.thread_id ?? get<{ id: string }>(`SELECT id FROM threads WHERE kind = 'dm' AND agent_id = ?`, delegator.id)!.id;
   const outcome = task.status === "done" ? "finished" : task.status === "stopped" ? "was stopped on" : "failed on";
   const report = (task.result ?? "").trim() || (task.error ? `Error: ${task.error}` : "(no report)");
   enqueueTask({
@@ -245,8 +243,7 @@ step if needed, and report to the owner as your instructions say.`,
     fromAgentId: null,
     parentTaskId: task.id,
     depth: parent?.depth ?? 0,
-    // In a group only the header is shown (the full report stays in the prompt).
-    input: { author: assignee.id, content: `${outcome === "finished" ? "Finished" : outcome === "was stopped on" ? "Stopped" : "Failed"} **${task.title}**${!parent && getGroup(threadId) ? "" : `\n\n${report}`}` },
+    input: { author: assignee.id, content: `${outcome === "finished" ? "Finished" : outcome === "was stopped on" ? "Stopped" : "Failed"} **${task.title}**\n\n${report}` },
   });
 }
 
