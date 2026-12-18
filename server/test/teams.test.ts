@@ -263,7 +263,7 @@ test("an item waiting behind a slow send isn't failed while the queue is moving"
     const b = await extensionTakes(() => ({ body: { ok: true, message_id: "m-2" } }));
     assert.equal(b.text, "second waits");
     assert.equal((await second).isError, undefined);
-  } finally { T.LIMITS.sendWaitMs = 60_000; }
+  } finally { T.LIMITS.sendWaitMs = 150_000; }
 });
 
 test("a resend of text whose earlier send ended 'may still be posted' is refused; other text and old failures are not", async () => {
@@ -333,7 +333,7 @@ test("teams_send timeouts: not picked up → withdrawn (never sent later); picke
     assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "timeout");
     assert.equal((await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "late" })).statusCode, 200, "a late result changes nothing");
     assert.equal(get<any>(`SELECT status FROM teams_outbox WHERE id = ?`, item.id).status, "sent", "…except it records what really happened");
-  } finally { T.LIMITS.sendWaitMs = 60_000; }
+  } finally { T.LIMITS.sendWaitMs = 150_000; }
 });
 
 test("messages the bridge sent never wake anyone (by text and time, and by message id)", async () => {
@@ -761,6 +761,36 @@ test("a send result that arrives after the item timed out (server was down) reco
   assert.equal(wakes(inst.id).length, 0, "its own message doesn't wake subscribers");
   assert.equal((await bridge("POST", `/api/teams/bridge/outbox/${item.id}/result`, { ok: true, message_id: "late-1" })).statusCode, 200, "a repeat is harmless");
   T.endSubscription(s.id, "unsubscribed");
+});
+
+test("late echo: a send that ended 'may still be posted' and then shows up becomes sent (message id, from_bridge); '@' ignored; others untouched", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "late-echo", createdBy: "owner" });
+  const t = mkTask(inst);
+  const tl = tools(inst, t.id);
+  const maybe = "not sent: the Teams page took too long (aborted); the message may or may not have been posted. Check with teams_read before sending again.";
+  const fail = async (text: string, error: string) => {
+    const sent = tl.teams_send.handler({ chat: "defect group", text }, {});
+    const item = await extensionTakes(() => ({ body: { ok: false, error } }));
+    await sent;
+    return item.id as string;
+  };
+  const a = await fail("Hello @Allwin N please look", maybe);
+  const old = await fail("an old one", maybe);
+  const plain = await fail("really failed", "not sent: compose box not found");
+  run(`UPDATE teams_outbox SET done_at = ? WHERE id = ?`, new Date(Date.now() - 11 * 60_000).toISOString(), old);
+  const row = (id: string) => get<any>(`SELECT status, message_id FROM teams_outbox WHERE id = ?`, id);
+  assert.equal(row(a).status, "failed");
+  await bridge("POST", "/api/teams/bridge/events", { events: [
+    ev("late-e1", { sender: "Dhiraj Mourya", text: "Hello Allwin N please look" }),
+    ev("late-e2", { sender: "Dhiraj Mourya", text: "an old one" }),
+    ev("late-e3", { sender: "Dhiraj Mourya", text: "really failed" }),
+  ] });
+  assert.deepEqual([row(a).status, row(a).message_id], ["sent", "late-e1"]);
+  assert.equal(get<any>(`SELECT from_bridge FROM teams_messages WHERE id = 'late-e1'`).from_bridge, 1);
+  assert.equal(row(old).status, "failed", "failed over 10 minutes ago: left alone");
+  assert.equal(row(plain).status, "failed", "not ambiguous: left alone");
+  assert.equal(get<any>(`SELECT from_bridge FROM teams_messages WHERE id = 'late-e3'`).from_bridge, 0);
 });
 
 test("heartbeat: the status shows the running build, the one on disk and the one staged; no reload is ever asked for", async () => {

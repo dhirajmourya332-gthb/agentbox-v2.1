@@ -53,6 +53,22 @@ sync_teams_extension() {
   for f in "$mod/../display/bin/agentbox-chromium:agentbox-chromium" "$mod/bin/agentbox-teams-check:agentbox-teams-check"; do
     cmp -s "${f%%:*}" "$bin/${f##*:}" 2>/dev/null || install -m 0755 "${f%%:*}" "$bin/${f##*:}"
   done
+  sync_chromium_priority
+}
+
+# The shared browser's CPU priority (Nice/CPUWeight) reaches an installed unit as a systemd drop-in (the unit file itself has
+# @USER@ placeholders only the CLI renders). Takes effect when agentbox-chromium next starts.
+sync_chromium_priority() {
+  local src="$SRC/setup/modules/display/units/agentbox-chromium.service.d/priority.conf"
+  local dir="${CHROMIUM_UNIT_DROPIN_DIR:-/etc/systemd/system/agentbox-chromium.service.d}"
+  [ -f "$src" ] || return 0
+  [ -f "${CHROMIUM_UNIT:-/etc/systemd/system/agentbox-chromium.service}" ] || return 0
+  cmp -s "$src" "$dir/priority.conf" 2>/dev/null && return 0
+  install -d -m 0755 "$dir"
+  install -m 0644 "$src" "$dir/priority.conf"
+  [ -d /run/systemd/system ] && systemctl daemon-reload
+  echo "==> teams: shared browser priority drop-in installed; it applies when agentbox-chromium restarts"
+  return 0
 }
 
 main() {

@@ -257,6 +257,20 @@ test("adapter: gates (a setting and a login), failed checks, unavailable, list e
   assert.throws(() => I.adaptIntegration(null));
 });
 
+test("status under load: a check killed at its time limit keeps the last known 'connected'; a real failure doesn't", () => {
+  const base = I.adaptIntegration(statusJson("github"));
+  assert.equal(base.state, "connected");
+  const step = (check: any) => ({ ...base.steps[0], state: "failed" as const, check });
+  const timedOut = { ...base, state: "connecting" as const, steps: [step({ ok: false, code: null, output: null, timed_out: true })] };
+  assert.equal(I.keepKnownOnTimeout(base, timedOut), base, "a timed-out check changes nothing");
+  const failed = { ...base, state: "connecting" as const, steps: [step({ ok: false, code: 1, output: "not signed in", timed_out: false })] };
+  assert.equal(I.keepKnownOnTimeout(base, failed), failed, "a check that ran and failed counts");
+  const mixed = { ...failed, steps: [...failed.steps, step({ ok: false, code: null, output: null, timed_out: true })] };
+  assert.equal(I.keepKnownOnTimeout(base, mixed), mixed);
+  assert.equal(I.keepKnownOnTimeout(undefined, timedOut), timedOut, "nothing known before: the new answer stands");
+  assert.equal(I.keepKnownOnTimeout({ ...base, state: "connecting" }, timedOut).state, "connecting");
+});
+
 test("cli output: JSON after progress lines (settings prints 'rendered …' first)", () => {
   assert.deepEqual(I.parseJsonOutput('  rendered /a\n  rendered /b\n{\n  "id": "x",\n  "values": {\n    "a": 1\n  }\n}\n'), { id: "x", values: { a: 1 } });
   assert.deepEqual(I.parseJsonOutput('[1, 2]'), [1, 2]);
