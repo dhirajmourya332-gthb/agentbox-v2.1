@@ -5,7 +5,7 @@ importScripts("selectors.js");
 
 const API = "/api/teams/bridge";
 const SELFTEST_EVERY_MS = 60 * 60 * 1000;
-const SEND_TIMEOUT_MS = 60_000, ABORT_GRACE_MS = 15_000; // a send's hard stop, then how long the page gets to clean up after the abort
+const SEND_TIMEOUT_MS = 120_000, ABORT_GRACE_MS = 15_000; // a send's hard stop, then how long the page gets to clean up after the abort
 const state = { cfg: null, loop: false, selftest: null, selftestAt: 0, windowId: null, tabId: null, misses: 0 };
 
 async function config() {
@@ -234,7 +234,7 @@ async function sendToTab(item) {
   const t = await teamsTab();
   if (!isTeamsUrl(t.url)) throw new Error("the Teams window is not on Teams (sign-in page?)");
   const hardStop = (state.cfg && state.cfg.send_timeout_ms) || SEND_TIMEOUT_MS;
-  const answer = chrome.tabs.sendMessage(t.id, { type: "send", item: item.post_wait_ms || !state.cfg.post_wait_ms ? item : { ...item, post_wait_ms: state.cfg.post_wait_ms } });
+  const answer = chrome.tabs.sendMessage(t.id, { type: "send", item: { ...item, budget_ms: hardStop, ...(item.post_wait_ms || !state.cfg.post_wait_ms ? {} : { post_wait_ms: state.cfg.post_wait_ms }) } });
   const TIMED_OUT = Symbol("timeout");
   let timer;
   const first = await Promise.race([answer, new Promise((r) => { timer = setTimeout(() => r(TIMED_OUT), hardStop); })]);

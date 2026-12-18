@@ -91,7 +91,7 @@ export const LIMITS = {
   /** An event batch, one message's text, how long the extension may be silent before it's "offline". */
   batch: 200, text: 20_000, offlineMs: 90_000,
   ttlDefaultH: 24, ttlMaxH: 24 * 7, subsPerAgent: 10, note: 1000,
-  sendWaitMs: 60_000, historyWaitMs: Number(process.env.AGENTBOX_TEAMS_HISTORY_WAIT_MS ?? 60_000), historyMaxDays: 30, historyMaxMessages: 500, outboxMs: 2 * 60_000, ambiguousResendMs: 10 * 60_000, longPollMaxS: 30,
+  sendWaitMs: 150_000, historyWaitMs: Number(process.env.AGENTBOX_TEAMS_HISTORY_WAIT_MS ?? 60_000), historyMaxDays: 30, historyMaxMessages: 500, outboxMs: 3 * 60_000, ambiguousResendMs: 10 * 60_000, longPollMaxS: 30,
   /** A burst becomes one wake-up: it goes out this long after the last message, but at most `burstMaxMs` after the first. */
   burstQuietMs: Number(process.env.AGENTBOX_TEAMS_QUIET_MS ?? 3000), burstMaxMs: Number(process.env.AGENTBOX_TEAMS_BURST_MS ?? 10_000),
   /** An own message seen by the extension this long after it was queued still counts as the bridge's. */
@@ -255,10 +255,34 @@ export function ingestEvents(events: unknown): number {
 function ownMessage(m: { id: string; chat_id: string; chat_title: string; text: string; ts: string }): boolean {
   if (get(`SELECT 1 FROM teams_outbox WHERE message_id = ?`, m.id)) return true;
   const since = new Date(Date.now() - LIMITS.echoMs).toISOString();
-  return !!get(
+  if (get(
     `SELECT 1 FROM teams_outbox WHERE kind = 'send' AND status IN ('queued', 'picked', 'sent') AND created_at >= ? AND text = ?
        AND (chat_id = ? OR (chat_title != '' AND LOWER(chat_title) = ?)) LIMIT 1`,
-    since, m.text, m.chat_id, lc(m.chat_title));
+    since, m.text, m.chat_id, lc(m.chat_title))) return true;
+  return lateEcho(m);
+}
+
+/** Text as the extension compares it: the "@" of a mention and all spaces don't count. */
+const squash = (t: string) => t.replace(/[@\s]/g, "");
+
+/**
+ * A send that ended "it may still be posted" (the page was too slow to confirm) and then did post: when the extension reports that
+ * message (same chat, same text) within `ambiguousResendMs` of the failure, the row becomes sent with this message id, so the
+ * duplicate guard and teams_read reflect what really happened.
+ */
+function lateEcho(m: { id: string; chat_id: string; chat_title: string; text: string }): boolean {
+  const since = new Date(Date.now() - LIMITS.ambiguousResendMs).toISOString();
+  const want = squash(m.text);
+  if (!want) return false;
+  const rows = all<any>(
+    `SELECT id, text FROM teams_outbox WHERE kind = 'send' AND status IN ('failed', 'timeout') AND message_id IS NULL AND done_at >= ?
+       AND (error LIKE '%may still be posted%' OR error LIKE '%may or may not have been posted%' OR (status = 'timeout' AND picked_at IS NOT NULL))
+       AND (chat_id = ? OR (chat_title != '' AND LOWER(chat_title) = ?)) ORDER BY done_at LIMIT 20`,
+    since, m.chat_id, lc(m.chat_title));
+  const row = rows.find((r) => squash(r.text) === want);
+  if (!row) return false;
+  run(`UPDATE teams_outbox SET status = 'sent', error = NULL, message_id = ? WHERE id = ?`, m.id, row.id);
+  return true;
 }
 
 const messageOf = (r: any): TeamsMessage => ({ ...r, mentions: parseNames(r.mentions), attachments: parseAttachments(r.attachments), from_bridge: !!r.from_bridge });
@@ -686,7 +710,7 @@ export function expireOutbox() {
   // A picked item is judged by when it was picked; a queued one by its age, unless the queue is moving (it's waiting behind a slow send).
   const moving = queueMoving();
   for (const r of all<{ id: string }>(`SELECT id FROM teams_outbox WHERE (status = 'picked' AND COALESCE(picked_at, created_at) <= CASE WHEN kind = 'history' THEN ? ELSE ? END) OR (status = 'queued' AND created_at <= ? AND ?)`, histCutoff, cutoff, cutoff, moving ? 0 : 1)) {
-    finishOutbox(r.id, "timeout", "timeout: no result from the extension within 2 minutes");
+    finishOutbox(r.id, "timeout", "timeout: no result from the extension within 3 minutes");
   }
 }
 
