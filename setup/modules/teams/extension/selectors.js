@@ -32,7 +32,9 @@ var TEAMS_SELECTORS = {
   attachmentFile: { label: "attached file", css: 'div[aria-label]', scope: "demand", verified: "live DOM" },
   attachmentThumb: { label: "attachment thumbnail", css: 'button[aria-label="Thumbnail Preview"] img', scope: "demand", verified: "live DOM" },
   // An image pasted into the message body (emoji are IMGs too and are left out).
-  inlineImage:    { label: "inline image", css: 'img:not([itemtype*="Emoji"])', scope: "demand", verified: "not seen live: from the Teams markup of pasted images" },
+  inlineImage:    { label: "inline image", css: 'img:not([itemtype*="Emoji"]):not([data-tid*="emoji" i])', scope: "demand", verified: "not seen live: from the Teams markup of pasted images" },
+  // An emoji in a message: an element (usually an IMG) whose alt / aria-label / title is the emoji or its name. It carries no text node.
+  emoji:          { label: "emoji", css: '[itemtype*="Emoji"], img[data-tid*="emoji" i]', scope: "demand", verified: "not seen live: from the Teams markup of emoji" },
   composeEditor:  { label: "compose box", css: '[data-tid="ckeditor"]', scope: "chat", verified: "live DOM" },
   // Seen live (2026-12-16): the send button is in the DOM from the moment the chat opens, empty box or not, so its presence proves
   // nothing about a message; the send path doesn't use it (Enter + "the message appeared" is the proof). Kept for the self-test only.

@@ -128,6 +128,18 @@ test("attachments: names and kinds in the event, the loaded thumbnail's bytes on
   assert.equal(stub.events.filter((e) => e.text === "bug screenshots").length, 1);
 });
 
+test("emoji: an emoji-only message has text, emoji inside text stay in place, and an emoji is never an attachment", async () => {
+  const n = stub.events.length;
+  const emo = (alt, name) => `<img itemscope itemtype="http://schema.skype.com/Emoji" alt="${alt}" aria-label="${name}" src="https://statics.teams.cdn.office.net/x/${name}.png">`;
+  await evalPage(`__fx.incoming("19:aaa@thread.v2", "Baby Y", ${JSON.stringify(emo("😊", "Smile"))})`);
+  await evalPage(`__fx.incoming("19:aaa@thread.v2", "Baby Y", ${JSON.stringify("nice " + emo("👍", "Like") + " work " + emo("😊", "Smile"))})`);
+  await until(() => stub.events.length === n + 2, 6000, "both events");
+  const [a, b] = stub.events.slice(n);
+  assert.equal(a.text, "😊");
+  assert.equal(b.text, "nice 👍 work 😊");
+  assert.ok(!a.attachments && !b.attachments, "emoji images are not attachments");
+});
+
 test("a message in a chat that isn't open is picked up within 5 s, and the view goes back", async () => {
   const t0 = Date.now();
   await fx(`incoming("19:bbb@thread.v2", "Priya Shah", "hello from the other chat")`);
