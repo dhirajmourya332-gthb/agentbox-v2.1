@@ -128,6 +128,33 @@ test("attachments: names and kinds in the event, the loaded thumbnail's bytes on
   assert.equal(stub.events.filter((e) => e.text === "bug screenshots").length, 1);
 });
 
+test("two image-only messages back to back: each is announced once, with its image, even when the second renders empty first", async () => {
+  const n = stub.events.length, na = stub.attachments.length;
+  await evalPage(`(async () => { const u = await __fx.blobUrl(); window.__blob = u;
+    __fx.incoming("19:aaa@thread.v2", "Baby Y", "", { extra: __fx.grid([["Media", u]]) });
+    __fx.incoming("19:aaa@thread.v2", "Baby Y", "", {}); })()`);
+  await sleep(2500);
+  await until(() => stub.events.length === n + 1, 5000, "the first image-only message");
+  await sleep(1500);
+  assert.equal(stub.events.length, n + 1, "the empty second one is held, not delivered with nothing");
+  await evalPage(`__fx.setExtra("19:aaa@thread.v2", __fx.grid([["Media", window.__blob]]))`);
+  await until(() => stub.events.length === n + 2, 6000, "the second image-only message");
+  const [a, b] = stub.events.slice(n);
+  for (const e of [a, b]) assert.deepEqual(e.attachments, [{ name: "Media", kind: "image" }]);
+  await until(() => stub.attachments.length === na + 2, 6000, "both images' bytes");
+  assert.notEqual(a.id, b.id);
+  assert.deepEqual(stub.attachments.slice(na).map((x) => x.message_id).sort(), [a.id, b.id].sort());
+});
+
+test("an image-only message whose image never appears is delivered after the hold window with a name and kind, never empty", async () => {
+  const n = stub.events.length;
+  await evalPage(`__fx.incoming("19:aaa@thread.v2", "Baby Y", "", {})`);
+  await sleep(5000);
+  assert.equal(stub.events.length, n, "held while the window is open");
+  const ev = await until(() => stub.events[n], 35000, "the event after the window");
+  assert.deepEqual(ev.attachments, [{ name: "Media", kind: "image" }]);
+});
+
 test("a message in a chat that isn't open is picked up within 5 s, and the view goes back", async () => {
   const t0 = Date.now();
   await fx(`incoming("19:bbb@thread.v2", "Priya Shah", "hello from the other chat")`);

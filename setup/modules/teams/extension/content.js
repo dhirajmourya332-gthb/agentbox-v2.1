@@ -152,6 +152,8 @@
   const sentByUs = new Set(); // message ids the bridge itself posted (they'd wake agents in a loop)
   const announced = new Set(); // chat/message keys reported as new: only those get their images uploaded
   const uploaded = new Set();  // chat/message#index keys whose image the server has (or refused for good)
+  const holdSince = new Map(); // chat/message key -> when an empty or image-not-yet-loaded message was first seen
+  const HOLD_MS = 30000;
   let since = 0;
   const sinceReady = bg({ type: "since" }).then((r) => { since = r?.since || Date.now(); });
 
@@ -184,8 +186,17 @@
     for (const m of msgs) {
       const key = m.chat_id + "/" + m.id;
       if (seen.has(key)) continue;
+      const stale = sentByUs.has(m.id) || Number(m.id) < since;
+      // An image-only message is often announced before Teams has rendered or loaded its image: hold it back (unseen, so
+      // every scan looks again) until the image shows or HOLD_MS runs out, so it is delivered once, with its attachment.
+      if (!stale && !m.text && (!m.attachments || m.images.some((img, i) => !img && m.attachments[i].kind === "image"))) {
+        if (!holdSince.has(key)) holdSince.set(key, Date.now());
+        if (Date.now() - holdSince.get(key) < HOLD_MS) continue;
+        if (!m.attachments) m.attachments = [{ name: "Media", kind: "image" }]; // never delivered empty
+      }
+      holdSince.delete(key);
       seen.add(key);
-      if (sentByUs.has(m.id) || Number(m.id) < since) continue;
+      if (stale) continue;
       const { mentions_me, quoted, ...ev } = m;
       void mentions_me; void quoted;
       fresh.push(ev);
