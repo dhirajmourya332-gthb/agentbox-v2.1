@@ -253,6 +253,16 @@ onModulesChange((ids) => {
   for (const id of ids) publish({ type: "integration.updated", integrationId: id });
 });
 
+/**
+ * A check the CLI killed at its time limit says nothing about the integration (a loaded computer is slow to answer), so an
+ * integration that was connected stays connected until a check really fails. Only a check that ran and failed counts.
+ */
+export function keepKnownOnTimeout(prev: Integration | undefined, next: Integration): Integration {
+  if (prev?.state !== "connected" || next.state === "connected") return next;
+  const failed = next.steps.filter((x) => x.state === "failed");
+  return failed.length > 0 && failed.every((x) => x.check?.timed_out) ? prev : next;
+}
+
 /** The catalog with live state: `status --json` (every integration, checks included). */
 export async function listIntegrations(opts: { maxAgeMs?: number } = {}): Promise<Integration[]> {
   refreshModules();
@@ -267,8 +277,10 @@ export async function listIntegrations(opts: { maxAgeMs?: number } = {}): Promis
       if (!raw) throw r.code !== 0 ? cliError(r, "agentbox integration status") : new Error("agentbox integration status: unexpected output");
       const list: Integration[] = [];
       for (const x of raw) { try { list.push(adaptIntegration(x)); } catch { /* skip malformed entries */ } }
-      cache = { at: Date.now(), list };
-      return list;
+      const prev = cache?.list ?? [];
+      const kept = list.map((it) => keepKnownOnTimeout(prev.find((x) => x.id === it.id), it));
+      cache = { at: Date.now(), list: kept };
+      return kept;
     } catch (e) {
       if (dirty) modulesDirty = true;
       throw e;
@@ -306,7 +318,7 @@ export async function integrationStatus(id: string): Promise<Integration> {
   // `status <id>` exits 1 when the integration isn't connected; the JSON is the answer either way.
   if (!r.json?.id) throw cliError(r, `agentbox integration status ${id}`);
   const it = adaptIntegration(r.json);
-  remember(it);
+  remember(keepKnownOnTimeout(cachedOne(id) ?? undefined, it));
   return it;
 }
 

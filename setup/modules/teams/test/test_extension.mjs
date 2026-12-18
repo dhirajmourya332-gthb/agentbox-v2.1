@@ -204,6 +204,16 @@ test("a leftover draft is cleared (and reported) before typing, and the message 
   assert.equal(await evalPage(`document.getElementById("editor").textContent`), "");
 });
 
+test("a slow post (3 s, a busy computer) inside the send budget still returns ok with its message id", async () => {
+  await fx("postDelay = 3000");
+  try {
+    stub.queue({ id: "sl1", kind: "send", chat_id: "19:aaa@thread.v2", text: "slow but fine", mentions: [] });
+    const r = await until(() => stub.results.find((x) => x.id === "sl1"), 30000, "result sl1");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(r.message_id);
+  } finally { await fx("postDelay = 0"); }
+});
+
 test("one send at a time: a slow send past the hard stop is aborted and cleaned up before the next one types", async () => {
   await fx("postDelay = 9000");
   let r1, r2;

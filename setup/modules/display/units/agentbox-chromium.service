@@ -11,6 +11,9 @@ Environment=DISPLAY=:99 HOME=@HOME@
 # profile and never open CDP.
 ExecStartPre=/bin/sh -c 'rm -f "$HOME/.agentbox/chrome-profile/SingletonLock" "$HOME/.agentbox/chrome-profile/SingletonCookie" "$HOME/.agentbox/chrome-profile/SingletonSocket"'
 ExecStart=/usr/local/bin/agentbox-chromium
+# Interactive Teams must win over background builds and tests on a busy box.
+Nice=-10
+CPUWeight=1000
 Restart=always
 RestartSec=2
 

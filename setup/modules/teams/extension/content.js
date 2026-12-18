@@ -289,12 +289,13 @@
     try { return await sendItemNow(item); } finally { sendingId = null; abortedSends.delete(item.id); }
   }
 
-  const POST_WAIT_MS = 30_000;
+  const POST_WAIT_MS = 100_000, BUDGET_MS = 120_000, BUDGET_MARGIN_MS = 8000;
   async function sendItemNow(item) {
     if (item?.kind !== "send" || typeof item.text !== "string" || !item.text) throw new Error("not sent: not a message to send (kind " + JSON.stringify(item?.kind) + ")");
     if (abortedSends.has(item.id)) throw new Error("not sent: aborted before it started");
     if (document.visibilityState !== "visible") throw new Error("not sent: the Teams tab is hidden");
     if (!q("signedInMarker")) throw new Error("not signed in to Teams");
+    const sendStart = Date.now();
     const row = await resolveChat(item);
     const cur = openChat();
     if (!cur || cur.chat_id !== row.chat_id) {
@@ -329,7 +330,10 @@
       }
       if (!composeText()) throw new Error("typing into the compose box failed (the Teams window may need focus)");
       await input("enter");
-      const postWaitMs = Math.min(Number(item.post_wait_ms) || POST_WAIT_MS, 50_000); // long: a busy Teams shows the bubble late; under the 60 s hard stop
+      // Wait for the bubble for whatever is left of the send's budget (the service worker's hard stop), minus a margin to answer in:
+      // slow typing on a busy computer shortens the wait instead of pushing the send past the stop.
+      const left = (Number(item.budget_ms) || BUDGET_MS) - (Date.now() - sendStart) - BUDGET_MARGIN_MS;
+      const postWaitMs = Math.max(5000, Math.min(Number(item.post_wait_ms) || POST_WAIT_MS, left));
       const squash = (t) => String(t || "").replace(/[@\s]/g, ""); // a mention adds spaces the typed text hasn't
       const head = squash(item.text).slice(0, 30);
       posted = await waitFor(() => abortedSends.has(item.id) || qa("message").find((m) => {
