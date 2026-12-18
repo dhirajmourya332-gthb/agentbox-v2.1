@@ -115,9 +115,14 @@
       const quoted = body.querySelector(S.quotedReply.css);
       const quotedText = norm(quoted?.querySelector(S.quotedPreview.css)?.textContent);
       let text;
-      if (quoted) {
+      if (quoted || body.querySelector(S.emoji.css)) {
         const c = body.cloneNode(true);
         c.querySelectorAll(S.quotedReply.css).forEach((n) => n.remove());
+        // an emoji has no text node: put its alt / label in, in place, so an emoji-only message isn't blank
+        c.querySelectorAll(S.emoji.css).forEach((n) => {
+          const a = (el) => el.getAttribute("alt") || el.getAttribute("aria-label") || el.getAttribute("title") || "";
+          n.replaceWith(document.createTextNode(a(n) || (n.querySelector("[alt], [aria-label], [title]") ? a(n.querySelector("[alt], [aria-label], [title]")) : "")));
+        });
         text = norm(c.textContent);
       } else text = norm(body.innerText || body.textContent);
       const att = attachmentsOf(body, el);
