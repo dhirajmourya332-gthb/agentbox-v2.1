@@ -106,6 +106,28 @@ test("a re-render of the same DOM doesn't send duplicates", async () => {
   assert.equal(stub.events.length, n);
 });
 
+test("attachments: names and kinds in the event, the loaded thumbnail's bytes once; a placeholder yields no bytes until it loads", async () => {
+  const PLACEHOLDER = "https://res.cdn.office.net/x/item-types/32/photo.svg";
+  await evalPage(`(async () => { const u = await __fx.blobUrl(); window.__blob = u;
+    __fx.incoming("19:aaa@thread.v2", "Priya Shah", "bug screenshots", { extra: __fx.grid([["one.png", u], ["late.png", ${JSON.stringify(PLACEHOLDER)}], ["report.pdf", ""]]) }); })()`);
+  const ev = await until(() => stub.events.find((e) => e.text === "bug screenshots"), 5000, "the event");
+  assert.deepEqual(ev.attachments, [{ name: "one.png", kind: "image" }, { name: "late.png", kind: "image" }, { name: "report.pdf", kind: "file" }]);
+  assert.ok(!JSON.stringify(ev).includes("data:image"), "no bytes inside the event");
+  const first = await until(() => stub.attachments[0], 5000, "the loaded image");
+  assert.equal(first.message_id, ev.id);
+  assert.equal(first.index, 0);
+  assert.equal(Buffer.from(first.data, "base64").subarray(1, 4).toString(), "PNG");
+  await sleep(1500);
+  assert.equal(stub.attachments.length, 1, "the placeholder and the PDF yield no bytes");
+  // the thumbnail finishes loading: only then its bytes are sent, once
+  await evalPage(`__fx.setExtra("19:aaa@thread.v2", __fx.grid([["one.png", window.__blob], ["late.png", window.__blob], ["report.pdf", ""]]))`);
+  await until(() => stub.attachments.length === 2, 6000, "the late image");
+  assert.equal(stub.attachments[1].index, 1);
+  await sleep(1500);
+  assert.equal(stub.attachments.length, 2);
+  assert.equal(stub.events.filter((e) => e.text === "bug screenshots").length, 1);
+});
+
 test("a message in a chat that isn't open is picked up within 5 s, and the view goes back", async () => {
   const t0 = Date.now();
   await fx(`incoming("19:bbb@thread.v2", "Priya Shah", "hello from the other chat")`);
@@ -131,6 +153,7 @@ test("a send with two @mentions is typed, mentioned for real, posted in the righ
 });
 
 test("errors: unknown chat, unknown person, ambiguous person, a draft in the box", async () => {
+  const before = (await fx(`state()`)).chats.find((c) => c.id === "19:aaa@thread.v2").n;
   stub.queue({ id: "e1", kind: "send", chat_title: "No Such Chat", text: "x", mentions: [] });
   stub.queue({ id: "e2", kind: "send", chat_id: "19:aaa@thread.v2", text: "hey @Nobody Here", mentions: ["Nobody Here"] });
   stub.queue({ id: "e3", kind: "send", chat_id: "19:aaa@thread.v2", text: "hey @Sam Lee", mentions: ["Sam Lee"] });
@@ -140,7 +163,7 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
   assert.equal(by("e2").ok, false); assert.match(by("e2").error, /no one.*may not be a member of this chat/);
   assert.equal(by("e3").ok, false); assert.match(by("e3").error, /matches 2 people/);
   const posted = await fx(`state()`);
-  assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, 2, "failed sends must not post anything");
+  assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, before, "failed sends must not post anything");
   assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "a failed send must clear what it typed");
 });
 

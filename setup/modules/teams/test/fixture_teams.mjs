@@ -47,7 +47,7 @@ function renderList() {
   for (const m of c.msgs) {
     const w = document.createElement("div"); w.setAttribute("data-tid", "chat-pane-item");
     if (m.author !== last) { w.innerHTML += '<div role="heading"><span data-tid="message-author-name">' + m.author + '</span></div>'; last = m.author; }
-    w.innerHTML += '<time datetime="' + new Date(Number(m.mid)).toISOString() + '"></time><div data-tid="chat-pane-message" data-mid="' + m.mid + '" role="group"><div id="content-' + m.mid + '"><div>' + m.html + '</div></div></div>';
+    w.innerHTML += '<time datetime="' + new Date(Number(m.mid)).toISOString() + '"></time><div data-tid="chat-pane-message" data-mid="' + m.mid + '" role="group"><div id="content-' + m.mid + '"><div>' + m.html + '</div></div>' + (m.extra || "") + '</div>';
     list.appendChild(w);
   }
   list.scrollTop = list.scrollHeight;
@@ -69,9 +69,15 @@ function mentionHtml(n, me) { return '<span itemtype="http://schema.skype.com/Me
 window.__fx = {
   incoming(chatId, author, html, opts = {}) {
     const c = chats.find((x) => x.id === chatId);
-    c.msgs.push({ mid: String(Date.now()) + (seq++ % 10), author, html }); // distinct ids even in the same ms
+    c.msgs.push({ mid: String(Date.now()) + (seq++ % 10), author, html, extra: opts.extra }); // distinct ids even in the same ms
     if (open === chatId) renderList(); else { c.unread = true; renderRail(); }
   },
+  // A blob: URL of a small PNG, like the thumbnails Teams shows for attached images.
+  blobUrl: () => new Promise((res) => { const c = document.createElement("canvas"); c.width = 40; c.height = 30; const g = c.getContext("2d"); g.fillStyle = "#c33"; g.fillRect(0, 0, 40, 30); c.toBlob((b) => res(URL.createObjectURL(b))); }),
+  // The attachment grid of a message: files are [name, img src or ""] ("" = no thumbnail, a plain file).
+  grid: (files) => '<div data-tid="file-attachment-grid" aria-label="The message has ' + files.length + ' attachments.">' + files.map(([n, src]) => '<div aria-label="' + n + '">' + (src ? '<button aria-label="Thumbnail Preview"><img src="' + src + '"></button>' : "") + '</div>').join("") + "</div>",
+  // The last message's extra markup is replaced (a thumbnail that finished loading).
+  setExtra(chatId, extra) { const c = chats.find((x) => x.id === chatId); c.msgs[c.msgs.length - 1].extra = extra; if (open === chatId) renderList(); },
   mention: (n, me) => mentionHtml(n, me),
   // A chat with \`total\` messages, one per hour, the newest 20 loaded and the rest loading 20 at a time as the list is scrolled up.
   addHistoryChat(total) {

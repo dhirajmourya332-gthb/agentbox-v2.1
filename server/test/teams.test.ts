@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import * as sqlite from "node:sqlite";
 import Fastify from "fastify";
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentbox-teams-")));
@@ -946,4 +947,91 @@ test("staging the extension changes its manifest version with the build, so Chro
   assert.match(a.version, /^0\.1\.\d+$/);
   assert.notEqual(a.version, b.version);
   assert.notEqual(a.version_name, b.version_name);
+});
+
+// ---- attachments ----
+const PNG = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("fake image body")]);
+const png64 = PNG.toString("base64");
+const attach = (message_id: string, index: number, data = png64) => bridge("POST", "/api/teams/bridge/attachment", { message_id, index, data });
+
+test("attachments: names arrive with the message, the image's bytes are stored, and teams_read and the wake-up show the path", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "att", createdBy: "owner" });
+  const tl = tools(inst, mkTask(inst).id);
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Shots", note: "bugs" });
+  const e = ev("att-1", { chat_id: "19:shots", chat_title: "Shots", text: "see screenshots", attachments: [{ name: "err one.png", kind: "image" }, { name: "late.png", kind: "image" }, { name: "sheet.xlsx", kind: "file" }] });
+  await bridge("POST", "/api/teams/bridge/events", { events: [e] });
+  await until(() => wakes(inst.id).length === 1);
+  assert.match(wakes(inst.id)[0].prompt, /late\.png \(image, not captured\)/);
+  assert.match(wakes(inst.id)[0].prompt, /sheet\.xlsx \(file, open in Teams\)/);
+  assert.equal((await attach("att-1", 0)).statusCode, 200);
+  const row = T.readMessages("19:shots", null, 10).find((m) => m.id === "att-1")!;
+  const p = row.attachments[0].path!;
+  assert.ok(p.startsWith(path.join(dirs.data, "teams-files", "att-1") + path.sep), p);
+  assert.deepEqual(fs.readFileSync(p), PNG);
+  assert.equal(row.attachments[1].path, undefined);
+  assert.equal(row.attachments[2].path, undefined);
+  const out = await call(tl.teams_read, { chat: "Shots" });
+  assert.ok(out.includes(`Read ${p}`), out);
+  assert.match(out, /sheet\.xlsx \(file, open in Teams\)/);
+  // the late image arrives: stored, but nobody is woken again and the message isn't re-delivered
+  assert.equal((await attach("att-1", 1)).statusCode, 200);
+  await sleep(1200);
+  assert.equal(wakes(inst.id).length, 1);
+  assert.ok(T.readMessages("19:shots", null, 10).find((m) => m.id === "att-1")!.attachments[1].path);
+  // the same message re-sent with names fills nothing twice
+  assert.equal((await bridge("POST", "/api/teams/bridge/events", { events: [e] })).json().accepted, 0);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("attachments: names that arrive after the text fill an empty list without waking anyone", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "att-late", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Shots2", note: "bugs" });
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-2", { chat_id: "19:s2", chat_title: "Shots2", text: "x" })] });
+  await until(() => wakes(inst.id).length === 1);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-2", { chat_id: "19:s2", chat_title: "Shots2", text: "x", attachments: [{ name: "a.png", kind: "image" }] })] });
+  await sleep(1000);
+  assert.deepEqual(T.readMessages("19:s2", null, 5)[0].attachments, [{ name: "a.png", kind: "image" }]);
+  assert.equal(wakes(inst.id).length, 1);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("attachments: refused for unknown messages, bad indexes, non-PNG and oversized data; a hostile name stays inside its folder", async () => {
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-3", { chat_id: "19:s3", attachments: [{ name: "../../../etc/passwd", kind: "image" }, { name: "..", kind: "image" }] })] });
+  assert.equal((await attach("nope", 0)).statusCode, 404);
+  assert.equal((await attach("att-3", 5)).statusCode, 400);
+  assert.equal((await attach("att-3", 0, Buffer.from("not a png at all").toString("base64"))).statusCode, 415);
+  assert.equal((await attach("att-3", 0, Buffer.alloc(2 * 1024 * 1024 + 10, 1).toString("base64"))).statusCode, 413);
+  for (const i of [0, 1]) assert.equal((await attach("att-3", i)).statusCode, 200);
+  const dir = path.join(dirs.data, "teams-files", "att-3");
+  for (const a of T.readMessages("19:s3", null, 5)[0].attachments) assert.equal(path.dirname(a.path!), dir);
+  assert.ok(!fs.existsSync(path.join(dirs.data, "etc")));
+  assert.equal(T.safeName("../../x/..\\y.png", ".png"), "y.png");
+  assert.equal(T.safeName("..", ".png"), "image.png");
+  assert.equal(path.dirname(path.join(T.filesDir(), T.safeName("../../evil"))), T.filesDir());
+});
+
+test("attachments: files older than 30 days are pruned, newer ones kept", () => {
+  const old = path.join(T.filesDir(), "old-msg"), fresh = path.join(T.filesDir(), "fresh-msg");
+  for (const d of [old, fresh]) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "0-a.png"), PNG); }
+  const past = new Date(Date.now() - 31 * 86_400_000);
+  fs.utimesSync(old, past, past);
+  T.pruneFiles();
+  assert.ok(!fs.existsSync(old));
+  assert.ok(fs.existsSync(fresh));
+});
+
+test("attachments: an old database without the column gets it on start, keeping its rows", () => {
+  const d = fs.mkdtempSync(path.join(tmp, "olddb-"));
+  const { DatabaseSync } = sqlite;
+  const db = new DatabaseSync(path.join(d, "agentbox.db"));
+  db.exec(`CREATE TABLE teams_messages (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, chat_title TEXT NOT NULL DEFAULT '', chat_kind TEXT NOT NULL DEFAULT 'chat', sender TEXT NOT NULL DEFAULT '', sender_id TEXT, text TEXT NOT NULL DEFAULT '', mentions TEXT NOT NULL DEFAULT '[]', reply_to_id TEXT, ts TEXT NOT NULL, received_at TEXT NOT NULL, from_bridge INTEGER NOT NULL DEFAULT 0)`);
+  db.exec(`INSERT INTO teams_messages (id, chat_id, ts, received_at, text) VALUES ('old-1', 'c', '2020-01-01T00:00:00Z', '${new Date().toISOString()}', 'kept')`);
+  db.close();
+  const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", "tsx", "-e",
+    `const {all}=await import("./src/db.ts"); await import("./src/teams.ts"); console.log(JSON.stringify(all("SELECT id, text, attachments FROM teams_messages")))`, "--input-type=module"],
+    { cwd: path.join(import.meta.dirname, ".."), env: { ...process.env, AGENTBOX_DATA: d }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").pop()!), [{ id: "old-1", text: "kept", attachments: "[]" }]);
 });

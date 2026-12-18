@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { all, get, newId, now, run } from "./db.ts";
 import { publish, subscribe } from "./bus.ts";
-import { moduleOn, onModulesChange } from "./config.ts";
+import { moduleOn, onModulesChange, paths } from "./config.ts";
 import { dmThreadOf, getAgent } from "./agents.ts";
 import { isGroupPaused, isPaused } from "./control.ts";
 import { enqueueTask } from "./runner.ts";
@@ -34,6 +34,8 @@ run(`CREATE TABLE IF NOT EXISTS teams_messages (
   from_bridge INTEGER NOT NULL DEFAULT 0 -- 1: sent through teams_send (never wakes anyone)
 )`);
 run(`CREATE INDEX IF NOT EXISTS teams_messages_chat ON teams_messages(chat_id, ts)`);
+// Attachments (names, kinds and the local path of a captured image): added later, so old databases get the column here.
+if (!all<{ name: string }>(`PRAGMA table_info(teams_messages)`).some((c) => c.name === "attachments")) run(`ALTER TABLE teams_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'`);
 run(`CREATE TABLE IF NOT EXISTS teams_chats (
   chat_id TEXT PRIMARY KEY,
   chat_title TEXT NOT NULL DEFAULT '',
@@ -94,13 +96,18 @@ export const LIMITS = {
   burstQuietMs: Number(process.env.AGENTBOX_TEAMS_QUIET_MS ?? 3000), burstMaxMs: Number(process.env.AGENTBOX_TEAMS_BURST_MS ?? 10_000),
   /** An own message seen by the extension this long after it was queued still counts as the bridge's. */
   echoMs: 10 * 60_000, keepMessagesDays: 30,
+  /** Attachments: per message, one image's bytes, how long the files are kept. */
+  attachmentsMax: 20, imagesMax: 5, imageBytes: 2 * 1024 * 1024, keepFilesDays: 30,
 };
+
+export type Attachment = { name: string; kind: "image" | "file"; path?: string };
 
 export type TeamsEvent = {
   id: string; chat_id: string; chat_title: string; chat_kind: "chat" | "channel" | "dm"; sender: string; sender_id?: string;
-  text: string; mentions: string[]; reply_to_id?: string; ts: string;
+  text: string; mentions: string[]; reply_to_id?: string; ts: string; attachments?: Attachment[];
 };
-export type TeamsMessage = Omit<TeamsEvent, "mentions" | "sender_id" | "reply_to_id"> & {
+export type TeamsMessage = Omit<TeamsEvent, "mentions" | "sender_id" | "reply_to_id" | "attachments"> & {
+  attachments: Attachment[];
   sender_id: string | null; mentions: string[]; reply_to_id: string | null; received_at: string; from_bridge: boolean;
 };
 export type Subscription = {
@@ -225,12 +232,15 @@ export function ingestEvents(events: unknown): number {
     const text = typeof e.text === "string" ? e.text.slice(0, LIMITS.text) : "";
     const mentions = Array.isArray(e.mentions) ? e.mentions.map((m: unknown) => str(m, 200)).filter(Boolean).slice(0, 50) : [];
     const sender = str(e.sender, 200);
+    const attachments = cleanAttachments(e.attachments);
     const mine = ownMessage({ id, chat_id, chat_title: str(e.chat_title, 300), text, ts });
     const r = run(
-      `INSERT OR IGNORE INTO teams_messages (id, chat_id, chat_title, chat_kind, sender, sender_id, text, mentions, reply_to_id, ts, received_at, from_bridge)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO teams_messages (id, chat_id, chat_title, chat_kind, sender, sender_id, text, mentions, reply_to_id, ts, received_at, from_bridge, attachments)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, chat_id, str(e.chat_title, 300), kinds.includes(e.chat_kind) ? e.chat_kind : "chat", sender, str(e.sender_id, 200) || null, text,
-      JSON.stringify(mentions), str(e.reply_to_id, 300) || null, ts, at, mine ? 1 : 0);
+      JSON.stringify(mentions), str(e.reply_to_id, 300) || null, ts, at, mine ? 1 : 0, JSON.stringify(attachments));
+    // The attachment grid can render after the text: names arriving later fill an empty list, and wake no one.
+    if (!r.changes && attachments.length) run(`UPDATE teams_messages SET attachments = ? WHERE id = ? AND attachments = '[]'`, JSON.stringify(attachments), id);
     // History the extension scrolled back to is stored, but never wakes anyone (it isn't news).
     if (r.changes && e.history !== true) fresh.push(id);
     if (e.history !== true) live = true;
@@ -275,7 +285,75 @@ function lateEcho(m: { id: string; chat_id: string; chat_title: string; text: st
   return true;
 }
 
-const messageOf = (r: any): TeamsMessage => ({ ...r, mentions: parseNames(r.mentions), from_bridge: !!r.from_bridge });
+const messageOf = (r: any): TeamsMessage => ({ ...r, mentions: parseNames(r.mentions), attachments: parseAttachments(r.attachments), from_bridge: !!r.from_bridge });
+
+// --- attachments -----------------------------------------------------------------------------------
+
+/** What the extension reports about a message's attachments: names and kinds only (the bytes come separately). */
+function cleanAttachments(v: unknown): Attachment[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, LIMITS.attachmentsMax).map((a: any) => ({ name: str(a?.name, 200) || "attachment", kind: a?.kind === "image" ? "image" as const : "file" as const }));
+}
+function parseAttachments(raw: unknown): Attachment[] {
+  try {
+    const v = JSON.parse(String(raw ?? "[]"));
+    return Array.isArray(v) ? v.filter((a) => a && typeof a.name === "string").map((a) => ({ name: a.name, kind: a.kind === "image" ? "image" : "file", ...(typeof a.path === "string" ? { path: a.path } : {}) })) : [];
+  } catch { return []; }
+}
+
+export const filesDir = () => path.join(paths.data, "teams-files");
+/** A name that is safe as one path segment: no separators, no dots-only, no odd characters, bounded. */
+export function safeName(name: string, ext = ""): string {
+  const base = String(name ?? "").split(/[\\/]/).pop() ?? "";
+  let n = base.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+/, "").slice(0, 80);
+  if (ext && !n.toLowerCase().endsWith(ext)) n = n.replace(/\.[A-Za-z0-9]{1,5}$/, "") + ext;
+  return n && n !== ext ? n : "image" + ext;
+}
+
+/**
+ * Store one image the extension captured for a message's attachment (`index` into the message's attachments). The row's
+ * attachments gain the file's path; the message is not delivered again and nobody is woken (it was delivered by its text).
+ */
+export function storeAttachment(body: any): { ok: true; path: string } | { ok: false; status: number; error: string } {
+  const mid = str(body?.message_id, 300);
+  const index = Number(body?.index);
+  const data = typeof body?.data === "string" ? body.data.replace(/^data:image\/png;base64,/, "") : "";
+  if (!mid || !Number.isInteger(index) || index < 0 || index >= LIMITS.attachmentsMax || !data) return { ok: false, status: 400, error: "message_id, index and data are required" };
+  const row = get<any>(`SELECT id, attachments FROM teams_messages WHERE id = ?`, mid);
+  if (!row) return { ok: false, status: 404, error: "unknown message" };
+  const list = parseAttachments(row.attachments);
+  if (index >= list.length) return { ok: false, status: 400, error: "no such attachment" };
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > LIMITS.imageBytes) return { ok: false, status: 413, error: "image too large or empty" };
+  if (bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") return { ok: false, status: 415, error: "not a PNG" };
+  if (list.filter((a, i) => a.path && i !== index).length >= LIMITS.imagesMax) return { ok: false, status: 413, error: "too many images for this message" };
+  const dir = path.join(filesDir(), safeName(mid));
+  const file = path.join(dir, `${index}-${safeName(list[index].name, ".png")}`);
+  if (path.dirname(file) !== dir || path.dirname(dir) !== filesDir()) return { ok: false, status: 400, error: "bad name" };
+  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  fs.writeFileSync(file, bytes, { mode: 0o644 });
+  list[index] = { ...list[index], kind: "image", path: file };
+  run(`UPDATE teams_messages SET attachments = ? WHERE id = ?`, JSON.stringify(list), mid);
+  notify();
+  return { ok: true, path: file };
+}
+
+/** Files older than keepFilesDays go (the rows go with the message sweep). */
+export function pruneFiles() {
+  const cut = Date.now() - LIMITS.keepFilesDays * 86_400_000;
+  let dirs: string[] = [];
+  try { dirs = fs.readdirSync(filesDir()); } catch { return; }
+  for (const d of dirs) {
+    const p = path.join(filesDir(), d);
+    try { if (fs.statSync(p).mtimeMs < cut) fs.rmSync(p, { recursive: true, force: true }); } catch { /* gone already */ }
+  }
+}
+
+/** A message's attachments as one line for an agent: images say where to Read them, files say to open Teams. */
+export const attachmentsLine = (m: { attachments: Attachment[] }): string =>
+  m.attachments.length
+    ? `  [attachments: ${m.attachments.map((a) => a.path ? `${a.name} (image, Read ${a.path})` : a.kind === "image" ? `${a.name} (image, not captured)` : `${a.name} (file, open in Teams)`).join("; ")}]`
+    : "";
 
 // --- subscriptions ---------------------------------------------------------------------------------
 
@@ -456,7 +534,7 @@ function deliver(subId: string, ids: string[]) {
   // Re-read: an own message the outbox's result identified after it arrived must not wake anyone.
   const msgs = ids.map((id) => get<any>(`SELECT * FROM teams_messages WHERE id = ?`, id)).filter((r) => r && !r.from_bridge).map(messageOf);
   if (!msgs.length) return;
-  const lines = msgs.map((m) => `- [${hhmm(m.ts)}] ${m.chat_title || m.chat_id} · ${m.sender || "?"}${m.mentions.length ? ` (mentions ${m.mentions.join(", ")})` : ""}: ${m.text}`).join("\n");
+  const lines = msgs.map((m) => `- [${hhmm(m.ts)}] ${m.chat_title || m.chat_id} · ${m.sender || "?"}${m.mentions.length ? ` (mentions ${m.mentions.join(", ")})` : ""}: ${m.text}${attachmentsLine(m)}`).join("\n");
 
   if (s.group_id) {
     const first = msgs[0];
@@ -562,7 +640,7 @@ async function requestHistory(chat: { chat_id: string; chat_title: string }, sin
 }
 
 export const formatMessage = (m: TeamsMessage) =>
-  `[${m.ts.slice(0, 16).replace("T", " ")} UTC] ${m.sender || "?"}${m.from_bridge ? " (sent by an agent)" : ""}: ${m.text}${m.mentions.length ? `  (mentions: ${m.mentions.join(", ")})` : ""}  {id ${m.id}}`;
+  `[${m.ts.slice(0, 16).replace("T", " ")} UTC] ${m.sender || "?"}${m.from_bridge ? " (sent by an agent)" : ""}: ${m.text}${m.mentions.length ? `  (mentions: ${m.mentions.join(", ")})` : ""}${attachmentsLine(m)}  {id ${m.id}}`;
 
 // --- sending ---------------------------------------------------------------------------------------
 
@@ -738,6 +816,7 @@ export function startTeams() {
       expireOutbox();
       endAllIfOff(); // also re-reads the module switches
       run(`DELETE FROM teams_messages WHERE received_at < ?`, new Date(Date.now() - LIMITS.keepMessagesDays * 86_400_000).toISOString());
+      pruneFiles();
     } catch (e) { console.error("teams sweep failed", e); }
   }, 30_000);
   sweeper.unref?.();
@@ -768,6 +847,13 @@ export function registerTeamsRoutes(app: FastifyInstance) {
   app.post("/api/teams/bridge/events", async (req) => {
     on();
     return { ok: true, accepted: ingestEvents((req.body as any)?.events) };
+  });
+  // One captured image (base64 PNG) of a message's attachment; apart from /events so images never sit in the extension's buffer.
+  app.post("/api/teams/bridge/attachment", { bodyLimit: Math.ceil(LIMITS.imageBytes * 1.4) + 4096 }, async (req) => {
+    on();
+    const r = storeAttachment(req.body ?? {});
+    if (!r.ok) throw new Http(r.status, r.error);
+    return { ok: true };
   });
   app.post("/api/teams/bridge/heartbeat", async (req) => {
     on();
