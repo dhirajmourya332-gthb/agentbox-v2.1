@@ -153,6 +153,7 @@ test("a send with two @mentions is typed, mentioned for real, posted in the righ
 });
 
 test("errors: unknown chat, unknown person, ambiguous person, a draft in the box", async () => {
+  const before = (await fx(`state()`)).chats.find((c) => c.id === "19:aaa@thread.v2").n;
   stub.queue({ id: "e1", kind: "send", chat_title: "No Such Chat", text: "x", mentions: [] });
   stub.queue({ id: "e2", kind: "send", chat_id: "19:aaa@thread.v2", text: "hey @Nobody Here", mentions: ["Nobody Here"] });
   stub.queue({ id: "e3", kind: "send", chat_id: "19:aaa@thread.v2", text: "hey @Sam Lee", mentions: ["Sam Lee"] });
@@ -162,7 +163,7 @@ test("errors: unknown chat, unknown person, ambiguous person, a draft in the box
   assert.equal(by("e2").ok, false); assert.match(by("e2").error, /no one.*may not be a member of this chat/);
   assert.equal(by("e3").ok, false); assert.match(by("e3").error, /matches 2 people/);
   const posted = await fx(`state()`);
-  assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, 2, "failed sends must not post anything");
+  assert.equal(posted.chats.find((c) => c.id === "19:aaa@thread.v2").n, before, "failed sends must not post anything");
   assert.equal(await evalPage(`document.getElementById("editor").textContent`), "", "a failed send must clear what it typed");
 });
 
