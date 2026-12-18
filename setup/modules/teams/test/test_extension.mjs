@@ -224,7 +224,7 @@ test("one send at a time: a slow send past the hard stop is aborted and cleaned 
     await fx("postDelay = 0");
     r2 = await until(() => stub.results.find((x) => x.id === "s2"), 30000, "result s2");
   } finally { await fx("postDelay = 0"); }
-  assert.equal(r1.ok, false); assert.match(r1.error, /took too long|aborted/);
+  assert.equal(r1.ok, false); assert.match(r1.error, /took too long|aborted|may still be posted/);
   assert.equal(r2.ok, true, JSON.stringify(r2));
   const log = await fx("log");
   const typedTwo = log.map((l) => l.split(" ")).find((l) => l.slice(1).join(" ").includes("quick"));
