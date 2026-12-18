@@ -26,6 +26,13 @@ var TEAMS_SELECTORS = {
   mentionsMe:     { label: "own mentions", css: '[data-at-mention="me"]', scope: "demand", verified: "live DOM" },
   quotedReply:    { label: "quoted reply", css: '[data-tid="quoted-reply-card"]', scope: "demand", verified: "live DOM" },
   quotedPreview:  { label: "quoted reply text", css: '[data-tid="quoted-reply-preview-content"]', scope: "demand", verified: "live DOM" },
+  // Attached files: a grid inside the message; each file is a DIV whose aria-label is its name. An image file shows a thumbnail
+  // button holding an IMG (blob: once loaded; until then a placeholder icon from res.cdn.office.net, which is never captured).
+  attachmentGrid: { label: "attachment grid", css: '[data-tid="file-attachment-grid"]', scope: "demand", verified: "live DOM" },
+  attachmentFile: { label: "attached file", css: 'div[aria-label]', scope: "demand", verified: "live DOM" },
+  attachmentThumb: { label: "attachment thumbnail", css: 'button[aria-label="Thumbnail Preview"] img', scope: "demand", verified: "live DOM" },
+  // An image pasted into the message body (emoji are IMGs too and are left out).
+  inlineImage:    { label: "inline image", css: 'img:not([itemtype*="Emoji"])', scope: "demand", verified: "not seen live: from the Teams markup of pasted images" },
   composeEditor:  { label: "compose box", css: '[data-tid="ckeditor"]', scope: "chat", verified: "live DOM" },
   // Seen live (2026-12-16): the send button is in the DOM from the moment the chat opens, empty box or not, so its presence proves
   // nothing about a message; the send path doesn't use it (Enter + "the message appeared" is the proof). Kept for the self-test only.

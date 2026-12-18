@@ -56,6 +56,49 @@
   // ---------- reading messages ----------
   const tsOf = (mid) => new Date(Number(mid)).toISOString();
 
+  // ---------- attachments ----------
+  // Images the page has loaded (never the placeholder icon). Nothing is scrolled, clicked or opened to make one load.
+  const IMAGE_NAME_RE = /\.(png|jpe?g|gif|bmp|webp|heic)$/i;
+  const loaded = (img) => !!img && img.complete && img.naturalWidth > 1 && /^(blob:|https?:)/.test(img.src) && !/res\.cdn\.office\.net/.test(img.src);
+  // [{name, kind}] for a message, plus (non-enumerable, so it never reaches an event) `images`: the loaded IMG element or null for each.
+  function attachmentsOf(body, msgEl) {
+    const out = [], imgs = [];
+    const grid = msgEl.querySelector(S.attachmentGrid.css);
+    if (grid) {
+      const files = qa("attachmentFile", grid).filter((f) => { const up = f.parentElement?.closest(S.attachmentFile.css); return !up || up === grid || !grid.contains(up); });
+      for (const f of files) {
+        const name = norm(f.getAttribute("aria-label"));
+        if (!name || /^the message has \d+ attachments?/i.test(name)) continue;
+        const thumb = f.querySelector(S.attachmentThumb.css);
+        const image = !!thumb || IMAGE_NAME_RE.test(name);
+        out.push({ name, kind: image ? "image" : "file" });
+        imgs.push(loaded(thumb) ? thumb : null);
+      }
+    }
+    for (const img of body.querySelectorAll(S.inlineImage.css)) {
+      if (img.closest(S.quotedReply.css) || (grid && grid.contains(img))) continue;
+      out.push({ name: norm(img.getAttribute("alt")) || "pasted image", kind: "image" });
+      imgs.push(loaded(img) ? img : null);
+    }
+    return { out, imgs };
+  }
+
+  // A loaded image as base64 PNG bytes, at most `max` bytes (scaled down when bigger); null when it can't be read or fits no size.
+  const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  function pngOf(img, max = MAX_IMAGE_BYTES) {
+    try {
+      for (const scale of [1, 0.7, 0.5, 0.35]) {
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        const b64 = c.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+        if (b64.length * 0.75 <= max) return b64;
+      }
+    } catch { /* a tainted canvas or a vanished image: left for a later scan */ }
+    return null;
+  }
+
   // Messages of the open chat, in order, with the author carried over from the run's first message.
   function readMessages(chat) {
     const list = q("messageList");
@@ -77,7 +120,8 @@
         c.querySelectorAll(S.quotedReply.css).forEach((n) => n.remove());
         text = norm(c.textContent);
       } else text = norm(body.innerText || body.textContent);
-      out.push({
+      const att = attachmentsOf(body, el);
+      const msg = {
         id: mid,
         chat_id: chat.chat_id,
         chat_title: chat.chat_title,
@@ -88,7 +132,10 @@
         mentions_me: !!body.querySelector(S.mentionsMe.css),
         quoted: quotedText,
         ts: tsOf(mid),
-      });
+        ...(att.out.length ? { attachments: att.out } : {}),
+      };
+      Object.defineProperty(msg, "images", { value: att.imgs, enumerable: false });
+      out.push(msg);
     }
     // reply_to_id: the earlier message in this view whose text the quote shows.
     for (const m of out) {
@@ -103,15 +150,38 @@
   // First sight of a chat: nothing before the extension's first run is "new" (the worker keeps `since`).
   const seen = new Set();
   const sentByUs = new Set(); // message ids the bridge itself posted (they'd wake agents in a loop)
+  const announced = new Set(); // chat/message keys reported as new: only those get their images uploaded
+  const uploaded = new Set();  // chat/message#index keys whose image the server has (or refused for good)
   let since = 0;
   const sinceReady = bg({ type: "since" }).then((r) => { since = r?.since || Date.now(); });
+
+  // Send the images of announced messages that have loaded since the last scan (at most 5 per message); the rest wait for a later scan.
+  async function uploadImages(msgs) {
+    for (const m of msgs) {
+      if (!m.attachments || !announced.has(m.chat_id + "/" + m.id)) continue;
+      let sent = 0;
+      for (let i = 0; i < m.attachments.length && sent < 5; i++) {
+        const key = m.chat_id + "/" + m.id + "#" + i;
+        if (uploaded.has(key)) { sent++; continue; }
+        const img = m.images[i];
+        if (!img) continue;
+        const data = pngOf(img);
+        if (!data) { uploaded.add(key); continue; }
+        const r = await bg({ type: "attachment", message_id: m.id, index: i, data });
+        // a 404 means the message isn't stored yet and a missing answer means agentbox is away: both retry later
+        if (r?.ok || (r?.status >= 400 && r.status < 500 && r.status !== 404)) uploaded.add(key);
+        if (r?.ok) sent++;
+      }
+    }
+  }
 
   async function reportOpenChat() {
     await sinceReady;
     const chat = openChat();
     if (!chat) return 0;
     const fresh = [];
-    for (const m of readMessages(chat)) {
+    const msgs = readMessages(chat);
+    for (const m of msgs) {
       const key = m.chat_id + "/" + m.id;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -119,8 +189,10 @@
       const { mentions_me, quoted, ...ev } = m;
       void mentions_me; void quoted;
       fresh.push(ev);
+      announced.add(key);
     }
     if (fresh.length) await bg({ type: "events", events: fresh });
+    await uploadImages(msgs);
     return fresh.length;
   }
 

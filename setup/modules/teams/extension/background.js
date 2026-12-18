@@ -315,6 +315,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg?.type === "events") { pushEvents(msg.events || []).then(() => reply({ ok: true })); return true; }
+  if (msg?.type === "attachment") {
+    call("POST", "/attachment", { message_id: msg.message_id, index: msg.index, data: msg.data }, 30000)
+      .then((res) => reply({ ok: res.ok, status: res.status }), () => reply({ ok: false }));
+    return true;
+  }
   if (msg?.type === "since") {
     chrome.storage.local.get("installedAt").then(async ({ installedAt }) => {
       if (!installedAt) { installedAt = Date.now(); await chrome.storage.local.set({ installedAt }); }
