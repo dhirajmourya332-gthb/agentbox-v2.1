@@ -5,7 +5,7 @@ import { dmThreadOf, getAgent, instanceTree, listAgents, rootOf, spawnInstance, 
 import { enqueueTask, openTasksOf, taskRow } from "./runner.ts";
 import { isGroupPaused } from "./control.ts";
 import { getGroup, groupInstance, type Group } from "./groups.ts";
-import { counts, createRoadmap, getRoadmap, itemsOf, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
+import { counts, createRoadmap, getRoadmap, itemsOf, LIMITS as ROADMAP_LIMITS, roadmapsOf, updateRoadmap } from "./roadmaps.ts";
 import { addRepoGuard, bindRepo, getRepo, roleAllowed, type Repo } from "./repos.ts";
 import { crewIdOf, crewLead, crewName, sameCrew } from "./crews.ts";
 import { addLink, linksOf, removeLink } from "./linkedWork.ts";
@@ -179,6 +179,36 @@ function setStep(row: Row, change: { status?: string; note?: string; owner?: str
   try { updateRoadmap(by, { roadmap: r.id, items: [{ id: row.item_id, ...change }] }); } catch (e) { console.error("groupWork: roadmap step", e); }
 }
 
+/**
+ * A roadmap holds at most ROADMAP_LIMITS.items steps and finished steps never leave it, so a long-lived group would
+ * stop launching after that many workspaces. When the program is full, move its unfinished steps (same ids: group_workspaces
+ * points at them) to a fresh roadmap with the same title and repoint the group at it. The old roadmap keeps its finished
+ * steps and, with nothing open left, settles to "done" (off the strip, history kept; "archived" is the owner's hide switch).
+ * Returns null when there's nothing to roll over (no finished step, or the unfinished ones alone fill it).
+ */
+function rollOver(program: NonNullable<ReturnType<typeof programOf>>, group: Group, fallback: Agent) {
+  const items = itemsOf(program.id);
+  const open = items.filter((i) => i.status !== "done" && i.status !== "skipped");
+  if (open.length === 0 || open.length >= items.length || open.length >= ROADMAP_LIMITS.items) return null;
+  const by = getAgent(program.created_by) ?? fallback;
+  const ids = new Set(open.map((i) => i.id));
+  const stem = program.title.slice(0, ROADMAP_LIMITS.title - 8);
+  const earlier = `${stem} (${roadmapsOf(program.root_id, { archived: true }).filter((r) => r.title.startsWith(stem)).length})`;
+  // Unfinished steps leave the old roadmap (it settles to done) and it gets out of the way of the title.
+  updateRoadmap(by, { roadmap: program.id, title: earlier, remove: [...ids] });
+  try {
+    const next = createRoadmap(by, null, {
+      title: program.title,
+      items: open.map((i) => ({ id: i.id, title: i.title, phase: i.phase, after: i.after.filter((a) => ids.has(a)), status: i.status, owner: i.owner, note: i.note, link: i.link })),
+    });
+    run(`UPDATE group_programs SET roadmap_id = ? WHERE group_id = ?`, next.id, group.id);
+    return getRoadmap(next.id)!;
+  } catch (e) {
+    updateRoadmap(by, { roadmap: program.id, title: program.title, add: open.map((i) => ({ ...i })) });
+    throw e;
+  }
+}
+
 const stepId = (title: string, taken: Set<string>) => {
   const base = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "ws";
   let id = base;
@@ -224,7 +254,8 @@ export function launchWorkspace(agent: Agent, taskId: string, input: { title?: u
   }
 
   // The step first (it can fail on a bad "after"), then the workspace.
-  const program = programOf(group.id);
+  let program = programOf(group.id);
+  if (program && itemsOf(program.id).length >= ROADMAP_LIMITS.items) program = rollOver(program, group, agent) ?? program;
   const taken = new Set(program ? itemsOf(program.id).map((i) => i.id) : []);
   const item = stepId(title, taken);
   const after = (Array.isArray(input.after) ? input.after : []).map((x) => String(x).trim()).filter((x) => taken.has(x));

@@ -737,3 +737,42 @@ test("check-in: instructions tell launchers that following up is their job", asy
   assert.match(r.text, /You own this workspace until it's finished/);
   assert.match((await call(gl, "message_workspace", { workspace: "note-ws", text: "go" }, rg.id)).text, /You still own this workspace until it's finished/);
 });
+
+test("a full group roadmap rolls over: the 41st launch works, open steps carry over with their ids and keep updating", async () => {
+  const g = G.createGroup({ name: "rollover", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
+  const gl = G.groupInstance(g, techLead.id);
+  const launch = async (title: string, args: any = {}) => {
+    const r = await call(gl, "launch_workspace", { title, brief: "b", ...args }, g.id);
+    assert.equal(r.error, false, r.text);
+    return A.listAgents().find((a) => a.label === title)!;
+  };
+  const finish = (w: any) => { run(`UPDATE tasks SET status = 'done' WHERE agent_id = ?`, w.id); W.finishTree(w.id); };
+  const prog = () => get<any>(`SELECT roadmap_id FROM group_programs WHERE group_id = ?`, g.id).roadmap_id as string;
+  const keep = await launch("Keep 0");
+  await launch("Keep 1", { after: ["keep-0"] });
+  const oldId = prog();
+  for (let i = 0; i < 38; i++) finish(await launch(`Done ${i}`));
+  assert.equal(RM.itemsOf(oldId).length, 40);
+  assert.equal(prog(), oldId, "not rolled over yet");
+
+  const w41 = await launch("Forty first");
+  const newId_ = prog();
+  assert.notEqual(newId_, oldId);
+  const items = RM.itemsOf(newId_);
+  assert.deepEqual(items.map((i) => i.id), ["keep-0", "keep-1", "forty-first"]);
+  assert.deepEqual(items.find((i) => i.id === "keep-1")!.after, ["keep-0"]);
+  assert.equal(items[0].owner, keep.name);
+  assert.equal(items[0].link, `#/work/${keep.id}`);
+  assert.equal(RM.getRoadmap(newId_)!.title, "Workspaces · #rollover");
+  const old = RM.getRoadmap(oldId)!;
+  assert.equal(old.status, "done", "old roadmap keeps its history, off the strip");
+  assert.equal(RM.itemsOf(oldId).length, 38);
+  assert.equal(RM.onStrip(old), false);
+  assert.equal(RM.onStrip(RM.getRoadmap(newId_)!), true);
+
+  // Carried-over workspaces still move their step; so does finishing them.
+  finish(keep);
+  assert.equal(RM.itemsOf(newId_).find((i) => i.id === "keep-0")!.status, "done");
+  finish(w41);
+  assert.equal(RM.itemsOf(newId_).find((i) => i.id === "forty-first")!.status, "done");
+});
