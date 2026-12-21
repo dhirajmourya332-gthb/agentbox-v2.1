@@ -776,3 +776,26 @@ test("a full group roadmap rolls over: the 41st launch works, open steps carry o
   finish(w41);
   assert.equal(RM.itemsOf(newId_).find((i) => i.id === "forty-first")!.status, "done");
 });
+
+test("rollover when a finished step follows an open one: the ref is dropped from the old roadmap, the launch works", async () => {
+  const g = G.createGroup({ name: "rollover-after", purpose: "", members: [techLead.id, coder.id], lead: techLead.id });
+  const gl = G.groupInstance(g, techLead.id);
+  const launch = async (title: string, args: any = {}) => {
+    const r = await call(gl, "launch_workspace", { title, brief: "b", ...args }, g.id);
+    assert.equal(r.error, false, r.text);
+    return A.listAgents().find((a) => a.label === title)!;
+  };
+  const finish = (w: any) => { run(`UPDATE tasks SET status = 'done' WHERE agent_id = ?`, w.id); W.finishTree(w.id); };
+  await launch("Prereq");
+  finish(await launch("Late", { after: ["prereq"] }));
+  for (let i = 0; i < 38; i++) finish(await launch(`Done ${i}`));
+  const oldId = get<any>(`SELECT roadmap_id FROM group_programs WHERE group_id = ?`, g.id).roadmap_id as string;
+  assert.equal(RM.itemsOf(oldId).length, 40);
+
+  await launch("Forty first");
+  const newId_ = get<any>(`SELECT roadmap_id FROM group_programs WHERE group_id = ?`, g.id).roadmap_id as string;
+  assert.notEqual(newId_, oldId);
+  assert.deepEqual(RM.itemsOf(newId_).map((i) => i.id), ["prereq", "forty-first"]);
+  assert.equal(RM.itemsOf(oldId).length, 39);
+  assert.deepEqual(RM.itemsOf(oldId).find((i) => i.id === "late")!.after, []);
+});

@@ -195,7 +195,9 @@ function rollOver(program: NonNullable<ReturnType<typeof programOf>>, group: Gro
   const stem = program.title.slice(0, ROADMAP_LIMITS.title - 8);
   const earlier = `${stem} (${roadmapsOf(program.root_id, { archived: true }).filter((r) => r.title.startsWith(stem)).length})`;
   // Unfinished steps leave the old roadmap (it settles to done) and it gets out of the way of the title.
-  updateRoadmap(by, { roadmap: program.id, title: earlier, remove: [...ids] });
+  // Finished steps that follow an unfinished one lose that ref, or the graph check would refuse the removal.
+  const kept = items.filter((i) => !ids.has(i.id) && i.after.some((a) => ids.has(a)));
+  updateRoadmap(by, { roadmap: program.id, title: earlier, remove: [...ids], items: kept.map((i) => ({ id: i.id, after: i.after.filter((a) => !ids.has(a)) })) });
   try {
     const next = createRoadmap(by, null, {
       title: program.title,
@@ -204,7 +206,7 @@ function rollOver(program: NonNullable<ReturnType<typeof programOf>>, group: Gro
     run(`UPDATE group_programs SET roadmap_id = ? WHERE group_id = ?`, next.id, group.id);
     return getRoadmap(next.id)!;
   } catch (e) {
-    updateRoadmap(by, { roadmap: program.id, title: program.title, add: open.map((i) => ({ ...i })) });
+    updateRoadmap(by, { roadmap: program.id, title: program.title, add: open.map((i) => ({ ...i })), items: kept.map((i) => ({ id: i.id, after: i.after })) });
     throw e;
   }
 }
