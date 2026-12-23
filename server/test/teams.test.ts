@@ -28,7 +28,7 @@ fs.writeFileSync(secretFile, SECRET + "\n", { mode: 0o600 });
 Object.assign(process.env, {
   AGENTBOX_CONFIG: configFile, AGENTBOX_DATA: dirs.data, AGENTBOX_AGENTS: dirs.agents, AGENTBOX_WORK: dirs.work, AGENTBOX_SKILLS: dirs.skills,
   AGENTBOX_TEAM: dirs.team, AGENTBOX_SECRETS: dirs.secrets, AGENTBOX_INTEGRATIONS: dirs.integrations, AGENTBOX_CLI: "/nonexistent/agentbox",
-  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_TEAMS_QUIET_MS: "300", AGENTBOX_TEAMS_HISTORY_WAIT_MS: "800", AGENTBOX_TEAMS_BURST_MS: "1500", NO_COLOR: "1",
+  AGENTBOX_PROGRESS_TICK_MS: "3600000", AGENTBOX_TEAMS_QUIET_MS: "300", AGENTBOX_TEAMS_HISTORY_WAIT_MS: "800", AGENTBOX_TEAMS_BURST_MS: "1500", AGENTBOX_TEAMS_IMAGE_WAIT_MS: "2500", AGENTBOX_TEAMS_IMAGE_POLL_MS: "100", AGENTBOX_TEAMS_GRACE_MS: "400", NO_COLOR: "1",
 });
 
 const { all, get, run } = await import("../src/db.ts");
@@ -962,7 +962,7 @@ test("attachments: names arrive with the message, the image's bytes are stored, 
   const e = ev("att-1", { chat_id: "19:shots", chat_title: "Shots", text: "see screenshots", attachments: [{ name: "err one.png", kind: "image" }, { name: "late.png", kind: "image" }, { name: "sheet.xlsx", kind: "file" }] });
   await bridge("POST", "/api/teams/bridge/events", { events: [e] });
   await until(() => wakes(inst.id).length === 1);
-  assert.match(wakes(inst.id)[0].prompt, /late\.png \(image, not captured\)/);
+  assert.match(wakes(inst.id)[0].prompt, /late\.png \(image, not loaded on screen: open in Teams\)/);
   assert.match(wakes(inst.id)[0].prompt, /sheet\.xlsx \(file, open in Teams\)/);
   assert.equal((await attach("att-1", 0)).statusCode, 200);
   const row = T.readMessages("19:shots", null, 10).find((m) => m.id === "att-1")!;
@@ -981,6 +981,51 @@ test("attachments: names arrive with the message, the image's bytes are stored, 
   assert.ok(T.readMessages("19:shots", null, 10).find((m) => m.id === "att-1")!.attachments[1].path);
   // the same message re-sent with names fills nothing twice
   assert.equal((await bridge("POST", "/api/teams/bridge/events", { events: [e] })).json().accepted, 0);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("attachments: a wake-up waits for names (+0.25 s) and image bytes (+1 s), then goes out once with every Read path", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "att-wait", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Shots4", note: "bugs" });
+  const base = { chat_id: "19:s4", chat_title: "Shots4", text: "two shots" };
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-w", base)] });
+  await sleep(250);
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-w", { ...base, attachments: [{ name: "a.png", kind: "image" }, { name: "b.png", kind: "image" }] })] });
+  await sleep(600);
+  assert.equal(wakes(inst.id).length, 0, "still waiting for the bytes");
+  assert.equal((await attach("att-w", 0)).statusCode, 200);
+  await sleep(300);
+  assert.equal((await attach("att-w", 1)).statusCode, 200);
+  await until(() => wakes(inst.id).length === 1);
+  await sleep(600);
+  assert.equal(wakes(inst.id).length, 1, "exactly one wake-up");
+  const row = T.readMessages("19:s4", null, 5)[0];
+  for (const a of row.attachments) assert.ok(wakes(inst.id)[0].prompt.includes(`Read ${a.path}`), wakes(inst.id)[0].prompt);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("attachments: bytes that never arrive still produce the wake-up within the wait, naming the image", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "att-never", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Shots5", note: "bugs" });
+  const t0 = Date.now();
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-n", { chat_id: "19:s5", chat_title: "Shots5", attachments: [{ name: "gone.png", kind: "image" }] })] });
+  await until(() => wakes(inst.id).length === 1);
+  const took = Date.now() - t0;
+  assert.ok(took >= 2000 && took < 4000, `waited for the images, bounded: ${took} ms`);
+  assert.match(wakes(inst.id)[0].prompt, /gone\.png \(image, not loaded on screen/);
+  T.endSubscription(s.id, "unsubscribed");
+});
+
+test("attachments: a plain text wake-up is only held for the short grace", async () => {
+  await heartbeat();
+  const inst = A.spawnInstance(coder.id, { label: "att-plain", createdBy: "owner" });
+  const s = T.subscribeTo(inst.id, mkTask(inst).id, { chat: "Shots6", note: "bugs" });
+  const t0 = Date.now();
+  await bridge("POST", "/api/teams/bridge/events", { events: [ev("att-p", { chat_id: "19:s6", chat_title: "Shots6" })] });
+  await until(() => wakes(inst.id).length === 1);
+  assert.ok(Date.now() - t0 < 1200, `${Date.now() - t0} ms`);
   T.endSubscription(s.id, "unsubscribed");
 });
 

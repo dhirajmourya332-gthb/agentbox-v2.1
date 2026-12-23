@@ -94,6 +94,10 @@ export const LIMITS = {
   sendWaitMs: 150_000, historyWaitMs: Number(process.env.AGENTBOX_TEAMS_HISTORY_WAIT_MS ?? 60_000), historyMaxDays: 30, historyMaxMessages: 500, outboxMs: 3 * 60_000, ambiguousResendMs: 10 * 60_000, longPollMaxS: 30,
   /** A burst becomes one wake-up: it goes out this long after the last message, but at most `burstMaxMs` after the first. */
   burstQuietMs: Number(process.env.AGENTBOX_TEAMS_QUIET_MS ?? 3000), burstMaxMs: Number(process.env.AGENTBOX_TEAMS_BURST_MS ?? 10_000),
+  /** Image names and bytes arrive after the text: a wake-up waits (re-checking every imagePollMs, at most imageWaitMs from the first match) for the paths of
+   *  the images it names, and for graceMs after a message arrived with no attachment names yet. Then it goes out with whatever is there. */
+  imageWaitMs: Number(process.env.AGENTBOX_TEAMS_IMAGE_WAIT_MS ?? 20_000), imagePollMs: Number(process.env.AGENTBOX_TEAMS_IMAGE_POLL_MS ?? 2000),
+  graceMs: Number(process.env.AGENTBOX_TEAMS_GRACE_MS ?? 4000),
   /** An own message seen by the extension this long after it was queued still counts as the bridge's. */
   echoMs: 10 * 60_000, keepMessagesDays: 30,
   /** Attachments: per message, one image's bytes, how long the files are kept. */
@@ -352,7 +356,7 @@ export function pruneFiles() {
 /** A message's attachments as one line for an agent: images say where to Read them, files say to open Teams. */
 export const attachmentsLine = (m: { attachments: Attachment[] }): string =>
   m.attachments.length
-    ? `  [attachments: ${m.attachments.map((a) => a.path ? `${a.name} (image, Read ${a.path})` : a.kind === "image" ? `${a.name} (image, not captured)` : `${a.name} (file, open in Teams)`).join("; ")}]`
+    ? `  [attachments: ${m.attachments.map((a) => a.path ? `${a.name} (image, Read ${a.path})` : a.kind === "image" ? `${a.name} (image, not loaded on screen: open in Teams)` : `${a.name} (file, open in Teams)`).join("; ")}]`
     : "";
 
 // --- subscriptions ---------------------------------------------------------------------------------
@@ -494,7 +498,7 @@ const pending = new Map<string, Pending>();
 /** Forget a pending wake: its timer and its stored row (the subscription ended, or it was delivered). */
 function dropPending(subId: string) { const p = pending.get(subId); if (p) { clearTimeout(p.timer); pending.delete(subId); } run(`DELETE FROM teams_pending WHERE sub_id = ?`, subId); }
 function schedule(subId: string, ids: string[], first: number, wait: number) {
-  const timer = setTimeout(() => { pending.delete(subId); run(`DELETE FROM teams_pending WHERE sub_id = ?`, subId); try { deliver(subId, ids); } catch (e) { console.error("teams wake failed", subId, e); } }, wait);
+  const timer = setTimeout(() => { pending.delete(subId); run(`DELETE FROM teams_pending WHERE sub_id = ?`, subId); try { deliver(subId, ids, first); } catch (e) { console.error("teams wake failed", subId, e); } }, wait);
   timer.unref?.();
   pending.set(subId, { ids, first, timer });
   run(`INSERT INTO teams_pending (sub_id, ids, first_at) VALUES (?, ?, ?) ON CONFLICT(sub_id) DO UPDATE SET ids = excluded.ids, first_at = excluded.first_at`, subId, JSON.stringify(ids), first);
@@ -527,13 +531,24 @@ function matchMessage(id: string) {
 
 const hhmm = (ts: string) => new Date(ts).toISOString().slice(11, 16) + " UTC";
 
-function deliver(subId: string, ids: string[]) {
+function deliver(subId: string, ids: string[], first: number) {
   const s = subRow(subId);
   if (!s || s.status !== "active") return;
   if (retiredNow(s) || pausedBy(s)) return; // a pause or retire inside the burst window drops the batch
   // Re-read: an own message the outbox's result identified after it arrived must not wake anyone.
   const msgs = ids.map((id) => get<any>(`SELECT * FROM teams_messages WHERE id = ?`, id)).filter((r) => r && !r.from_bridge).map(messageOf);
   if (!msgs.length) return;
+  // Late attachments: wait for image paths (and for names, a short grace) until imageWaitMs after the first match.
+  const left = first + LIMITS.imageWaitMs - Date.now();
+  if (left > 0) {
+    const t = Date.now();
+    let wait = 0;
+    for (const m of msgs) {
+      if (!m.attachments.length) wait = Math.max(wait, Date.parse(m.received_at) + LIMITS.graceMs - t);
+      else if (m.attachments.some((a, i) => a.kind === "image" && !a.path && m.attachments.slice(0, i).filter((b) => b.kind === "image").length < LIMITS.imagesMax)) wait = Math.max(wait, LIMITS.imagePollMs);
+    }
+    if (wait > 0) { schedule(subId, ids, first, Math.min(wait, left)); return; }
+  }
   const lines = msgs.map((m) => `- [${hhmm(m.ts)}] ${m.chat_title || m.chat_id} · ${m.sender || "?"}${m.mentions.length ? ` (mentions ${m.mentions.join(", ")})` : ""}: ${m.text}${attachmentsLine(m)}`).join("\n");
 
   if (s.group_id) {
