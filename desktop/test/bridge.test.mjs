@@ -2,9 +2,10 @@
 // RFC 2217 framing and negotiation, the device allowlist, and a whole session against a fake portal.   npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import net from "node:net";
 import { WebSocketServer } from "ws";
 import { PortManager, escapeData, IAC, DO, DONT, WILL, WONT, SB, SE, COM_PORT, BINARY, ECHO, SGA } from "../src/main/rfc2217.mjs";
-import { Core, deviceId, listDevices } from "../src/main/bridge.mjs";
+import { Core, claimDevice, deviceHolder, releaseDevice, deviceId, listDevices } from "../src/main/bridge.mjs";
 import { LoopPort } from "../src/main/ports.mjs";
 
 const sub = (cmd, ...data) => Buffer.from([IAC, SB, COM_PORT, cmd, ...escapeData(Buffer.from(data)), IAC, SE]);
@@ -215,4 +216,45 @@ test("a refused token stops the bridge for good; 'off' waits and retries", async
   const run = core.run();
   await until(() => b.s.state === "waiting");
   core.stop(); await run; off.wss.close();
+});
+
+test("a device two agentboxes share: the second open is refused clearly, both still see it, and it frees up", async () => {
+  assert.equal(claimDevice("/dev/cu.x", "alpha", 1), null);
+  assert.equal(claimDevice("/dev/cu.x", "alpha", 2), null); // same agentbox: not a conflict here
+  assert.equal(claimDevice("/dev/cu.x", "beta", 1), "alpha");
+  assert.equal(deviceHolder("/dev/cu.x", "beta"), "alpha");
+  assert.equal(deviceHolder("/dev/cu.x", "alpha"), null);
+  assert.equal(claimDevice("loop://", "alpha", 3), null);
+  assert.equal(claimDevice("loop://", "beta", 3), null); // virtual: never in conflict
+  releaseDevice("/dev/cu.x", "beta", 1); // not the holder: no effect
+  assert.equal(deviceHolder("/dev/cu.x", "beta"), "alpha");
+  releaseDevice("/dev/cu.x", "alpha", 1); releaseDevice("/dev/cu.x", "alpha", 2);
+  assert.equal(deviceHolder("/dev/cu.x", "beta"), null);
+
+  // whole thing: alpha holds a simulator, beta's open of it is refused and its device list says so
+  const sim = await new Promise((r) => { const srv = net.createServer((c) => c.on("data", (d) => c.write(d))); srv.listen(0, "127.0.0.1", () => r(srv)); });
+  const url = `socket://127.0.0.1:${sim.address().port}`;
+  const mk = async (name) => {
+    const seen = []; let conn;
+    const p = await portal((ws) => { conn = ws; ws.on("message", (r, bin) => { if (!bin) seen.push(JSON.parse(r.toString())); }); ws.send(JSON.stringify({ type: "welcome", enable: { serial: true } })); });
+    const { ui } = status();
+    const core = new Core({ portal: p.url, token: "t", loopback: false, extra_devices: [{ id: "sim", url }] }, ui, { listPorts: async () => [], name });
+    const run = core.run();
+    await until(() => seen.some((m) => m.type === "devices"));
+    return { seen, send: (m) => conn.send(JSON.stringify(m)), stop: async () => { core.stop(); await run; p.wss.close(); } };
+  };
+  const a = await mk("alpha"), b = await mk("beta");
+  a.send({ type: "open", channel: 1, device: "sim" });
+  await until(() => a.seen.some((m) => m.type === "opened"));
+  b.send({ type: "open", channel: 1, device: "sim" });
+  await until(() => b.seen.some((m) => m.type === "error"));
+  assert.equal(b.seen.find((m) => m.type === "error").message, "in use by agentbox “alpha”");
+  await until(() => b.seen.filter((m) => m.type === "devices").length >= 2, 5000);
+  assert.match(b.seen.filter((m) => m.type === "devices").at(-1).devices[0].description, /in use by agentbox “alpha”/);
+  assert.doesNotMatch(a.seen.filter((m) => m.type === "devices").at(-1).devices[0].description, /in use/);
+  a.send({ type: "close", channel: 1 });
+  await until(() => deviceHolder(url, "beta") === null);
+  b.send({ type: "open", channel: 2, device: "sim" });
+  await until(() => b.seen.some((m) => m.type === "opened"));
+  await a.stop(); await b.stop(); sim.close();
 });

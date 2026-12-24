@@ -49,7 +49,9 @@ JSON text frames for control; binary frames `[u32 channel][bytes]` for data.
   server itself (`rfc2217.mjs`). `serialport` can't change data bits, parity or stop bits on an open
   port, so the Node bridge reopens the port for those (baud rate and DTR/RTS/break change live).
   Devices it shares: USB serial ports with a vendor id, `loop://` and `socket://host:port`
-  (`extra_devices`); other pyserial URL schemes are Python-bridge only.
+  (`extra_devices`); other pyserial URL schemes are Python-bridge only. The app can run bridges for
+  several agentboxes at once: a device one agentbox has open is still listed to the others (its
+  description says "in use by agentbox “name”") and their `open` gets the error "in use by agentbox “name”".
 - Ports: `ports.bench` (default 7740) and the next 39; a device keeps its port across reconnects
   (`<data>/bench-ports.json`).
 

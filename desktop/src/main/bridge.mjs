@@ -78,6 +78,34 @@ export async function listDevices(cfg, deps = {}) {
   return out;
 }
 
+// --- who has a device open -------------------------------------------------------------------------------
+
+// The app can run bridges for several agentboxes in one process, and a serial port opens once: this is
+// the one place that knows who holds which device. Keyed by port path; loop:// is virtual (one per session).
+const holders = new Map(); // path → { box, channels: Set }
+const shared = (path) => path !== "loop://";
+
+/** The name of another agentbox that has this device open, or null. */
+export function deviceHolder(path, box) {
+  const h = holders.get(path);
+  return h && h.box !== box && h.channels.size ? h.box : null;
+}
+/** Takes the device for (box, channel): null when it's yours, else the holder's name. */
+export function claimDevice(path, box, channel) {
+  if (!shared(path)) return null;
+  const other = deviceHolder(path, box);
+  if (other) return other;
+  if (!holders.has(path)) holders.set(path, { box, channels: new Set() });
+  holders.get(path).channels.add(channel);
+  return null;
+}
+export function releaseDevice(path, box, channel) {
+  const h = holders.get(path);
+  if (!h || h.box !== box) return;
+  h.channels.delete(channel);
+  if (!h.channels.size) holders.delete(path);
+}
+
 // --- one serial session (RFC 2217 spoken here, bytes relayed over the WebSocket) ---------------------------
 
 class Session {
@@ -116,6 +144,7 @@ class Session {
     clearInterval(this.modemTimer);
     void this.port?.close().catch(() => {});
     this.core.sessions.delete(this.channel);
+    releaseDevice(this.dev.path, this.core.name, this.channel);
     if (notify) this.core.sendJson({ type: "closed", channel: this.channel });
   }
 }
@@ -135,6 +164,7 @@ export class Core {
     this.cfg = { serial: true, loopback: true, devices: [], ...cfg };
     this.ui = ui;
     this.deps = { WebSocket, ...deps };
+    this.name = this.deps.name ?? "";
     this.ws = null;
     this.sessions = new Map();
     this.devices = null;
@@ -160,6 +190,10 @@ export class Core {
   async announce(ws) {
     const devs = this.enabled.serial ? await listDevices(this.cfg, { listPorts: this.deps.listPorts, platform: this.deps.platform }) : [];
     if (this.ws !== ws) return;
+    for (const d of devs) { // still listed to every agentbox, with who has it
+      const other = shared(d.path) ? deviceHolder(d.path, this.name) : null;
+      if (other) d.description = `${d.description} (in use by agentbox “${other}”)`;
+    }
     if (JSON.stringify(devs) !== JSON.stringify(this.devices)) {
       this.devices = devs;
       this.sendJson({ type: "devices", devices: devs });
@@ -172,6 +206,8 @@ export class Core {
     const ch = Number(msg.channel);
     const dev = (this.devices ?? []).find((d) => d.id === msg.device);
     if (!dev) return this.sendJson({ type: "error", channel: ch, message: `no such device: ${msg.device}` });
+    const other = claimDevice(dev.path, this.name, ch);
+    if (other) return this.sendJson({ type: "error", channel: ch, message: `in use by agentbox “${other}”` });
     const s = new Session(this, ch, dev);
     this.sessions.set(ch, s);
     try {
@@ -310,7 +346,7 @@ export async function startBridge(box, fetcher, deps = {}) {
     if (!b.wanted) return bridgeStatus(box.name);
     b.detail = "Starting…";
     emit(box.name);
-    b.core = new Core(merged, ui, deps);
+    b.core = new Core(merged, ui, { ...deps, name: box.name });
     b.core.log(`agentbox-bench ${VERSION} → ${merged.portal}`);
     void b.core.run().then(() => {
       b.core = null;
