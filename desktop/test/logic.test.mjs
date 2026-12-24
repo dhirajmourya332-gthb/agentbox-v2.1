@@ -94,3 +94,34 @@ test("flows: the install command, the guide's link, the access settings", () => 
   assert.deepEqual(flows.parseAccess("ACCESS=tailscale\nTS=agentbox-x.tail.ts.net\nCF=\n"), { access: "tailscale", tailscale: "agentbox-x.tail.ts.net", cloudflare: null });
   assert.deepEqual(flows.parseAccess("ACCESS=\nTS=\nCF=\n"), { access: null, tailscale: null, cloudflare: null });
 });
+
+// --- the portal's device API: who may call it ---
+// (the sender check lives in portal-check.mjs, apart from Electron.)
+const { boxForEvent, pub } = await import("../src/main/portal-check.mjs");
+
+test("portal API accepts only that agentbox's portal view, top frame, own origin", () => {
+  const box = { name: "lab", url: "https://lab.example.com:8443" };
+  const wc = { getURL: () => "https://lab.example.com:8443/#/settings" };
+  const owner = (c) => (c === wc ? box : null);
+  const ev = (over = {}) => ({ sender: wc, senderFrame: { url: "https://lab.example.com:8443/", parent: null }, ...over });
+  assert.equal(boxForEvent(ev(), owner), box);
+  assert.equal(boxForEvent(ev({ sender: { getURL: wc.getURL } }), owner), null, "another web contents (e.g. the app's page, a guide)");
+  assert.equal(boxForEvent(ev({ senderFrame: { url: "https://evil.example.com/", parent: null } }), owner), null, "frame on another origin");
+  assert.equal(boxForEvent(ev({ senderFrame: { url: "https://lab.example.com:8443/", parent: {} } }), owner), null, "an iframe, even same origin");
+  assert.equal(boxForEvent(ev({ senderFrame: { url: "http://lab.example.com:8443/", parent: null } }), owner), null, "same host, other scheme");
+  assert.equal(boxForEvent(ev({ senderFrame: null }), owner), null);
+  const moved = { getURL: () => "https://evil.example.com/" };
+  assert.equal(boxForEvent({ sender: moved, senderFrame: { url: "https://lab.example.com:8443/", parent: null } }, (c) => (c === moved ? box : null)), null, "view navigated away");
+});
+
+test("the portal only ever gets {state, detail, devices}", () => {
+  assert.deepEqual(pub({ state: "connected", detail: "ok", devices: ["a"], lines: ["token=secret"], pid: 1 }), { state: "connected", detail: "ok", devices: ["a"] });
+  assert.deepEqual(pub(undefined), { state: "off", detail: "", devices: [] });
+});
+
+test("two agentboxes can't share an origin", () => {
+  store.saveBox("one", { url: "https://same.example.com" });
+  assert.throws(() => store.saveBox("two", { url: "https://same.example.com/other" }), /"one" already uses/);
+  assert.doesNotThrow(() => store.saveBox("one", { url: "https://same.example.com" }), "re-saving itself is fine");
+  assert.doesNotThrow(() => store.saveBox("two", { url: "https://other.example.com" }));
+});

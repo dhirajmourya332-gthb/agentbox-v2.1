@@ -1376,6 +1376,8 @@ a.row.run-link > svg { color: var(--muted); flex: none; }
 .bench-line { display: flex; align-items: center; gap: 8px; }
 .bench-line .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .bench-line .dot.ok { background: var(--ok); }
+.bench-line .dot.warn { background: var(--warn); }
+.bench-line .dot.bad { background: var(--bad); }
 .bench-devices, .bench-test { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .bench-devices li, .bench-test li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
 .bench-test li.bad strong { color: var(--bad); }

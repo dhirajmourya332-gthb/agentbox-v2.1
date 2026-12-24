@@ -59,6 +59,9 @@ export function saveBox(name, fields, { makeDefault = false } = {}) {
   const p = readProfiles();
   const prev = p.profiles[name] ?? {};
   const next = { ...prev, ...fields, url: cleanUrl(fields.url ?? prev.url) };
+  // One origin, one agentbox: portals are told apart by origin (the sender check, consent, cookies).
+  const clash = Object.entries(p.profiles).find(([n, x]) => n !== name && x?.url && new URL(cleanUrl(x.url)).origin === new URL(next.url).origin);
+  if (clash) throw new Error(`"${clash[0]}" already uses ${next.url}. Each agentbox needs its own address.`);
   for (const k of Object.keys(next)) if (next[k] === null || next[k] === undefined) delete next[k];
   p.profiles[name] = next;
   if (makeDefault || !p.default || !p.profiles[p.default]) p.default = name;
@@ -83,7 +86,7 @@ export function setDefault(name) {
 // --- the app's own settings ------------------------------------------------------------------------
 
 let settingsFile = null;
-const DEFAULTS = { bridges: {}, launchAtLogin: false, notify: true, lastBox: null, repoUrl: "https://github.com/dhirajmourya332-gthb/agentbox-v2.1" };
+const DEFAULTS = { bridges: {}, deviceConsent: {}, launchAtLogin: false, notify: true, lastBox: null, repoUrl: "https://github.com/dhirajmourya332-gthb/agentbox-v2.1" };
 
 export function initSettings(dir) { settingsFile = path.join(dir, "settings.json"); }
 

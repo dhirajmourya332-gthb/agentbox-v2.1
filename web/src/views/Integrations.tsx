@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type BenchStatus, type Integration, type SettingValue } from "../api.ts";
+import { desktop } from "../desktop.ts";
 import { useStore } from "../store.tsx";
 import { Icon } from "../components/ui.tsx";
 import { STATE_LABEL, STATE_STEP, STEP_ICON } from "../components/Setup.tsx";
@@ -128,6 +129,7 @@ function BenchPanel() {
   const [test, setTest] = useState<{ ok: boolean; steps: { name: string; ok: boolean; detail: string }[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inApp = !!desktop();
   useEffect(() => { api.benchStatus().then(setSt).catch((e) => setError(e.message)); }, []);
   useEffect(() => onEvent((e: any) => { if (e.type === "bench.status") setSt(e.status); }), [onEvent]);
   const run = async () => {
@@ -141,7 +143,7 @@ function BenchPanel() {
         <span className={`dot ${st?.connected ? "ok" : ""}`} aria-hidden="true" />
         {st?.connected
           ? <span>Bridge on <strong>{st.bridge?.host}</strong> ({st.bridge?.os}), sharing {st.devices.length} device{st.devices.length === 1 ? "" : "s"}</span>
-          : <span>No bridge running: download it, run the installer on your computer, then start it.</span>}
+          : <span>{inApp ? "No bridge running." : "No bridge running: download it, run the installer on your computer, then start it."}</span>}
       </div>
       {st?.connected && st.devices.length > 0 && (
         <ul className="bench-devices">
@@ -157,10 +159,12 @@ function BenchPanel() {
       )}
       {error && <div className="error-box">{error}</div>}
       <div className="int-actions">
-        <a className="btn sm" href="/api/bench/install.sh" download="agentbox-bench-install.sh"><Icon name="download" size={14} />Download for your computer</a>
+        {!inApp && <a className="btn sm" href="/api/bench/install.sh" download="agentbox-bench-install.sh"><Icon name="download" size={14} />Download for your computer</a>}
         <button className="btn sm" disabled={busy} onClick={run}>{busy ? "Testing…" : "Test connection"}</button>
       </div>
-      <div className="hint">Then on your computer: <code>bash ~/Downloads/agentbox-bench-install.sh</code>, and to share: <code>python3 ~/.agentbox-bench/agentbox-bench.py</code> (Ctrl+C stops sharing). It dials out; nothing listens on your computer.</div>
+      {inApp
+        ? <div className="hint">You're in the agentbox app: share this computer's devices from <a href="#/settings">Settings → Devices on this computer</a>.</div>
+        : <div className="hint">Then on your computer: <code>bash ~/Downloads/agentbox-bench-install.sh</code>, and to share: <code>python3 ~/.agentbox-bench/agentbox-bench.py</code> (Ctrl+C stops sharing). It dials out; nothing listens on your computer.</div>}
     </div>
   );
 }
