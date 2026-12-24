@@ -1,9 +1,12 @@
-import { BrowserWindow, WebContentsView, session, shell } from "electron";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, WebContentsView, session, shell } from "electron";
 
 /**
- * The portals, shown inside the app. A portal is the agentbox's own web page, so it gets NOTHING of
- * the app's privileges: no preload, no Node, sandboxed, its own cookie jar per agentbox, and it can't
- * navigate away from its own address (other links open in the default browser). Microphone and
+ * The portals, shown inside the app. A portal is the agentbox's own web page, so it gets none of
+ * the app's privileges: no Node, sandboxed, its own cookie jar per agentbox, and it can't
+ * navigate away from its own address (other links open in the default browser). Its only privilege is
+ * window.agentboxDesktop (preload/portal.cjs: switch device sharing for its own agentbox). Microphone and
  * clipboard are allowed (voice input, Copy buttons); everything else is refused.
  */
 
@@ -43,9 +46,18 @@ export function boxSession(box) {
   return prepareSession(partitionOf(box.name), new URL(box.url).origin);
 }
 
+const PORTAL_PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), "../preload/portal.cjs");
+
 const views = new Map(); // name → { view, url }
 let host = null;
 let shown = null;
+
+/** The agentbox whose portal view this is (null for anything else); the portal API's sender check. */
+export function boxOfPortal(contents) {
+  for (const v of views.values()) if (v.view.webContents === contents) return v.box;
+  return null;
+}
+export const portalContents = (name) => views.get(name)?.view.webContents ?? null;
 
 export function initViews(win) { host = win; }
 
@@ -56,7 +68,7 @@ export function showPortal(box, bounds, route) {
   if (!v) {
     boxSession(box);
     const view = new WebContentsView({
-      webPreferences: { partition: partitionOf(box.name), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
+      webPreferences: { partition: partitionOf(box.name), preload: PORTAL_PRELOAD, additionalArguments: [`--agentbox-desktop-version=${app.getVersion()}`], sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
     });
     lockDown(view.webContents, origin);
     view.webContents.on("did-fail-load", (_e, code, desc, url, isMain) => {
@@ -64,7 +76,7 @@ export function showPortal(box, bounds, route) {
     });
     view.webContents.on("did-finish-load", () => host?.webContents.send("portal:loaded", { name: box.name }));
     void view.webContents.loadURL(box.url + "/" + (route ?? ""));
-    v = { view, url: box.url };
+    v = { view, url: box.url, box };
     views.set(box.name, v);
   } else if (route) {
     void v.view.webContents.loadURL(box.url + "/" + route);

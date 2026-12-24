@@ -10,7 +10,8 @@ import * as tunnels from "./tunnels.mjs";
 import * as flows from "./flows.mjs";
 import { bridgeEvents, bridgeStatus, findPython, initBridges, startBridge, stopAllBridges, stopBridge } from "./bridge.mjs";
 import { cancelJob, getJob, jobEvents, listJobs, runJob } from "./jobs.mjs";
-import { boxSession, closePortal, hidePortal, initViews, reloadPortal, resizePortal, showGuide, showPortal, shownPortal } from "./views.mjs";
+import { registerPortalApi } from "./portal-api.mjs";
+import { boxOfPortal, boxSession, closePortal, portalContents, hidePortal, initViews, reloadPortal, resizePortal, showGuide, showPortal, shownPortal } from "./views.mjs";
 import { startNotifier } from "./notify.mjs";
 
 /**
@@ -153,6 +154,18 @@ handle("bridge:set", async (name, on) => {
   return on ? startBridge(box, fetcherFor(box)) : stopBridge(name);
 });
 handle("bridge:python", async () => findPython());
+
+// The portal's own switch (Settings → Devices on this computer): same effect as bridge:set, for its own agentbox only.
+registerPortalApi({
+  owner: boxOfPortal,
+  viewOf: portalContents,
+  bridgeEvents,
+  getStatus: (name) => bridgeStatus(name),
+  setDevices: async (box, on) => {
+    store.updateSettings({ bridges: { ...store.settings().bridges, [box.name]: on } });
+    return on ? startBridge(box, fetcherFor(box)) : stopBridge(box.name);
+  },
+});
 
 handle("cloud:status", () => gcloud.status());
 handle("cloud:login", () => runJob("login", "Sign in to Google Cloud", {}, async (job) => {
