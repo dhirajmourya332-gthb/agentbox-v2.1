@@ -27,8 +27,8 @@ agent on the VM ── /dev/bench/<id> ──▶ agentbox-bench-tty (CUSE) ─�
   token** (`<secrets>/bench.token`, 40 random characters, made when the integration is connected,
   deleted when it's disconnected). The downloaded installer carries the token: don't share it.
 - **The owner decides what's shared, twice:** on the computer (`~/.agentbox-bench/config.json`:
-  `serial`, `loopback`, `devices` allowlist) and on the portal (the integration's settings). Only
-  what both allow is shared. Bluetooth and built-in ports are never shared (no USB vendor id).
+  `serial`, `loopback`) and on the portal (the integration's settings). Only
+  what both allow is shared. Every serial port the computer lists is shared (Bluetooth and debug ports too; on macOS the `tty.*` twins are skipped, `cu.*` is the one opened).
 - **Only devices, nothing else:** the bridge has no shell, file or port-forwarding feature. The worst
   an agent can do is flash a board.
 - **Off means off:** stopping the bridge (Ctrl+C) shares nothing; disconnecting the integration (or
@@ -48,7 +48,7 @@ JSON text frames for control; binary frames `[u32 channel][bytes]` for data.
   `0xFF` escaping work end to end; the portal only relays bytes. The Node bridge implements the same
   server itself (`rfc2217.mjs`). `serialport` can't change data bits, parity or stop bits on an open
   port, so the Node bridge reopens the port for those (baud rate and DTR/RTS/break change live).
-  Devices it shares: USB serial ports with a vendor id, `loop://` and `socket://host:port`
+  Devices it shares: every serial port the computer lists, `loop://` and `socket://host:port`
   (`extra_devices`); other pyserial URL schemes are Python-bridge only. The app can run bridges for
   several agentboxes at once: a device one agentbox has open is still listed to the others (its
   description says "in use by agentbox “name”") and their `open` gets the error "in use by agentbox “name”".
@@ -83,7 +83,7 @@ owner's screen with an agent, other device classes. Each gets its own setting on
 
 ## Testing
 - `npm run test:bench` (server): off/on, token refusal, device ports, a 256-byte relay, stable ports.
-- `cd desktop && npm test`: the Node bridge's RFC 2217 framing, negotiation and escaping, the device
-  allowlist, and a whole session (devices, plug/unplug, open, echo, refusals) against a fake portal.
+- `cd desktop && npm test`: the Node bridge's RFC 2217 framing, negotiation and escaping, every port
+  shared (even without a vendor id), and a whole session (devices, plug/unplug, open, echo, refusals) against a fake portal.
 - End to end (no board needed): connect the integration, run the installer and the bridge, then
   `agentbox api -X POST /bench/test` on the VM (round trip + an RFC 2217 echo through `loopback`).

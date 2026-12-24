@@ -27,6 +27,9 @@ agentbox api /bench/status        # details: description, vid:pid, dev path, in_
 - `loopback` is a test port that echoes; never flash it.
 - Identify boards by `vid:pid`: `10c4:ea60` CP210x (most ESP32 dev kits), `1a86:7523` CH340
   (ESP32/Arduino clones), `303a:*` Espressif native USB (ESP32-S2/S3/C3), `2341:*` / `2a03:*` Arduino.
+  No `vid:pid` (common on newer Macs): `usbmodem*` is usually an Arduino Uno/Mega or a native-USB board;
+  `usbserial*` / `wchusbserial*` is a USB-serial adapter (CP210x, CH340, FTDI). `Bluetooth-Incoming-Port`,
+  `debug-console` and headset names are not boards: never flash them.
   More than one candidate, or unsure which board is which: ask the owner, don't guess.
 - Connectivity in doubt: `agentbox api -X POST /bench/test` (round trip + a serial echo).
 
