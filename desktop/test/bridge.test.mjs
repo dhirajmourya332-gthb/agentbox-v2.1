@@ -111,11 +111,11 @@ test("modem lines: a change is reported once, masked", () => {
   m.checkModemLines(); assert.equal(out().length, 0);
 });
 
-test("every port is shared: no vendor id needed, a stale allowlist in the config is ignored", async () => {
-  const deps = { listPorts: async () => [{ path: "/dev/cu.Bluetooth-Incoming-Port" }, { path: "/dev/cu.usbmodem14101", vendorId: "2341", productId: "0043" }], platform: "darwin" };
-  const all = await listDevices({ serial: true, loopback: false, devices: ["something-else"] }, deps);
-  assert.deepEqual(all.map((d) => d.id), ["Bluetooth-Incoming-Port", "usbmodem14101"]);
-  assert.equal(all[0].description, "Bluetooth-Incoming-Port"); assert.equal(all[0].vid, "");
+test("every port is shared: the owner's Mac (no vendorId on the Arduino), a stale allowlist ignored", async () => {
+  const paths = ["Bluetooth-Incoming-Port", "debug-console", "NoiseBudsN1Pro1", "usbmodem1101"].map((n) => ({ path: `/dev/cu.${n}` }));
+  const all = await listDevices({ serial: true, loopback: true, devices: ["something-else"] }, { listPorts: async () => paths, platform: "darwin" });
+  assert.deepEqual(all.map((d) => d.id), ["Bluetooth-Incoming-Port", "debug-console", "NoiseBudsN1Pro1", "usbmodem1101", "loopback"]);
+  assert.equal(all[3].description, "usbmodem1101"); assert.equal(all[3].vid, ""); assert.equal(all[3].path, "/dev/cu.usbmodem1101");
 });
 
 test("macOS duplicates, simulators and loopback", async () => {
