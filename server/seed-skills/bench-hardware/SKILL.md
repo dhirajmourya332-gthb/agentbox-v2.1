@@ -17,9 +17,13 @@ Baud rate, DTR/RTS (the auto-reset into a bootloader) and breaks reach the real 
 ls -l /dev/bench/                 # the boards, by id
 agentbox api /bench/status        # details: description, vid:pid, dev path, in_use
 ```
-- No `/dev/bench/` entries, or `connected: false` → the bridge isn't running. Don't wait or poll:
-  tell the owner in one line ("start `python3 ~/.agentbox-bench/agentbox-bench.py` on your
-  computer") and do what you can without the board (build, simulate) meanwhile.
+- `connected: false` → the bridge isn't running. Don't wait or poll: tell the owner in one line
+  ("turn on Settings → Devices on this computer in the agentbox app"; without the app, run
+  `python3 ~/.agentbox-bench/agentbox-bench.py`) and do what you can without the board (build,
+  simulate) meanwhile.
+- Connected, but the board isn't listed (only `loopback`) → the computer itself doesn't see the board.
+  Tell the owner in one line (use a data cable, try another USB port), keep working without it, and
+  never call `request_setup` for the device bridge: every port the computer has is shared already.
 - `loopback` is a test port that echoes; never flash it.
 - Identify boards by `vid:pid`: `10c4:ea60` CP210x (most ESP32 dev kits), `1a86:7523` CH340
   (ESP32/Arduino clones), `303a:*` Espressif native USB (ESP32-S2/S3/C3), `2341:*` / `2a03:*` Arduino.

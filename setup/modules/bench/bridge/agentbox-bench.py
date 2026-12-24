@@ -12,7 +12,6 @@ work unchanged.
 
 Settings: ~/.agentbox-bench/config.json (written by the installer from your portal):
   { "portal": "https://<node>.ts.net", "token": "…", "serial": true, "loopback": true,
-    "devices": [],             # devices: only these ids (empty = every USB serial port)
     "extra_devices": [] }      # simulators: [{"id": "sim-uno", "url": "socket://127.0.0.1:5555"}]
 Needs Python 3.9+. The first run creates ~/.agentbox-bench/venv with pyserial and websockets.
 Protocol: docs/BENCH.md.
@@ -66,7 +65,6 @@ def load_config():
             sys.exit("agentbox-bench: %s has no %r" % (CONFIG, k))
     c.setdefault("serial", True)
     c.setdefault("loopback", True)
-    c.setdefault("devices", [])
     return c
 
 
@@ -86,15 +84,12 @@ def list_devices(cfg):
     out = []
     if cfg.get("serial"):
         for p in list_ports.comports():
-            if p.vid is None:  # Bluetooth, debug console, built-in ports: never shared
-                continue
             if sys.platform == "darwin" and os.path.basename(p.device).startswith("tty."):
                 continue  # macOS lists each port twice; cu.* is the one to open
-            d = {"id": device_id(p), "kind": "serial", "path": p.device, "description": p.description or "",
-                 "manufacturer": p.manufacturer or "", "vid": "%04x" % p.vid, "pid": "%04x" % (p.pid or 0),
+            d = {"id": device_id(p), "kind": "serial", "path": p.device, "description": p.description if p.description and p.description != "n/a" else os.path.basename(p.device),
+                 "manufacturer": p.manufacturer or "", "vid": "%04x" % p.vid if p.vid is not None else "", "pid": "%04x" % (p.pid or 0) if p.vid is not None else "",
                  "serial_number": p.serial_number or ""}
-            if not cfg["devices"] or d["id"] in cfg["devices"]:
-                out.append(d)
+            out.append(d)
     for x in cfg.get("extra_devices", []):  # simulators / tests: {"id": "sim-uno", "url": "socket://127.0.0.1:5555"}
         if x.get("id") and x.get("url"):
             out.append({"id": x["id"], "kind": "serial", "path": x["url"], "description": x.get("description", "Simulated device"),
