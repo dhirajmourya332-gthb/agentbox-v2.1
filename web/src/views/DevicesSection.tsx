@@ -1,21 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type BenchStatus } from "../api.ts";
 import { useStore } from "../store.tsx";
+import { explain, ipcMessage } from "../deviceErrors.ts";
 import type { AgentboxDesktop, DeviceShare } from "../desktop.ts";
 
 type Tone = "ok" | "warn" | "bad";
-
-/** What the desktop app's bridge says went wrong, in words the owner can act on (null: show it as is). */
-function explain(detail: string | null): { text: string; link?: boolean; retrying?: boolean } | null {
-  const d = detail ?? "";
-  if (/\b401\b|token|rejected|refused/i.test(d)) return { text: "The agentbox refused this computer. Reconnect the Device bridge in Integrations.", link: true };
-  if (/ENOTFOUND|ECONN|ETIMEDOUT|unreachable|fetch failed|timed out/i.test(d)) return { text: "Can't reach the agentbox from this computer. Check your connection; it retries by itself.", retrying: true };
-  if (/EACCES|permission denied/i.test(d)) {
-    const port = /\/dev\/\S+|COM\d+/.exec(d)?.[0] ?? "the port";
-    return { text: `This computer won't let the app open ${port}. On Linux, add yourself to the dialout group and sign in again.` };
-  }
-  return null;
-}
 
 /** Settings → Devices on this computer. Rendered only inside the desktop app (window.agentboxDesktop). */
 export function DevicesSection({ app }: { app: AgentboxDesktop }) {
@@ -28,8 +17,8 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
 
   useEffect(() => {
     let live = true;
-    app.devices.status().then((s) => live && setSt(s), (e) => live && setError(String(e?.message ?? e)));
-    const off = app.devices.onChange((s) => { if (live) setSt(s); });
+    app.devices.status().then((s) => live && setSt(s), (e) => live && setError(ipcMessage(e)));
+    const off = app.devices.onChange((s) => { if (live) { setSt(s); setError(null); } });
     return () => { live = false; off(); };
   }, [app]);
 
@@ -42,14 +31,14 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
     if (pending.current) return; // ignored until the change settles
     pending.current = true; setBusy(true); setError(null);
     try { setSt(await app.devices.set(on)); }
-    catch (e: any) { setError(`Couldn't change device sharing: ${String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, "")}`); }
+    catch (e: any) { setError(`Couldn't change device sharing: ${ipcMessage(e)}`); }
     finally { pending.current = false; setBusy(false); }
   }
   async function retry() {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError(null);
     try { await app.devices.set(false); setSt(await app.devices.set(true)); }
-    catch (e: any) { setError(`Couldn't change device sharing: ${String(e?.message ?? e)}`); }
+    catch (e: any) { setError(`Couldn't change device sharing: ${ipcMessage(e)}`); }
     finally { pending.current = false; setBusy(false); }
   }
 
