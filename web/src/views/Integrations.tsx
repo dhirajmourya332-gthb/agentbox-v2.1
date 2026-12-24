@@ -3,7 +3,7 @@ import { api, type BenchStatus, type Integration, type SettingValue } from "../a
 import { desktop } from "../desktop.ts";
 import { useStore } from "../store.tsx";
 import { Icon } from "../components/ui.tsx";
-import { STATE_LABEL, STATE_STEP, STEP_ICON } from "../components/Setup.tsx";
+import { DeviceAppNote, STATE_LABEL, STATE_STEP, STEP_ICON } from "../components/Setup.tsx";
 import { TeamsPanel, useTeamsStatus } from "./Teams.tsx";
 
 /** docs/V2-ARCHITECTURE.md §10.5: the catalog, by category, with status, settings and mapped agents. */
@@ -99,9 +99,9 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
       {!it.available && <div className="hint">Coming soon: listed so you know it's planned; it can't be connected yet.</div>}
       {it.available && it.state === "error" && it.last?.ok === false && it.last.error && <div className="hint">Last {it.last.action}: {it.last.error}</div>}
       {it.available && it.gates.length > 0 && <div className="hint">{it.id === "bench" && desktop()
-        ? <><strong>Share devices from the agentbox app.</strong> The app runs the bridge for you: turn on <a href="#/settings">Settings → Devices on this computer</a>. No download, no commands.</>
+        ? <DeviceAppNote />
         : <>Waiting for you: {it.gates.map((g) => g.title).join("; ")}</>}</div>}
-      {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel onBridge={onChange} />}
+      {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel onBridge={onChange} hasGate={it.gates.length > 0} />}
       {it.id === "teams" && <TeamsPanel it={it} st={teams.st} subs={teams.subs} error={teams.error} h={teams.health} />}
       {it.available && <RoleChips it={it} onChange={onChange} />}
       {it.id === "teams" && it.available && <div className="hint">Agents listed here can read your Teams chats and post as you.</div>}
@@ -125,7 +125,7 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
 }
 
 /** Device bridge: download the bridge, see what it shares right now, run the connectivity test. */
-function BenchPanel({ onBridge }: { onBridge: () => void }) {
+function BenchPanel({ onBridge, hasGate }: { onBridge: () => void; hasGate: boolean }) {
   const { onEvent } = useStore();
   const [st, setSt] = useState<BenchStatus | null>(null);
   const [test, setTest] = useState<{ ok: boolean; steps: { name: string; ok: boolean; detail: string }[] } | null>(null);
@@ -173,7 +173,7 @@ function BenchPanel({ onBridge }: { onBridge: () => void }) {
         <button className="btn sm" disabled={busy} onClick={run}>{busy ? "Testing…" : "Test connection"}</button>
       </div>
       {inApp
-        ? <div className="hint">You're in the agentbox app: share this computer's devices from <a href="#/settings">Settings → Devices on this computer</a>.</div>
+        ? !hasGate && <div className="hint">You're in the agentbox app: share this computer's devices from <a href="#/settings">Settings → Devices on this computer</a>.</div>
         : <div className="hint">Then on your computer: <code>bash ~/Downloads/agentbox-bench-install.sh</code>, and to share: <code>python3 ~/.agentbox-bench/agentbox-bench.py</code> (Ctrl+C stops sharing). It dials out; nothing listens on your computer.</div>}
     </div>
   );

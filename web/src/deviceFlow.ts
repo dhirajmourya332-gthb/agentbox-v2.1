@@ -57,6 +57,6 @@ export async function runDeviceFlow(deps: FlowDeps, onStage: (s: Stage) => void,
     const m = ipcMessage(e);
     if (stage === "setup") return { ok: false, stage, message: `Couldn't set up the Device bridge on the agentbox: ${m}` };
     if (stage === "connect") return { ok: false, stage, message: explain(m)?.text ?? `Couldn't connect to the agentbox: ${m}` };
-    return { ok: false, stage, message: `Connected, but the connection test failed at ${m}` };
+    return { ok: false, stage, message: `Connected, but the connection test couldn't run: ${m}` };
   }
 }

@@ -3,7 +3,7 @@ import { api, type BenchStatus } from "../api.ts";
 import { useStore } from "../store.tsx";
 import { explain, ipcMessage } from "../deviceErrors.ts";
 import type { AgentboxDesktop, DeviceShare } from "../desktop.ts";
-import { runDeviceFlow, STAGE_TEXT, type Stage, type TestResult } from "../deviceFlow.ts";
+import { runDeviceFlow, STAGE_TEXT, type Stage } from "../deviceFlow.ts";
 
 type Tone = "ok" | "warn" | "bad";
 
@@ -18,7 +18,7 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
   // Switching on: set up on the agentbox → connect this computer → test. `stage` is the one running.
   const [stage, setStage] = useState<Stage | null>(null);
   const [failed, setFailed] = useState<{ stage: Stage; message: string } | null>(null);
-  const [test, setTest] = useState<TestResult | null>(null);
+  const toggle = useRef<HTMLInputElement>(null);
   const watchers = useRef(new Set<(s: DeviceShare) => void>());
 
   useEffect(() => {
@@ -39,28 +39,27 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
     const check = (s: DeviceShare) => {
       if (s.state === "connected") end(resolve);
       else if (s.state === "off") end(() => reject(new Error("Sharing was switched off")));
-      else if (s.state === "error" && !explain(s.detail)?.retrying) end(() => reject(new Error(explain(s.detail)?.text ?? s.detail ?? "Couldn't connect")));
+      else if (s.state === "error" && !explain(s.detail)?.retrying) end(() => reject(new Error(s.detail ?? "it didn't say why")));
     };
-    const timer = setTimeout(() => end(() => reject(new Error("This computer couldn't connect to the agentbox in 30 seconds."))), 30_000);
+    const timer = setTimeout(() => end(() => reject(new Error("no answer from the agentbox in 30 seconds"))), 30_000);
     watchers.current.add(check);
     check(first);
   });
   async function start(from: Stage) {
     if (pending.current) return; // ignored until the change settles
-    pending.current = true; setBusy(true); setError(null); setFailed(null); setTest(null);
+    pending.current = true; setBusy(true); setError(null); setFailed(null);
     try {
       const r = await runDeviceFlow({
         isSetUp: () => api.benchStatus().then((b) => b.enabled && b.token), enable: () => api.benchEnable(), share: (on) => app.devices.set(on), waitConnected, test: () => api.benchTest(),
       }, setStage, from);
-      if (r.ok === true) setTest(r.test);
-      else if (r.ok === false) { setFailed({ stage: r.stage, message: r.message }); if (r.test) setTest(r.test); }
+      if (r.ok === false) setFailed({ stage: r.stage, message: r.message });
       setSt(await app.devices.status());
     } finally { pending.current = false; setBusy(false); setStage(null); }
   }
   async function change(on: boolean) {
     if (on) return start("setup");
     if (pending.current) return;
-    pending.current = true; setBusy(true); setError(null); setFailed(null); setTest(null);
+    pending.current = true; setBusy(true); setError(null); setFailed(null);
     try { setSt(await app.devices.set(false)); }
     catch (e: any) { setError(`Couldn't change device sharing: ${ipcMessage(e)}`); }
     finally { pending.current = false; setBusy(false); }
@@ -88,7 +87,7 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <label htmlFor="s-devices" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
             {/* Not disabled while a change is pending (focus would jump); changes are ignored until it settles. */}
-            <input id="s-devices" type="checkbox" aria-describedby="s-devices-help" checked={on} disabled={!st}
+            <input id="s-devices" ref={toggle} type="checkbox" aria-describedby="s-devices-help" checked={on} disabled={!st}
               onChange={(e) => { if (!busy) void change(e.target.checked); }} />
             Let agents use this computer's USB devices
           </label>
@@ -105,28 +104,23 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
             </div>
           )}
         </div>
-        {view === "connected" && devices.length > 0 && (
+        {view === "connected" && !failed && devices.length > 0 && (
           <ul className="bench-devices">
             {devices.map((d) => (
               <li key={d.id}><code>{d.id}</code> <span className="hint">{d.description}{d.vid ? ` · ${d.vid}:${d.pid}` : ""}</span> <code className="hint">{d.dev ?? d.url}</code>{d.in_use && <span className="tag">in use</span>}</li>
             ))}
           </ul>
         )}
-        {test && !stage && (
-          <ul className="bench-test">
-            {test.steps.map((t) => <li key={t.name} className={t.ok ? "ok" : "bad"}>{t.ok ? "✔" : "✖"} <strong>{t.name}</strong> <span className="hint">{t.detail}</span></li>)}
-          </ul>
-        )}
         {failed && !stage && (
           <div className="error-box" role="alert">
             {failed.message}
-            <div><button className="btn sm" onClick={() => start(failed.stage)}>Try again</button></div>
+            <div><button className="btn sm" onClick={() => { toggle.current?.focus(); void start(failed.stage); }}>Try again</button></div>
           </div>
         )}
         {view === "error" && !failed && !stage && (
           <div className="error-box" role="alert">
             {why ? why.text : `Couldn't share devices${st?.detail ? `: ${st.detail}` : "."}`}
-            <div><button className="btn sm" onClick={() => start("setup")}>Try again</button></div>
+            <div><button className="btn sm" onClick={() => { toggle.current?.focus(); void start("setup"); }}>Try again</button></div>
           </div>
         )}
         {error && <div className="error-box" role="alert">{error}</div>}

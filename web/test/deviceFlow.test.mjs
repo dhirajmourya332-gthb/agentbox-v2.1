@@ -57,3 +57,11 @@ test("Try again resumes at the failed stage", async () => {
 test("declining the app's consent prompt stops quietly", async () => {
   assert.equal((await runDeviceFlow(deps({ share: async () => ({ state: "off" }) }), () => {})).ok, "declined");
 });
+
+test("a refused token reads once, without the connect prefix; a test request that throws says it couldn't run", async () => {
+  const r = await runDeviceFlow(deps({ waitConnected: async () => { throw new Error("the portal refused this bridge: bad token"); } }), () => {});
+  assert.equal(r.message, "The agentbox refused this computer. Try again to set up a fresh connection.");
+  const t = await runDeviceFlow(deps({ test: async () => { throw new Error("Request failed (500)"); } }), () => {});
+  assert.equal(t.stage, "test");
+  assert.equal(t.message, "Connected, but the connection test couldn't run: Request failed (500)");
+});
