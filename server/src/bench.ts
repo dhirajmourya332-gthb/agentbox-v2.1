@@ -255,7 +255,17 @@ echo "What it would share:  python3 ~/.agentbox-bench/agentbox-bench.py --list"
 
 // --- routes ----------------------------------------------------------------------------------------------------
 
-export function registerBench(app: FastifyInstance) {
+/**
+ * `connect`: runs the integration's connect (token + serial tools on the VM; it stops at the human
+ * "computer" step, which the desktop app's bridge then satisfies). `tested`: told after a passing test.
+ * Both are injected by index.ts so this file stays free of the integrations catalog.
+ */
+export type BenchDeps = {
+  connect?: () => Promise<{ ok: boolean | null; tail: string[]; timedOut: boolean }>;
+  tested?: () => void;
+};
+
+export function registerBench(app: FastifyInstance, deps: BenchDeps = {}) {
   const on = (reply: any) => {
     if (benchOn()) return true;
     reply.code(404).send({ error: "The Device bridge integration is off" });
@@ -263,7 +273,30 @@ export function registerBench(app: FastifyInstance) {
   };
 
   app.get("/api/bench/status", async (_req, reply) => (on(reply) ? benchStatus() : undefined));
-  app.post("/api/bench/test", async (_req, reply) => (on(reply) ? benchTest() : undefined));
+  app.post("/api/bench/test", async (_req, reply) => {
+    if (!on(reply)) return;
+    const r = await benchTest();
+    if (r.ok) deps.tested?.();
+    return r;
+  });
+  // The desktop app's one switch: connect the Device bridge on this agentbox if it isn't yet (the only
+  // route that works while the integration is off). Same portal-session auth as all of /api; bench only.
+  let enabling = false;
+  app.post("/api/bench/enable", async (_req, reply) => {
+    if (benchOn() && readToken()) return { ok: true, already: true, status: benchStatus() };
+    if (!deps.connect) return reply.code(501).send({ error: "This agentbox can't connect the Device bridge from here" });
+    if (enabling) return reply.code(409).send({ error: "The Device bridge is already being set up; wait a moment" });
+    enabling = true;
+    try {
+      const r = await deps.connect();
+      if (!r.ok || !benchOn() || !readToken()) {
+        return reply.code(500).send({ error: r.timedOut ? "it timed out" : r.tail.filter(Boolean).slice(-1)[0] ?? "it didn't finish", tail: r.tail.slice(-8) });
+      }
+      return { ok: true, already: false, status: benchStatus() };
+    } catch (e: any) {
+      return reply.code(500).send({ error: String(e.message ?? e), tail: [] });
+    } finally { enabling = false; }
+  });
 
   app.get("/api/bench/bridge.py", async (_req, reply) => {
     if (!on(reply)) return;

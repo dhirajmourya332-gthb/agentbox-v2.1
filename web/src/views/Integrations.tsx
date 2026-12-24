@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type BenchStatus, type Integration, type SettingValue } from "../api.ts";
+import { desktop } from "../desktop.ts";
 import { useStore } from "../store.tsx";
 import { Icon } from "../components/ui.tsx";
-import { STATE_LABEL, STATE_STEP, STEP_ICON } from "../components/Setup.tsx";
+import { DeviceAppNote, STATE_LABEL, STATE_STEP, STEP_ICON } from "../components/Setup.tsx";
 import { TeamsPanel, useTeamsStatus } from "./Teams.tsx";
 
 /** docs/V2-ARCHITECTURE.md §10.5: the catalog, by category, with status, settings and mapped agents. */
@@ -97,8 +98,10 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
       )}
       {!it.available && <div className="hint">Coming soon: listed so you know it's planned; it can't be connected yet.</div>}
       {it.available && it.state === "error" && it.last?.ok === false && it.last.error && <div className="hint">Last {it.last.action}: {it.last.error}</div>}
-      {it.available && it.gates.length > 0 && <div className="hint">Waiting for you: {it.gates.map((g) => g.title).join("; ")}</div>}
-      {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel />}
+      {it.available && it.gates.length > 0 && <div className="hint">{it.id === "bench" && desktop()
+        ? <DeviceAppNote />
+        : <>Waiting for you: {it.gates.map((g) => g.title).join("; ")}</>}</div>}
+      {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel onBridge={onChange} hasGate={it.gates.length > 0} />}
       {it.id === "teams" && <TeamsPanel it={it} st={teams.st} subs={teams.subs} error={teams.error} h={teams.health} />}
       {it.available && <RoleChips it={it} onChange={onChange} />}
       {it.id === "teams" && it.available && <div className="hint">Agents listed here can read your Teams chats and post as you.</div>}
@@ -122,14 +125,23 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
 }
 
 /** Device bridge: download the bridge, see what it shares right now, run the connectivity test. */
-function BenchPanel() {
+function BenchPanel({ onBridge, hasGate }: { onBridge: () => void; hasGate: boolean }) {
   const { onEvent } = useStore();
   const [st, setSt] = useState<BenchStatus | null>(null);
   const [test, setTest] = useState<{ ok: boolean; steps: { name: string; ok: boolean; detail: string }[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inApp = !!desktop();
   useEffect(() => { api.benchStatus().then(setSt).catch((e) => setError(e.message)); }, []);
-  useEffect(() => onEvent((e: any) => { if (e.type === "bench.status") setSt(e.status); }), [onEvent]);
+  // The step "Run the bridge on your computer" is done by the bridge connecting: reload the card when that changes.
+  const was = useRef<boolean | null>(null);
+  useEffect(() => onEvent((e: any) => {
+    if (e.type !== "bench.status") return;
+    setSt(e.status);
+    if (was.current !== null && was.current !== e.status.connected) onBridge();
+    was.current = e.status.connected;
+  }), [onEvent, onBridge]);
+  useEffect(() => { if (st && was.current === null) was.current = st.connected; }, [st]);
   const run = async () => {
     setBusy(true); setError(null);
     try { const r = await api.benchTest(); setTest(r); setSt(r.status); } catch (e: any) { setError(e.message); }
@@ -141,7 +153,7 @@ function BenchPanel() {
         <span className={`dot ${st?.connected ? "ok" : ""}`} aria-hidden="true" />
         {st?.connected
           ? <span>Bridge on <strong>{st.bridge?.host}</strong> ({st.bridge?.os}), sharing {st.devices.length} device{st.devices.length === 1 ? "" : "s"}</span>
-          : <span>No bridge running: download it, run the installer on your computer, then start it.</span>}
+          : <span>{inApp ? "Not sharing from this computer yet." : "No bridge running: download it, run the installer on your computer, then start it."}</span>}
       </div>
       {st?.connected && st.devices.length > 0 && (
         <ul className="bench-devices">
@@ -157,10 +169,12 @@ function BenchPanel() {
       )}
       {error && <div className="error-box">{error}</div>}
       <div className="int-actions">
-        <a className="btn sm" href="/api/bench/install.sh" download="agentbox-bench-install.sh"><Icon name="download" size={14} />Download for your computer</a>
+        {!inApp && <a className="btn sm" href="/api/bench/install.sh" download="agentbox-bench-install.sh"><Icon name="download" size={14} />Download for your computer</a>}
         <button className="btn sm" disabled={busy} onClick={run}>{busy ? "Testing…" : "Test connection"}</button>
       </div>
-      <div className="hint">Then on your computer: <code>bash ~/Downloads/agentbox-bench-install.sh</code>, and to share: <code>python3 ~/.agentbox-bench/agentbox-bench.py</code> (Ctrl+C stops sharing). It dials out; nothing listens on your computer.</div>
+      {inApp
+        ? !hasGate && <div className="hint">You're in the agentbox app: share this computer's devices from <a href="#/settings">Settings → Devices on this computer</a>.</div>
+        : <div className="hint">Then on your computer: <code>bash ~/Downloads/agentbox-bench-install.sh</code>, and to share: <code>python3 ~/.agentbox-bench/agentbox-bench.py</code> (Ctrl+C stops sharing). It dials out; nothing listens on your computer.</div>}
     </div>
   );
 }

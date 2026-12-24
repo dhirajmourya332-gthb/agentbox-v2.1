@@ -5,6 +5,7 @@ import { useStore } from "../store.tsx";
 import { Icon, Markdown, relTime } from "./ui.tsx";
 import { TERMINAL_URL } from "./Controls.tsx";
 import { InsertCtx } from "./insert.ts";
+import { desktop } from "../desktop.ts";
 
 /**
  * The setup agent's chat pieces (docs/V2-ARCHITECTURE.md §10.4): a steps card per integration being
@@ -50,8 +51,13 @@ export function CopyRow({ text, terminal = true }: { text: string; terminal?: bo
   );
 }
 
+/** What the Device bridge's "your turn" says inside the desktop app (also used on the Integrations card). */
+export function DeviceAppNote() {
+  return <><strong>Share devices from the agentbox app.</strong> The app runs the bridge for you: turn on <a href="#/settings">Settings → Devices on this computer</a>. No download, no commands.</>;
+}
+
 /** A "your turn" card: one of the CLI's gates (a login / config step, or a setting to give). */
-function YourTurn({ gate }: { gate: IntegrationGate }) {
+function YourTurn({ gate, integration }: { gate: IntegrationGate; integration?: string }) {
   if (gate.kind === "setting") {
     return (
       <div className="sc-your-turn">
@@ -59,6 +65,14 @@ function YourTurn({ gate }: { gate: IntegrationGate }) {
         <p>{gate.title} <span className="hint">({gate.key})</span></p>
         <div className="hint">Tell the helper in the chat (never a token or password), or set it yourself in the terminal:</div>
         {gate.command && <CopyRow text={gate.command} />}
+      </div>
+    );
+  }
+  if (integration === "bench" && desktop()) {
+    return (
+      <div className="sc-your-turn">
+        <div className="sc-yt-head">Your turn</div>
+        <p><DeviceAppNote /></p>
       </div>
     );
   }
@@ -186,7 +200,7 @@ export function IntegrationStepsCard({ id, active }: { id: string; active: boole
                 {s.state === "running" && <span className="tag">working…</span>}
                 {s.state === "skipped" && <span className="hint">not needed here</span>}
               </div>
-              {stepGates.has(s.id) && !running && <YourTurn gate={stepGates.get(s.id)!} />}
+              {stepGates.has(s.id) && !running && <YourTurn gate={stepGates.get(s.id)!} integration={it.id} />}
               {s.state === "failed" && s.last_error && <pre className="sc-error">{s.last_error}</pre>}
             </li>
           ))}
