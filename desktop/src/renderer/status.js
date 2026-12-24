@@ -24,7 +24,7 @@ function render(s) {
   else if (s.kind === "tunnel") body = h("p", { class: "msg" }, spinner(), ` Opening the tunnel to ${s.instance ?? s.name}…`);
   else if (s.kind === "error") {
     body = h("div", { class: "failed" },
-      h("h1", null, `Couldn't open ${s.name}`),
+      h("h1", { tabindex: "-1" }, `Couldn't open ${s.name}`),
       h("p", { class: "hint" }, s.error),
       h("div", { class: "row center" },
         h("button", { class: "btn primary", onclick: () => A.status.retry() }, "Try again"),
@@ -32,6 +32,7 @@ function render(s) {
         s.cloud ? h("button", { class: "btn", onclick: () => A.status.reconnect().catch(() => {}) }, "Reconnect") : null));
   }
   app.replaceChildren(...(body ? [body] : []));
+  if (s.kind === "error") app.querySelector("h1")?.focus();
 }
 
 A.on("status", render);

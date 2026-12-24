@@ -2,6 +2,8 @@
 // (create, connect, update, Google Cloud sign-in). One small window, in the portal's look.
 // window.agentbox is the preload's API.
 
+import { addHome, viewKey } from "./nav.mjs";
+
 const A = window.agentbox;
 const app = document.getElementById("app");
 const live = document.getElementById("live");
@@ -11,6 +13,7 @@ const state = {
   forms: {}, // per view: what's typed so far
   cloud: null, instances: [], defaults: { zones: [], vm: {} }, settings: {},
   job: null, lines: [], outputOpen: false, back: null, lastStep: null,
+  home: "welcome", shownKey: null, // where the add forms go Back to; the view whose heading last took focus
 };
 
 // --- a tiny DOM helper -----------------------------------------------------------------------------
@@ -73,7 +76,7 @@ A.on("job:line", ({ id, text }) => {
   const log = document.getElementById("log");
   if (log) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40; log.append(text + "\n"); if (stick) log.scrollTop = log.scrollHeight; }
 });
-A.on("setup:go", ({ view, job }) => { if (job) void showJob(job); else go({ kind: view === "welcome" ? "welcome" : "add" }); });
+A.on("setup:go", ({ view, job }) => { if (job) void showJob(job); else { state.home = view === "welcome" ? "welcome" : "add"; go(addHome(state.home)); } });
 
 const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 // The running step's timer: only its text changes each second, never announced.
@@ -104,11 +107,11 @@ const addPanel = () => page("Add an agentbox", h("h1", null, "Add an agentbox"),
 
 function addUrlPanel() {
   const f = form("url");
-  return page("Connect by address", back({ kind: "add" }), h("h1", null, "Connect by address"),
+  return page("Connect by address", back(addHome(state.home)), h("h1", null, "Connect by address"),
     h("div", { class: "card" },
       h("div", { class: "field" }, h("label", { for: "url-url" }, "Portal address"), input("url", "url", { placeholder: "https://agentbox.your-tailnet.ts.net" })),
       h("div", { class: "field" }, h("label", { for: "url-name" }, "Name"), input("url", "name", { placeholder: "mumbai" }), h("span", { class: "hint" }, "Short, for the menu and the CLI's --profile.")),
-      f.tested ? h("div", { class: f.tested.ok ? "ok-box" : "warn-box" }, f.tested.ok ? `The portal answers (${f.tested.access ?? "access"} mode).` : f.tested.error) : null,
+      f.tested ? h("div", { class: f.tested.ok ? "ok-box" : "warn-box", role: "status" }, f.tested.ok ? `The portal answers (${f.tested.access ?? "access"} mode).` : f.tested.error) : null,
       h("div", { class: "row" },
         h("button", { class: "btn", disabled: state.busy || undefined, onclick: () => act(async () => { f.tested = await A.boxes.test(f.url ?? ""); }) }, "Test"),
         h("button", { class: "btn primary", disabled: state.busy || undefined, onclick: () => act(async () => {
@@ -131,7 +134,7 @@ function gcpPanel(mode) {
   const key = `gcp-${mode}`;
   const f = form(key);
   const title = mode === "create" ? "Create a new agentbox" : "A VM on Google Cloud";
-  if (!state.cloud) { void loadCloud(); return page(title, back({ kind: "add" }), h("h1", null, title), h("p", { class: "hint" }, h("span", { class: "spin" }), " Looking for gcloud…")); }
+  if (!state.cloud) { void loadCloud(); return page(title, back(addHome(state.home)), h("h1", null, title), h("p", { class: "hint" }, h("span", { class: "spin" }), " Looking for gcloud…")); }
   const c = state.cloud;
   const here = { kind: "add-gcp", mode };
   const signIn = h("div", { class: "card" },
@@ -171,7 +174,7 @@ function gcpPanel(mode) {
       return A.flow.connect(name, cloud);
     }) }, mode === "create" ? "Create and install" : "Connect"),
     mode === "existing" ? h("span", { class: "hint" }, "Reads its access settings over IAP SSH: a Tailscale or Cloudflare address, or else a tunnel.") : null);
-  return page(title, back({ kind: "add" }), h("h1", null, title),
+  return page(title, back(addHome(state.home)), h("h1", null, title),
     h("p", { class: "lede" }, mode === "create" ? "Everything the README's terminal steps did: the VM, the install, then the setup guide in a window here." : "Uses your gcloud sign-in; nothing is opened on the VM."),
     signIn, where, run);
 }
@@ -210,7 +213,7 @@ function jobPanel() {
         h("button", { class: "btn", onclick: () => startJob(() => A.flow.guide(m.box, m.cloud)) }, "Open the guide again"))) : null,
     j.state === "done" && j.kind === "connect" ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => act(() => A.setup.open(m.box)) }, `Open “${m.box}”`)) : null,
     j.state === "done" && j.kind === "update" ? h("div", { class: "row" }, h("span", null, `“${m.box}” is up to date.`), h("button", { class: "btn", onclick: () => window.close() }, "Close")) : null,
-    j.state === "done" && j.kind === "login" ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => { state.cloud = null; const b = state.back; if (b?.kind === "retry") void startJob(b.run); else go(b ?? { kind: "add" }); } }, "Continue")) : null,
+    j.state === "done" && j.kind === "login" ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => { state.cloud = null; const b = state.back; if (b?.kind === "retry") void startJob(b.run); else go(b ?? addHome(state.home)); } }, "Continue")) : null,
     h("details", { class: "output", open: state.outputOpen || undefined, ontoggle: (e) => { state.outputOpen = e.target.open; } }, h("summary", null, "Show output"), log));
 }
 
@@ -221,6 +224,11 @@ function render() {
   const v = state.view;
   app.replaceChildren(v.kind === "welcome" ? welcome() : v.kind === "add" ? addPanel() : v.kind === "add-url" ? addUrlPanel()
     : v.kind === "add-gcp" ? gcpPanel(v.mode) : v.kind === "job" ? jobPanel() : welcome());
+  // A new view: its heading takes focus (screen readers announce it, keyboard users start at the top).
+  const key = viewKey(v);
+  const heading = app.querySelector("h1");
+  if (heading) heading.tabIndex = -1;
+  if (key !== state.shownKey) { state.shownKey = key; heading?.focus(); return; }
   if (focused) {
     const el = document.getElementById(focused);
     if (el) { el.focus(); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ } }
@@ -231,11 +239,12 @@ function render() {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   const v = state.view.kind;
-  if (v === "add-url" || v === "add-gcp") go({ kind: "add" });
+  if (v === "add-url" || v === "add-gcp") go(addHome(state.home));
 });
 
 (async () => {
   const q = new URLSearchParams(location.search);
   if (q.get("job")) return showJob(q.get("job"));
-  go({ kind: q.get("view") === "add" ? "add" : "welcome" });
+  state.home = q.get("view") === "add" ? "add" : "welcome";
+  go(addHome(state.home));
 })();
