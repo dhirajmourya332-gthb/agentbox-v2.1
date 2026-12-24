@@ -3,6 +3,7 @@ import { api, type BenchStatus } from "../api.ts";
 import { useStore } from "../store.tsx";
 import { explain, ipcMessage } from "../deviceErrors.ts";
 import type { AgentboxDesktop, DeviceShare } from "../desktop.ts";
+import { runDeviceFlow, STAGE_TEXT, type Stage } from "../deviceFlow.ts";
 
 type Tone = "ok" | "warn" | "bad";
 
@@ -14,11 +15,16 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
   const [busy, setBusy] = useState(false);
   const [bench, setBench] = useState<BenchStatus | null>(null);
   const pending = useRef(false);
+  // Switching on: set up on the agentbox → connect this computer → test. `stage` is the one running.
+  const [stage, setStage] = useState<Stage | null>(null);
+  const [failed, setFailed] = useState<{ stage: Stage; message: string } | null>(null);
+  const toggle = useRef<HTMLInputElement>(null);
+  const watchers = useRef(new Set<(s: DeviceShare) => void>());
 
   useEffect(() => {
     let live = true;
     app.devices.status().then((s) => live && setSt(s), (e) => live && setError(ipcMessage(e)));
-    const off = app.devices.onChange((s) => { if (live) { setSt(s); setError(null); } });
+    const off = app.devices.onChange((s) => { if (live) { setSt(s); setError(null); watchers.current.forEach((f) => f(s)); } });
     return () => { live = false; off(); };
   }, [app]);
 
@@ -27,33 +33,51 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
   useEffect(() => { if (st?.state === "connected") loadBench(); }, [st?.state, st?.devices]);
   useEffect(() => onEvent((e: any) => { if (e.type === "bench.status") setBench(e.status); }), [onEvent]);
 
-  async function change(on: boolean) {
+  // Resolves once the app's bridge is connected; rejects when it can't be (or after 30 s).
+  const waitConnected = (first: DeviceShare) => new Promise<void>((resolve, reject) => {
+    const end = (f: () => void) => { clearTimeout(timer); watchers.current.delete(check); f(); };
+    const check = (s: DeviceShare) => {
+      if (s.state === "connected") end(resolve);
+      else if (s.state === "off") end(() => reject(new Error("Sharing was switched off")));
+      else if (s.state === "error" && !explain(s.detail)?.retrying) end(() => reject(new Error(s.detail ?? "it didn't say why")));
+    };
+    const timer = setTimeout(() => end(() => reject(new Error("no answer from the agentbox in 30 seconds"))), 30_000);
+    watchers.current.add(check);
+    check(first);
+  });
+  async function start(from: Stage) {
     if (pending.current) return; // ignored until the change settles
-    pending.current = true; setBusy(true); setError(null);
-    try { setSt(await app.devices.set(on)); }
-    catch (e: any) { setError(`Couldn't change device sharing: ${ipcMessage(e)}`); }
-    finally { pending.current = false; setBusy(false); }
+    pending.current = true; setBusy(true); setError(null); setFailed(null);
+    try {
+      const r = await runDeviceFlow({
+        isSetUp: () => api.benchStatus().then((b) => b.enabled && b.token), enable: () => api.benchEnable(), share: (on) => app.devices.set(on), waitConnected, test: () => api.benchTest(),
+      }, setStage, from);
+      if (r.ok === false) setFailed({ stage: r.stage, message: r.message });
+      setSt(await app.devices.status());
+    } finally { pending.current = false; setBusy(false); setStage(null); }
   }
-  async function retry() {
+  async function change(on: boolean) {
+    if (on) return start("setup");
     if (pending.current) return;
-    pending.current = true; setBusy(true); setError(null);
-    try { await app.devices.set(false); setSt(await app.devices.set(true)); }
+    pending.current = true; setBusy(true); setError(null); setFailed(null);
+    try { setSt(await app.devices.set(false)); }
     catch (e: any) { setError(`Couldn't change device sharing: ${ipcMessage(e)}`); }
     finally { pending.current = false; setBusy(false); }
   }
 
   const state = st?.state ?? "off";
-  const on = state !== "off";
+  const on = state !== "off" || !!stage || !!failed; // a failure leaves it on until the owner turns it off
   const why = state === "error" || state === "reconnecting" ? explain(st?.detail ?? null) : null;
   // An unreachable agentbox retries by itself: shown as reconnecting, not as an error.
   const view = state === "error" && why?.retrying ? "reconnecting" : state;
   const devices = bench?.connected ? bench.devices : [];
 
   let line: { tone: Tone; text: string } | null = null;
-  if (view === "starting") line = { tone: "warn", text: "Connecting…" };
+  if (stage) line = { tone: "warn", text: STAGE_TEXT[stage] };
+  else if (failed) line = { tone: "bad", text: "Couldn't share devices." };
+  else if (view === "starting" || view === "waiting") line = { tone: "warn", text: "Connecting…" };
   else if (view === "reconnecting") line = { tone: "warn", text: "Connection lost. Reconnecting…" };
-  else if (view === "connected") line = { tone: "ok", text: devices.length ? `On · sharing ${devices.length} device${devices.length === 1 ? "" : "s"}` : "On · no USB devices found. Plug one in and it shows up here." };
-  else if (view === "waiting") line = { tone: "warn", text: "Waiting for the Device bridge integration, which is off on this agentbox." };
+  else if (view === "connected") line = { tone: "ok", text: `On · ${devices.length ? `sharing ${devices.length} device${devices.length === 1 ? "" : "s"}` : "no USB devices found. Plug one in and it shows up here."}` };
   else if (view === "error") line = { tone: "bad", text: "Couldn't share devices." };
 
   return (
@@ -63,7 +87,7 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <label htmlFor="s-devices" style={{ fontWeight: 500, display: "flex", gap: 8, alignItems: "center" }}>
             {/* Not disabled while a change is pending (focus would jump); changes are ignored until it settles. */}
-            <input id="s-devices" type="checkbox" aria-describedby="s-devices-help" checked={on} disabled={!st}
+            <input id="s-devices" ref={toggle} type="checkbox" aria-describedby="s-devices-help" checked={on} disabled={!st}
               onChange={(e) => { if (!busy) void change(e.target.checked); }} />
             Let agents use this computer's USB devices
           </label>
@@ -77,22 +101,26 @@ export function DevicesSection({ app }: { app: AgentboxDesktop }) {
             <div className="bench-line">
               <span className={`dot ${line.tone}`} aria-hidden="true" />
               <span>{line.text}</span>
-              {view === "waiting" && <a href="#/integrations">Turn it on in Integrations</a>}
             </div>
           )}
         </div>
-        {view === "connected" && devices.length > 0 && (
+        {view === "connected" && !failed && devices.length > 0 && (
           <ul className="bench-devices">
             {devices.map((d) => (
               <li key={d.id}><code>{d.id}</code> <span className="hint">{d.description}{d.vid ? ` · ${d.vid}:${d.pid}` : ""}</span> <code className="hint">{d.dev ?? d.url}</code>{d.in_use && <span className="tag">in use</span>}</li>
             ))}
           </ul>
         )}
-        {view === "error" && (
+        {failed && !stage && (
+          <div className="error-box" role="alert">
+            {failed.message}
+            <div><button className="btn sm" onClick={() => { toggle.current?.focus(); void start(failed.stage); }}>Try again</button></div>
+          </div>
+        )}
+        {view === "error" && !failed && !stage && (
           <div className="error-box" role="alert">
             {why ? why.text : `Couldn't share devices${st?.detail ? `: ${st.detail}` : "."}`}
-            {why?.link && <> <a href="#/integrations">Open Integrations</a></>}
-            <div><button className="btn sm" onClick={retry}>Try again</button></div>
+            <div><button className="btn sm" onClick={() => { toggle.current?.focus(); void start("setup"); }}>Try again</button></div>
           </div>
         )}
         {error && <div className="error-box" role="alert">{error}</div>}
