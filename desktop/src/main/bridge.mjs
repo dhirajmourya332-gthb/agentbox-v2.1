@@ -54,17 +54,27 @@ export function deviceId(portPath, platform = process.platform) {
 const hex4 = (v) => String(v ?? "").toLowerCase().padStart(4, "0");
 
 /**
- * What this computer would share: every serial port serialport lists (macOS's tty.* twins skipped), the
- * simulators in `extra_devices`, and the loopback test port. `deps.listPorts` is serialport's SerialPort.list.
+ * What this computer would share: every serial port serialport lists, the simulators in `extra_devices`,
+ * and the loopback test port. `deps.listPorts` is serialport's SerialPort.list. On macOS serialport lists
+ * each port once, by its dial-in path (/dev/tty.X); we open the call-out twin (/dev/cu.X), which doesn't
+ * wait for carrier detect. `deps.exists` says whether a path is on disk (a tty.X with no cu.X stays as is).
  */
 export async function listDevices(cfg, deps = {}) {
   const platform = deps.platform ?? process.platform;
+  const exists = deps.exists ?? fs.existsSync;
   const out = [];
+  const seen = new Set();
   if (cfg.serial) {
     for (const p of deps.listPorts ? await deps.listPorts() : []) {
-      if (platform === "darwin" && p.path.split("/").pop().startsWith("tty.")) continue; // macOS lists each port twice; cu.* is the one to open
-      const id = deviceId(p.path, platform);
-      out.push({ id, kind: "serial", path: p.path, description: p.friendlyName || [p.manufacturer, p.vendorId && `${hex4(p.vendorId)}:${hex4(p.productId)}`].filter(Boolean).join(" ") || id,
+      let portPath = p.path;
+      if (platform === "darwin") {
+        const m = /^(.*\/)tty\.([^/]+)$/.exec(portPath);
+        if (m && exists(`${m[1]}cu.${m[2]}`)) portPath = `${m[1]}cu.${m[2]}`;
+      }
+      if (seen.has(portPath)) continue; // a serialport that lists both twins: one entry
+      seen.add(portPath);
+      const id = deviceId(portPath, platform);
+      out.push({ id, kind: "serial", path: portPath, description: p.friendlyName || [p.manufacturer, p.vendorId && `${hex4(p.vendorId)}:${hex4(p.productId)}`].filter(Boolean).join(" ") || id,
         manufacturer: p.manufacturer ?? "", vid: p.vendorId ? hex4(p.vendorId) : "", pid: p.vendorId ? hex4(p.productId) : "", serial_number: p.serialNumber ?? "" });
     }
   }
