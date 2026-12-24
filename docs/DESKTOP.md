@@ -1,14 +1,21 @@
 # The desktop app
 
 `desktop/`: an Electron app for macOS, Windows and Linux. It does what needed a terminal on your
-computer before, and keeps your agentboxes in one window:
+computer before, and keeps your agentboxes in one window. **The window is the portal**, edge to edge
+under a standard title bar (`<box> — agentbox`); what the app adds lives in the native menus, the tray
+and one small Setup window:
 
-- **Your agentboxes**, each one's portal in the window. The list is the `agentbox` CLI's profiles
-  (`~/.config/agentbox/profiles.json`), so the app and the CLI share it.
-- **Device bridge on/off** (docs/BENCH.md) in the toolbar and the tray. No installer script and no
-  terminal: the app fetches the bridge's settings and script from the portal, runs it with Python,
-  and shows what it shares. Bridges that were on come back on when the app starts.
-- **Create a new agentbox on Google Cloud** from buttons: the VM (Ubuntu 24.04, shielded, no open
+- **Your agentboxes**, each one's portal in the window; switch with the **Agentboxes** menu (⌘1–9 /
+  Ctrl+1–9) or the tray. The list is the `agentbox` CLI's profiles
+  (`~/.config/agentbox/profiles.json`), so the app and the CLI share it. Agentboxes menu: Add (⌘N),
+  Open in Browser, and for Google Cloud boxes Update, Reconnect, Open Setup Guide; Remove… confirms
+  in a native dialog.
+- **Device bridge on/off** (docs/BENCH.md) is the portal's Settings page (inside the app only); the
+  tray keeps "Stop sharing devices" while any box shares. Bridges that were on come back on when the
+  app starts.
+- **Open at Login** and **Notifications** are checkboxes in the app menu (File on Windows/Linux);
+  **About agentbox** shows the version, platform and where the profiles are.
+- **Create a new agentbox on Google Cloud** from the Setup window (first run, or Add): the VM (Ubuntu 24.04, shielded, no open
   ports: SSH only from IAP's range), the install, then the **setup guide in a window** (its one-time
   link through an SSH forward over IAP). When the guide finishes, **Connect** reads the address it set
   up (Tailscale or Cloudflare) and adds the agentbox.
@@ -47,7 +54,8 @@ asks too. Signing needs an Apple Developer ID / a Windows code-signing certifica
 ## How it's built (and kept safe)
 
 ```
-src/main/main.mjs      window, tray, IPC (only from the app's own page), launch at login
+src/main/main.mjs      window, Setup window, tray, IPC (only from the app's own pages), launch at login
+src/main/menu.mjs      the menu bar, tray and dialogs as plain data (tested)
 src/main/views.mjs     portals in locked-down views; the setup guide's window
 src/main/store.mjs     profiles (shared with the CLI) and the app's settings
 src/main/tunnels.mjs   SSH forwards over IAP (and the CLI's Lima forward), kept up
@@ -57,8 +65,9 @@ src/main/flows.mjs     create / guide / connect / update, as jobs with steps and
 src/main/jobs.mjs      jobs
 src/main/notify.mjs    "needs you" notifications
 src/main/env.mjs       the computer: PATH (apps opened from the Dock don't get the shell's), finding and running programs on any OS
-src/preload/preload.cjs  the app page's API
-src/renderer/          the app's page (sidebar, toolbar, panels); plain JS, no build step
+src/preload/preload.cjs  the app pages' API
+src/renderer/          the app's own pages: status.js (loading / tunnel / "couldn't open", under the portal) and
+                       setup.js (the Setup window); plain JS, no build step
 ```
 
 - **A portal gets none of the app's powers.** It's a web page from the agentbox, shown in a
