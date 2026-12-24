@@ -12,7 +12,8 @@ and one small Setup window:
   in a native dialog.
 - **Device bridge on/off** (docs/BENCH.md) is the portal's Settings page (inside the app only); the
   tray keeps "Stop sharing devices" while any box shares. Bridges that were on come back on when the
-  app starts.
+  app starts. The bridge runs inside the app in Node (the `serialport` module): **no Python** and no
+  installer script.
 - **Open at Login** and **Notifications** are checkboxes in the app menu (File on Windows/Linux);
   **About agentbox** shows the version, platform and where the profiles are.
 - **Create a new agentbox on Google Cloud** from the Setup window (first run, or Add): the VM (Ubuntu 24.04, shielded, no open
