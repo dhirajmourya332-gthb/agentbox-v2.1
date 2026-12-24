@@ -19,11 +19,13 @@ function lockDown(contents, origin) {
     if (/^https?:/.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  contents.on("will-navigate", (e, url) => {
+  const keepInside = (e, url) => {
     try { if (new URL(url).origin === origin) return; } catch { /* not a URL */ }
     e.preventDefault();
     if (/^https?:/.test(url)) void shell.openExternal(url);
-  });
+  };
+  contents.on("will-navigate", keepInside);
+  contents.on("will-redirect", keepInside);
   contents.on("will-attach-webview", (e) => e.preventDefault());
 }
 

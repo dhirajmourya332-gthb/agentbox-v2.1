@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
 import { fixPath, isMac, isWin } from "./env.mjs";
 import * as store from "./store.mjs";
 import * as gcloud from "./gcloud.mjs";
@@ -161,6 +161,19 @@ registerPortalApi({
   viewOf: portalContents,
   bridgeEvents,
   getStatus: (name) => bridgeStatus(name),
+  // First time on for this agentbox: ask, natively (the page can't fake or skip it); Allow is remembered per agentbox + address.
+  consent: async (box) => {
+    const origin = new URL(box.url).origin;
+    if (store.settings().deviceConsent?.[box.name] === origin) return true;
+    const { response } = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+      type: "question", buttons: ["Allow", "Cancel"], defaultId: 1, cancelId: 1, noLink: true,
+      message: `Let agents on “${box.name}” use this computer's USB devices?`,
+      detail: "They can read and write to boards and serial devices plugged into this computer while sharing is on. You can switch it off in Settings at any time.",
+    });
+    if (response !== 0) return false;
+    store.updateSettings({ deviceConsent: { ...store.settings().deviceConsent, [box.name]: origin } });
+    return true;
+  },
   setDevices: async (box, on) => {
     store.updateSettings({ bridges: { ...store.settings().bridges, [box.name]: on } });
     return on ? startBridge(box, fetcherFor(box)) : stopBridge(box.name);

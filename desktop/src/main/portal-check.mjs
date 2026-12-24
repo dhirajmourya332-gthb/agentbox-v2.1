@@ -17,3 +17,9 @@ export function boxForEvent(event, owner) {
   return box;
 }
 
+
+/** All the portal ever gets of a bridge status: no log lines, no extra fields. */
+export function pub(st) {
+  const { state = "off", detail = "", devices = [] } = st ?? {};
+  return { state, detail, devices: Array.isArray(devices) ? devices : [] };
+}

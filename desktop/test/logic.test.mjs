@@ -97,7 +97,7 @@ test("flows: the install command, the guide's link, the access settings", () => 
 
 // --- the portal's device API: who may call it ---
 // (the sender check lives in portal-check.mjs, apart from Electron.)
-const { boxForEvent } = await import("../src/main/portal-check.mjs");
+const { boxForEvent, pub } = await import("../src/main/portal-check.mjs");
 
 test("portal API accepts only that agentbox's portal view, top frame, own origin", () => {
   const box = { name: "lab", url: "https://lab.example.com:8443" };
@@ -112,4 +112,16 @@ test("portal API accepts only that agentbox's portal view, top frame, own origin
   assert.equal(boxForEvent(ev({ senderFrame: null }), owner), null);
   const moved = { getURL: () => "https://evil.example.com/" };
   assert.equal(boxForEvent({ sender: moved, senderFrame: { url: "https://lab.example.com:8443/", parent: null } }, (c) => (c === moved ? box : null)), null, "view navigated away");
+});
+
+test("the portal only ever gets {state, detail, devices}", () => {
+  assert.deepEqual(pub({ state: "connected", detail: "ok", devices: ["a"], lines: ["token=secret"], pid: 1 }), { state: "connected", detail: "ok", devices: ["a"] });
+  assert.deepEqual(pub(undefined), { state: "off", detail: "", devices: [] });
+});
+
+test("two agentboxes can't share an origin", () => {
+  store.saveBox("one", { url: "https://same.example.com" });
+  assert.throws(() => store.saveBox("two", { url: "https://same.example.com/other" }), /"one" already uses/);
+  assert.doesNotThrow(() => store.saveBox("one", { url: "https://same.example.com" }), "re-saving itself is fine");
+  assert.doesNotThrow(() => store.saveBox("two", { url: "https://other.example.com" }));
 });
