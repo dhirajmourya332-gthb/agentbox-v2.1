@@ -114,3 +114,60 @@ test("a device keeps its port across reconnects", async () => {
   second.ws.close();
   await second.closed;
 });
+
+test("enable: connects the integration when it's off, once, and says why when it fails", async () => {
+  let calls = 0, tested = 0, result: any = { ok: true, tail: [], timedOut: false };
+  let release: () => void = () => {};
+  const app2 = Fastify();
+  registerBench(app2, {
+    tested: () => { tested++; },
+    connect: async () => {
+      calls++;
+      await new Promise<void>((r) => { release = r; });
+      if (result.ok) { writeConfig(true); fs.writeFileSync(path.join(tmp, "secrets", "bench.token"), TOKEN, { mode: 0o600 }); await wait(1100); } // (the real connect refreshes the module switches itself)
+      return result;
+    },
+  });
+  await app2.listen({ port: 0, host: "127.0.0.1" });
+  const url = `http://127.0.0.1:${(app2.server.address() as net.AddressInfo).port}/api/bench`;
+  const post = (p: string) => fetch(`${url}${p}`, { method: "POST" });
+  try {
+    // Already on with a token: nothing to run.
+    assert.deepEqual({ ...(await (await post("/enable")).json() as any), status: 0 }, { ok: true, already: true, status: 0 });
+    assert.equal(calls, 0);
+
+    // Off, no token: a failure names itself and carries the output's tail; a second call meanwhile is refused.
+    writeConfig(false); fs.rmSync(path.join(tmp, "secrets", "bench.token"));
+    await wait(1100);
+    result = { ok: false, tail: ["a", "b"], timedOut: false };
+    const failing = post("/enable");
+    await wait(100);
+    assert.equal((await post("/enable")).status, 409);
+    release();
+    const bad = await failing;
+    assert.equal(bad.status, 500);
+    assert.deepEqual(((await bad.json()) as any).tail, ["a", "b"]);
+
+    // Off again: connect runs, the module is on with a token afterwards.
+    result = { ok: true, tail: [], timedOut: false };
+    const good = post("/enable");
+    await wait(100);
+    release();
+    const r = await (await good).json() as any;
+    assert.equal(r.ok, true);
+    assert.equal(r.already, false);
+    assert.equal(r.status.token, true);
+    assert.equal(calls, 2);
+
+    // A passing test tells the catalog to refresh.
+    const t = await (await post("/test")).json() as any;
+    assert.equal(t.ok, false); // no bridge connected in this block
+    assert.equal(tested, 0);
+  } finally { await app2.close(); }
+});
+
+test("enable: without a connect hook it's refused, not run", async () => {
+  writeConfig(false); fs.rmSync(path.join(tmp, "secrets", "bench.token"), { force: true });
+  await wait(1100);
+  assert.equal((await fetch(`http://${base}/api/bench/enable`, { method: "POST" })).status, 501);
+});

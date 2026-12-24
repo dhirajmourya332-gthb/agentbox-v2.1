@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type BenchStatus, type Integration, type SettingValue } from "../api.ts";
 import { desktop } from "../desktop.ts";
 import { useStore } from "../store.tsx";
@@ -98,8 +98,10 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
       )}
       {!it.available && <div className="hint">Coming soon: listed so you know it's planned; it can't be connected yet.</div>}
       {it.available && it.state === "error" && it.last?.ok === false && it.last.error && <div className="hint">Last {it.last.action}: {it.last.error}</div>}
-      {it.available && it.gates.length > 0 && <div className="hint">Waiting for you: {it.gates.map((g) => g.title).join("; ")}</div>}
-      {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel />}
+      {it.available && it.gates.length > 0 && <div className="hint">{it.id === "bench" && desktop()
+        ? <>Waiting for you: turn on <a href="#/settings">Settings → Devices on this computer</a> in this app. It does the rest.</>
+        : <>Waiting for you: {it.gates.map((g) => g.title).join("; ")}</>}</div>}
+      {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel onBridge={onChange} />}
       {it.id === "teams" && <TeamsPanel it={it} st={teams.st} subs={teams.subs} error={teams.error} h={teams.health} />}
       {it.available && <RoleChips it={it} onChange={onChange} />}
       {it.id === "teams" && it.available && <div className="hint">Agents listed here can read your Teams chats and post as you.</div>}
@@ -123,7 +125,7 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
 }
 
 /** Device bridge: download the bridge, see what it shares right now, run the connectivity test. */
-function BenchPanel() {
+function BenchPanel({ onBridge }: { onBridge: () => void }) {
   const { onEvent } = useStore();
   const [st, setSt] = useState<BenchStatus | null>(null);
   const [test, setTest] = useState<{ ok: boolean; steps: { name: string; ok: boolean; detail: string }[] } | null>(null);
@@ -131,7 +133,15 @@ function BenchPanel() {
   const [error, setError] = useState<string | null>(null);
   const inApp = !!desktop();
   useEffect(() => { api.benchStatus().then(setSt).catch((e) => setError(e.message)); }, []);
-  useEffect(() => onEvent((e: any) => { if (e.type === "bench.status") setSt(e.status); }), [onEvent]);
+  // The step "Run the bridge on your computer" is done by the bridge connecting: reload the card when that changes.
+  const was = useRef<boolean | null>(null);
+  useEffect(() => onEvent((e: any) => {
+    if (e.type !== "bench.status") return;
+    setSt(e.status);
+    if (was.current !== null && was.current !== e.status.connected) onBridge();
+    was.current = e.status.connected;
+  }), [onEvent, onBridge]);
+  useEffect(() => { if (st && was.current === null) was.current = st.connected; }, [st]);
   const run = async () => {
     setBusy(true); setError(null);
     try { const r = await api.benchTest(); setTest(r); setSt(r.status); } catch (e: any) { setError(e.message); }

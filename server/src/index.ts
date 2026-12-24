@@ -45,7 +45,7 @@ import { registerBench } from "./bench.ts";
 import { listAttention, markAllSeen, markAnswered, markRoomSeen, markSeen, onAttention, startAttention } from "./attention.ts";
 import { config, enabled, ports, publicConfig } from "./config.ts";
 import { ensureSetupRole } from "./setup.ts";
-import { mappedIntegrations, refreshIntegrations } from "./integrations.ts";
+import { integrationAction, mappedIntegrations, refreshIntegrations } from "./integrations.ts";
 import { registerIntegrationRoutes } from "./integrationRoutes.ts";
 import { startSudoSweeper } from "./sudo.ts";
 import { registerSetupRoutes, startSetupWorkspace } from "./setupRoutes.ts";
@@ -647,7 +647,7 @@ app.post("/api/hosting/:id/stop", async (req) => {
 });
 
 // --- device bridge (bench.ts): checked per request, so connecting/disconnecting needs no restart ---
-registerBench(app);
+registerBench(app, { connect: () => integrationAction("connect", "bench"), tested: () => { refreshIntegrations(0).catch(() => {}); } });
 
 // --- paired phones (portal only; refused for anything that came through the gateway) ---
 // Without the mobile module none of /api/devices* exists (404) and Tailscale is never polled.

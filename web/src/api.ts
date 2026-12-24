@@ -629,6 +629,8 @@ export const api = {
   cancelTeamsSubscription: (id: string) => call<{ ok: boolean }>("DELETE", `/api/teams/subscriptions/${id}`),
   teamsMessages: (limit = 20) => call<{ messages: TeamsMessage[] }>("GET", `/api/teams/messages?limit=${limit}`),
   benchStatus: () => call<BenchStatus>("GET", "/api/bench/status"),
+  /** Connects the Device bridge integration on the agentbox when it isn't connected yet (the desktop app's switch). */
+  benchEnable: () => call<{ ok: boolean; already: boolean; status: BenchStatus }>("POST", "/api/bench/enable", {}),
   benchTest: () => call<{ ok: boolean; steps: { name: string; ok: boolean; detail: string }[]; status: BenchStatus }>("POST", "/api/bench/test", {}),
   integrationTask: (id: string, action: "connect" | "reconnect" | "disconnect") =>
     call<{ instance_id: string; created: boolean }>("POST", `/api/integrations/${id}/task`, { action }),
