@@ -6,8 +6,8 @@ computer before, and keeps your agentboxes in one window:
 - **Your agentboxes**, each one's portal in the window. The list is the `agentbox` CLI's profiles
   (`~/.config/agentbox/profiles.json`), so the app and the CLI share it.
 - **Device bridge on/off** (docs/BENCH.md) in the toolbar and the tray. No installer script and no
-  terminal: the app fetches the bridge's settings and script from the portal, runs it with Python,
-  and shows what it shares. Bridges that were on come back on when the app starts.
+  terminal and **no Python**: the app fetches the bridge's settings from the portal, runs the bridge
+  itself (Node, with the `serialport` module) and shows what it shares. Bridges that were on come back on when the app starts.
 - **Create a new agentbox on Google Cloud** from buttons: the VM (Ubuntu 24.04, shielded, no open
   ports: SSH only from IAP's range), the install, then the **setup guide in a window** (its one-time
   link through an SSH forward over IAP). When the guide finishes, **Connect** reads the address it set
@@ -42,7 +42,7 @@ asks too. Signing needs an Apple Developer ID / a Windows code-signing certifica
 |---|---|
 | Agentboxes in Tailscale mode | this computer on your tailnet (as for the browser) |
 | Google Cloud: create, connect, update, tunnels | the Google Cloud CLI (`gcloud`); **Sign in** in the app runs `gcloud auth login` in your browser |
-| The device bridge | Python 3.9+ (the bridge makes its own venv with pyserial and websockets) |
+| The device bridge | nothing: it is built into the app (plus your board's USB driver, as for any serial tool) |
 
 ## How it's built (and kept safe)
 
@@ -51,7 +51,9 @@ src/main/main.mjs      window, tray, IPC (only from the app's own page), launch 
 src/main/views.mjs     portals in locked-down views; the setup guide's window
 src/main/store.mjs     profiles (shared with the CLI) and the app's settings
 src/main/tunnels.mjs   SSH forwards over IAP (and the CLI's Lima forward), kept up
-src/main/bridge.mjs    the device bridge: settings and script from the portal, run with Python
+src/main/bridge.mjs    the device bridge in Node: settings from the portal, the bench protocol, plug/unplug, reconnects
+src/main/rfc2217.mjs   RFC 2217 server (what pyserial's PortManager does): baud, framing, DTR/RTS, break, purge, 0xFF escaping
+src/main/ports.mjs     the device behind a session: USB serial (serialport), loop://, socket:// simulators
 src/main/gcloud.mjs    gcloud: status, sign-in, VMs, IAP SSH, forwards, the create steps
 src/main/flows.mjs     create / guide / connect / update, as jobs with steps and a live log
 src/main/jobs.mjs      jobs
@@ -66,7 +68,7 @@ src/renderer/          the app's page (sidebar, toolbar, panels); plain JS, no b
   navigate away from its own address (other links open in your browser). Only the microphone
   (voice), the clipboard, fullscreen and notifications are allowed, for its own origin.
 - **Only the app's own page talks to the main process**, through a fixed list of calls; the main
-  process checks the sender is that page. Everything privileged (gcloud, ssh, Python) runs only when
+  process checks the sender is that page. Everything privileged (gcloud, ssh, the bridge) runs only when
   you click something there, with arguments it checks (VM names, zones, project ids, ports, the
   repository URL). Programs run without a shell on macOS/Linux; Windows `.cmd` files (gcloud)
   go through the shell with quoted arguments.
@@ -78,8 +80,16 @@ src/renderer/          the app's page (sidebar, toolbar, panels); plain JS, no b
 ## The portal side
 
 `GET /api/bench/config`: the bridge's settings as JSON (the same as the installer's), for the app.
-Older agentboxes without it work too: the app reads the settings from the installer instead. The
-bridge script honours `AGENTBOX_BENCH_HOME`, so the app keeps one folder (and token) per agentbox.
+Older agentboxes without it work too: the app reads the settings from the installer instead. The app
+keeps one folder (and token) per agentbox (`bench/<agentbox>/config.json`, 0600). The Python bridge
+(`agentbox-bench.py`) stays for the installer and terminal users; the app doesn't use it.
+
+## Packaging the USB module
+
+`serialport` ships N-API prebuilds for macOS (arm64 and x64 in one), Windows and Linux, so nothing is
+compiled at build time (`npmRebuild: false`) and the same build works for every Electron version.
+`asarUnpack` keeps the prebuilds outside `app.asar` (a native module can't load from inside it).
+On Linux the user needs access to the serial port (the `dialout`/`uucp` group).
 
 ## Not yet
 

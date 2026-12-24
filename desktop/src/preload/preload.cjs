@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld("agentbox", {
   info: call("app:info"),
   boxes: { list: call("boxes:list"), save: call("boxes:save"), remove: call("boxes:remove"), setDefault: call("boxes:default"), test: call("boxes:test") },
   portal: { show: call("portal:show"), resize: call("portal:resize"), hide: call("portal:hide"), reload: call("portal:reload"), external: call("portal:external") },
-  bridge: { set: call("bridge:set"), python: call("bridge:python") },
+  bridge: { set: call("bridge:set") },
   cloud: { status: call("cloud:status"), login: call("cloud:login"), projects: call("cloud:projects"), instances: call("cloud:instances"), defaults: call("cloud:defaults") },
   flow: { create: call("flow:create"), guide: call("flow:guide"), connect: call("flow:connect"), update: call("flow:update") },
   jobs: { list: call("jobs:list"), get: call("jobs:get"), cancel: call("jobs:cancel") },

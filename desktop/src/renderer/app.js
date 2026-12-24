@@ -9,7 +9,7 @@ const state = {
   info: { platform: "" }, boxes: [], jobs: [], settings: {}, attention: 0,
   view: { kind: "loading" }, portalShown: null, portalError: {}, busy: false, error: null,
   forms: {}, // per view: what's typed so far
-  cloud: null, projects: [], instances: [], defaults: { zones: [], vm: {} }, jobLines: {}, python: undefined,
+  cloud: null, projects: [], instances: [], defaults: { zones: [], vm: {} }, jobLines: {},
 };
 
 // --- a tiny DOM helper -----------------------------------------------------------------------------
@@ -282,14 +282,12 @@ function boxPanel(b) {
   if (!b) return panel(h("p", null, "That agentbox is gone."));
   const f = form(`box-${b.name}`);
   const s = b.bridge ?? { state: "off" };
-  if (state.python === undefined) { state.python = null; A.bridge.python().then((p) => { state.python = p || false; render(); }); }
   return panel(
     h("div", { class: "row" }, h("button", { class: "btn sm ghost", onclick: () => openBox(b.name) }, "← Portal"), h("h1", null, b.name)),
     h("div", { class: "card" },
       h("h2", null, "Device bridge"),
       h("p", { class: "hint" }, "Shares USB serial devices on this computer (ESP32, Arduino…) with the agents, as /dev/bench/<id> on the VM. The agentbox's Device bridge integration must be connected; what's shared is set there and on this computer."),
       bridgeSwitch(b),
-      state.python === false ? h("div", { class: "warn-box" }, "It needs Python 3.9 or newer on this computer (python.org).") : state.python ? h("span", { class: "hint" }, `Python ${state.python.version}`) : null,
       s.devices?.length ? h("p", null, "Sharing: ", s.devices.join(", ")) : null,
       s.lines?.length ? h("pre", { class: "log short" }, s.lines.join("\n")) : null),
     h("div", { class: "card" },

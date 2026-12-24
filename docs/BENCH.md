@@ -5,14 +5,14 @@ Arduino boards) without opening anything on that computer.
 
 ```
 agent on the VM ── /dev/bench/<id> ──▶ agentbox-bench-tty (CUSE) ── rfc2217://127.0.0.1:<port> ──▶ portal (bench.ts)
-      ══ WebSocket (the bridge dials OUT) ══▶ agentbox-bench.py ──▶ USB board (owner's computer)
+      ══ WebSocket (the bridge dials OUT) ══▶ the bridge ──▶ USB board (owner's computer)
 ```
 
 ## Pieces
 | Piece | Where |
 |---|---|
 | The integration (Integrations → **Connectivity** → Device bridge) | `setup/modules/bench/` (token, pyserial, steps, agents' instructions) |
-| The bridge the owner runs | `setup/modules/bench/bridge/agentbox-bench.py` (Python 3.9+, makes its own venv with pyserial + websockets) |
+| The bridge the owner runs | **Desktop app**: `desktop/src/main/bridge.mjs` (+ `rfc2217.mjs`, `ports.mjs`), in Node with `serialport`: no Python, nothing to install (docs/DESKTOP.md). **Terminal / installer**: `setup/modules/bench/bridge/agentbox-bench.py` (Python 3.9+, makes its own venv with pyserial + websockets). Same protocol and safety rules; the portal can't tell them apart |
 | The portal side | `server/src/bench.ts`: `/api/bench/{connect,status,test,install.sh,bridge.py}` |
 | Real-looking ports `/dev/ttyBENCH<n>`, `/dev/bench/<id>` | `setup/modules/bench/bin/agentbox-bench-tty` + `units/agentbox-bench-tty.service`: a userspace character device per shared device through the kernel's CUSE module (no kernel code). Termios, baud, DTR/RTS, flush, break, select/poll, O_NONBLOCK and VMIN/VTIME behave as on a tty, so avrdude, arduino-cli, PlatformIO, esptool and screen work unmodified. Follows plug/unplug every 2 s; the nodes belong to the agent user. |
 | Arduino Uno/Nano uploads over a slow link | `setup/modules/bench/bin/agentbox-avr-upload` (STK500v1 over pyserial; avrdude can't open `rfc2217://`), installed on the VM by the integration; test: `setup/modules/bench/test/test_avr_upload.py` |
@@ -45,7 +45,11 @@ JSON text frames for control; binary frames `[u32 channel][bytes]` for data.
   `open {channel, device}`, `close {channel}`, `ping {nonce}` (every 15 s; silent 60 s → dropped).
 - Each agent connection to a device's local port is one channel. The bridge runs pyserial's RFC 2217
   `PortManager` next to the real port, so baud rate, DTR/RTS (esptool's reset into the bootloader) and
-  `0xFF` escaping work end to end; the portal only relays bytes.
+  `0xFF` escaping work end to end; the portal only relays bytes. The Node bridge implements the same
+  server itself (`rfc2217.mjs`). `serialport` can't change data bits, parity or stop bits on an open
+  port, so the Node bridge reopens the port for those (baud rate and DTR/RTS/break change live).
+  Devices it shares: USB serial ports with a vendor id, `loop://` and `socket://host:port`
+  (`extra_devices`); other pyserial URL schemes are Python-bridge only.
 - Ports: `ports.bench` (default 7740) and the next 39; a device keeps its port across reconnects
   (`<data>/bench-ports.json`).
 
@@ -77,5 +81,7 @@ owner's screen with an agent, other device classes. Each gets its own setting on
 
 ## Testing
 - `npm run test:bench` (server): off/on, token refusal, device ports, a 256-byte relay, stable ports.
+- `cd desktop && npm test`: the Node bridge's RFC 2217 framing, negotiation and escaping, the device
+  allowlist, and a whole session (devices, plug/unplug, open, echo, refusals) against a fake portal.
 - End to end (no board needed): connect the integration, run the installer and the bridge, then
   `agentbox api -X POST /bench/test` on the VM (round trip + an RFC 2217 echo through `loopback`).

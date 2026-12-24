@@ -8,7 +8,7 @@ import * as store from "./store.mjs";
 import * as gcloud from "./gcloud.mjs";
 import * as tunnels from "./tunnels.mjs";
 import * as flows from "./flows.mjs";
-import { bridgeEvents, bridgeStatus, findPython, initBridges, startBridge, stopAllBridges, stopBridge } from "./bridge.mjs";
+import { bridgeEvents, bridgeStatus, initBridges, startBridge, stopAllBridges, stopBridge } from "./bridge.mjs";
 import { cancelJob, getJob, jobEvents, listJobs, runJob } from "./jobs.mjs";
 import { boxSession, closePortal, hidePortal, initViews, reloadPortal, resizePortal, showGuide, showPortal, shownPortal } from "./views.mjs";
 import { startNotifier } from "./notify.mjs";
@@ -152,7 +152,6 @@ handle("bridge:set", async (name, on) => {
   store.updateSettings({ bridges: { ...s.bridges, [name]: !!on } });
   return on ? startBridge(box, fetcherFor(box)) : stopBridge(name);
 });
-handle("bridge:python", async () => findPython());
 
 handle("cloud:status", () => gcloud.status());
 handle("cloud:login", () => runJob("login", "Sign in to Google Cloud", {}, async (job) => {
