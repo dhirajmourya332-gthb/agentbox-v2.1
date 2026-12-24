@@ -4,6 +4,7 @@ import { runDeviceFlow } from "../src/deviceFlow.ts";
 
 const okTest = { ok: true, steps: [{ name: "round trip", ok: true, detail: "3 ms" }] };
 const deps = (over = {}) => ({
+  isSetUp: async () => false,
   enable: async () => ({ ok: true }),
   share: async (on) => ({ state: on ? "starting" : "off", detail: null, devices: [] }),
   waitConnected: async () => {},
@@ -18,29 +19,41 @@ test("runs setup → connect → test and reports each stage", async () => {
   assert.equal(r.ok, true);
 });
 
-test("a failed setup stops there and names the stage", async () => {
+test("already set up: no setting-up stage", async () => {
+  const seen = [];
+  await runDeviceFlow(deps({ isSetUp: async () => true, enable: async () => { throw new Error("not called"); } }), (s) => seen.push(s));
+  assert.deepEqual(seen, ["connect", "test"]);
+});
+
+test("a failed setup names the stage and says why", async () => {
   const calls = [];
-  const r = await runDeviceFlow(deps({ enable: async () => { throw new Error("Setting up the Device bridge failed"); }, share: async (on) => { calls.push(on); return { state: "starting" }; } }), () => {});
-  assert.deepEqual([r.ok, r.stage, r.message], [false, "setup", "Setting up the Device bridge failed"]);
+  const r = await runDeviceFlow(deps({ enable: async () => { throw new Error("apt failed"); }, share: async (on) => { calls.push(on); return { state: "starting" }; } }), () => {});
+  assert.deepEqual([r.ok, r.stage, r.message], [false, "setup", "Couldn't set up the Device bridge on the agentbox: apt failed"]);
   assert.deepEqual(calls, []);
 });
 
-test("the app not connecting is a connect failure; a down agentbox reads as a connection problem", async () => {
-  const r = await runDeviceFlow(deps({ waitConnected: async () => { throw new Error("connect ECONNREFUSED 1.2.3.4:443"); } }), () => {});
-  assert.equal(r.stage, "connect");
-  assert.match(r.message, /Can't reach the agentbox/);
+test("connect failures: plain detail, an explained one wins, a refused token says try again", async () => {
+  const fail = (m) => runDeviceFlow(deps({ waitConnected: async () => { throw new Error(m); } }), () => {});
+  assert.equal((await fail("boom")).message, "Couldn't connect to the agentbox: boom");
+  assert.match((await fail("connect ECONNREFUSED 1.2.3.4:443")).message, /Can't reach the agentbox/);
+  assert.match((await fail("the portal refused this bridge: wrong token")).message, /Try again to set up a fresh connection/);
 });
 
-test("a failing test names the failed steps", async () => {
-  const bad = { ok: false, steps: [{ name: "round trip", ok: true, detail: "" }, { name: "serial relay", ok: false, detail: "no echo" }] };
+test("a failing test names the failed step", async () => {
+  const bad = { ok: false, steps: [{ name: "round trip", ok: true, detail: "" }, { name: "serial relay", ok: false, detail: "no echo in 3 s" }] };
   const r = await runDeviceFlow(deps({ test: async () => bad }), () => {});
-  assert.deepEqual([r.ok, r.stage, r.message], [false, "test", "serial relay: no echo"]);
-  assert.equal(r.test, bad);
+  assert.deepEqual([r.ok, r.stage, r.message], [false, "test", "Connected, but the connection test failed at serial relay: no echo in 3 s"]);
 });
 
-test("declining the app's consent prompt stops quietly; Try again restarts the bridge first", async () => {
-  const seen = [];
+test("Try again resumes at the failed stage", async () => {
+  const seen = [], shared = [];
+  await runDeviceFlow(deps({ share: async (on) => { shared.push(on); return { state: "starting" }; } }), (s) => seen.push(s), "test");
+  assert.deepEqual([seen, shared], [["test"], []]);
+  seen.length = 0;
+  await runDeviceFlow(deps({ share: async (on) => { shared.push(on); return { state: "starting" }; } }), (s) => seen.push(s), "connect");
+  assert.deepEqual([seen, shared], [["connect", "test"], [false, true]]);
+});
+
+test("declining the app's consent prompt stops quietly", async () => {
   assert.equal((await runDeviceFlow(deps({ share: async () => ({ state: "off" }) }), () => {})).ok, "declined");
-  await runDeviceFlow(deps({ share: async (on) => { seen.push(on); return { state: "starting" }; } }), () => {}, true);
-  assert.deepEqual(seen, [false, true]);
 });

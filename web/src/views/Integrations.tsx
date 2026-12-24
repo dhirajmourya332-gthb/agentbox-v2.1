@@ -99,7 +99,7 @@ function IntegrationCard({ it, onChange }: { it: Integration; onChange: () => vo
       {!it.available && <div className="hint">Coming soon: listed so you know it's planned; it can't be connected yet.</div>}
       {it.available && it.state === "error" && it.last?.ok === false && it.last.error && <div className="hint">Last {it.last.action}: {it.last.error}</div>}
       {it.available && it.gates.length > 0 && <div className="hint">{it.id === "bench" && desktop()
-        ? <>Waiting for you: turn on <a href="#/settings">Settings → Devices on this computer</a> in this app. It does the rest.</>
+        ? <><strong>Share devices from the agentbox app.</strong> The app runs the bridge for you: turn on <a href="#/settings">Settings → Devices on this computer</a>. No download, no commands.</>
         : <>Waiting for you: {it.gates.map((g) => g.title).join("; ")}</>}</div>}
       {it.id === "bench" && it.state !== "available" && it.state !== "disconnected" && <BenchPanel onBridge={onChange} />}
       {it.id === "teams" && <TeamsPanel it={it} st={teams.st} subs={teams.subs} error={teams.error} h={teams.health} />}
@@ -153,7 +153,7 @@ function BenchPanel({ onBridge }: { onBridge: () => void }) {
         <span className={`dot ${st?.connected ? "ok" : ""}`} aria-hidden="true" />
         {st?.connected
           ? <span>Bridge on <strong>{st.bridge?.host}</strong> ({st.bridge?.os}), sharing {st.devices.length} device{st.devices.length === 1 ? "" : "s"}</span>
-          : <span>{inApp ? "No bridge running." : "No bridge running: download it, run the installer on your computer, then start it."}</span>}
+          : <span>{inApp ? "Not sharing from this computer yet." : "No bridge running: download it, run the installer on your computer, then start it."}</span>}
       </div>
       {st?.connected && st.devices.length > 0 && (
         <ul className="bench-devices">

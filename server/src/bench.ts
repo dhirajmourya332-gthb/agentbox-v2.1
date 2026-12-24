@@ -290,7 +290,7 @@ export function registerBench(app: FastifyInstance, deps: BenchDeps = {}) {
     try {
       const r = await deps.connect();
       if (!r.ok || !benchOn() || !readToken()) {
-        return reply.code(500).send({ error: r.timedOut ? "Setting up the Device bridge timed out" : "Setting up the Device bridge failed", tail: r.tail.slice(-8) });
+        return reply.code(500).send({ error: r.timedOut ? "it timed out" : r.tail.filter(Boolean).slice(-1)[0] ?? "it didn't finish", tail: r.tail.slice(-8) });
       }
       return { ok: true, already: false, status: benchStatus() };
     } catch (e: any) {
