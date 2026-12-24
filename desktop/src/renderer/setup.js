@@ -13,7 +13,7 @@ const state = {
   forms: {}, // per view: what's typed so far
   cloud: null, instances: [], defaults: { zones: [], vm: {} }, settings: {},
   job: null, lines: [], outputOpen: false, back: null, lastStep: null,
-  home: "welcome", shownKey: null, // where the add forms go Back to; the view whose heading last took focus
+  home: "welcome", shownKey: null, lastFocus: null, // where the add forms go Back to; the view whose heading last took focus
 };
 
 // --- a tiny DOM helper -----------------------------------------------------------------------------
@@ -113,8 +113,8 @@ function addUrlPanel() {
       h("div", { class: "field" }, h("label", { for: "url-name" }, "Name"), input("url", "name", { placeholder: "mumbai" }), h("span", { class: "hint" }, "Short, for the menu and the CLI's --profile.")),
       f.tested ? h("div", { class: f.tested.ok ? "ok-box" : "warn-box", role: "status" }, f.tested.ok ? `The portal answers (${f.tested.access ?? "access"} mode).` : f.tested.error) : null,
       h("div", { class: "row" },
-        h("button", { class: "btn", disabled: state.busy || undefined, onclick: () => act(async () => { f.tested = await A.boxes.test(f.url ?? ""); }) }, "Test"),
-        h("button", { class: "btn primary", disabled: state.busy || undefined, onclick: () => act(async () => {
+        h("button", { id: "btn-test", class: "btn", disabled: state.busy || undefined, onclick: () => act(async () => { f.tested = await A.boxes.test(f.url ?? ""); }) }, "Test"),
+        h("button", { id: "btn-add", class: "btn primary", disabled: state.busy || undefined, onclick: () => act(async () => {
           const b = await A.boxes.save((f.name ?? "").trim(), { url: f.url });
           state.forms.url = {};
           await A.setup.open(b.name); // opens it in the main window; this window closes
@@ -154,7 +154,7 @@ function gcpPanel(mode) {
       h("div", { class: "field" }, h("label", { for: `${key}-instance` }, "VM name"), input(key, "instance", { placeholder: "agentbox-mumbai" })),
       h("div", { class: "field" }, h("label", { for: `${key}-name` }, "Name in this app"), input(key, "name", { placeholder: "mumbai" }))),
     mode === "existing" ? h("div", { class: "row" },
-      h("button", { class: "btn sm", disabled: state.busy || !c.account || undefined, onclick: () => act(async () => { state.instances = await A.cloud.instances(cloudOf(f)); }) }, "List VMs"),
+      h("button", { id: "btn-list", class: "btn sm", disabled: state.busy || !c.account || undefined, onclick: () => act(async () => { state.instances = await A.cloud.instances(cloudOf(f)); }) }, "List VMs"),
       state.instances.map((i) => h("button", { class: "btn sm ghost", onclick: () => { f.instance = i.name; f.zone = i.zone; f.name ??= i.name.replace(/^agentbox-/, ""); render(); } }, `${i.name} (${i.zone}, ${i.status.toLowerCase()})`))) : null,
     mode === "create" ? h("div", { class: "grid2" },
       h("div", { class: "field" }, h("label", { for: `${key}-machine` }, "Machine type"), input(key, "machine", { placeholder: state.defaults.vm.machineType })),
@@ -164,7 +164,7 @@ function gcpPanel(mode) {
       h("summary", null, "Advanced"),
       h("div", { class: "field" }, h("label", { for: `${key}-repoUrl` }, "agentbox repository"), input(key, "repoUrl", { value: state.settings.repoUrl }), h("span", { class: "hint" }, "What gets installed on the new VM."))) : null);
   const run = h("div", { class: "row" },
-    h("button", { class: "btn primary", disabled: state.busy || !c.account || undefined, onclick: () => startJob(async () => {
+    h("button", { id: "btn-create", class: "btn primary", disabled: state.busy || !c.account || undefined, onclick: () => startJob(async () => {
       const name = (f.name || f.instance || "").trim().replace(/^agentbox-/, "");
       const cloud = cloudOf(f);
       if (mode === "create") {
@@ -201,15 +201,15 @@ function jobPanel() {
       h("span", { class: `mark ${s.state}`, "aria-hidden": "true" }, MARK[s.state] ?? "·"),
       h("span", { class: "sr-only" }, ({ done: "Done: ", running: "Running: ", failed: "Failed: ", waiting: "Your turn: " })[s.state] ?? ""),
       h("span", null, s.title, s === step ? h("span", { id: "elapsed", "data-at": String(Date.parse(s.at)) }, ` · ${mmss(Date.now() - Date.parse(s.at))}`) : null)))),
-    running ? h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: () => A.jobs.cancel(j.id) }, "Cancel")) : null,
+    running ? h("div", { class: "row" }, h("button", { id: "btn-cancel", class: "btn ghost", onclick: () => A.jobs.cancel(j.id) }, "Cancel")) : null,
     failed ? h("div", { class: "error-box", role: "alert" }, j.state === "cancelled" ? "Cancelled." : j.error) : null,
     failed && j.signin ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => startJob(() => A.cloud.login(), { kind: "retry", run: retry() }) }, "Sign in to Google Cloud"))
-      : failed && retry() ? h("div", { class: "row" }, h("button", { class: "btn primary", disabled: state.busy || undefined, onclick: () => startJob(retry()) }, "Retry"), h("span", { class: "hint" }, "Steps already done are skipped.")) : null,
+      : failed && retry() ? h("div", { class: "row" }, h("button", { id: "btn-retry", class: "btn primary", disabled: state.busy || undefined, onclick: () => startJob(retry()) }, "Retry"), h("span", { class: "hint" }, "Steps already done are skipped.")) : null,
     j.state === "done" && (j.kind === "create" || j.kind === "guide") ? h("div", { class: "card" },
       h("h2", null, "When the guide says Finish"),
       h("p", { class: "hint" }, "Connect reads the address the guide set up (Tailscale or Cloudflare), or opens a tunnel, and adds it to your agentboxes."),
       h("div", { class: "row" },
-        h("button", { class: "btn primary", onclick: () => startJob(() => A.flow.connect(m.box, m.cloud)) }, `Connect “${m.box}”`),
+        h("button", { id: "btn-connect", class: "btn primary", onclick: () => startJob(() => A.flow.connect(m.box, m.cloud)) }, `Connect “${m.box}”`),
         h("button", { class: "btn", onclick: () => startJob(() => A.flow.guide(m.box, m.cloud)) }, "Open the guide again"))) : null,
     j.state === "done" && j.kind === "connect" ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => act(() => A.setup.open(m.box)) }, `Open “${m.box}”`)) : null,
     j.state === "done" && j.kind === "update" ? h("div", { class: "row" }, h("span", null, `“${m.box}” is up to date.`), h("button", { class: "btn", onclick: () => window.close() }, "Close")) : null,
@@ -219,8 +219,10 @@ function jobPanel() {
 
 // --- render ------------------------------------------------------------------------------------------------------
 function render() {
-  const focused = document.activeElement?.id;
-  const sel = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const el0 = document.activeElement;
+  if (el0 && app.contains(el0)) state.lastFocus = focusKey(el0);
+  const focused = el0?.id;
+  const sel = focused ? [el0.selectionStart, el0.selectionEnd] : null;
   const v = state.view;
   app.replaceChildren(v.kind === "welcome" ? welcome() : v.kind === "add" ? addPanel() : v.kind === "add-url" ? addUrlPanel()
     : v.kind === "add-gcp" ? gcpPanel(v.mode) : v.kind === "job" ? jobPanel() : welcome());
@@ -228,12 +230,19 @@ function render() {
   const key = viewKey(v);
   const heading = app.querySelector("h1");
   if (heading) heading.tabIndex = -1;
-  if (key !== state.shownKey) { state.shownKey = key; heading?.focus(); return; }
-  if (focused) {
-    const el = document.getElementById(focused);
-    if (el) { el.focus(); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ } }
+  if (key !== state.shownKey) { state.shownKey = key; state.lastFocus = null; heading?.focus(); return; }
+  // Same view re-rendered: put focus back where it was (the element is rebuilt, so find it by id), else on the heading.
+  // Focus the user left (body) is only reclaimed if it was in this window's content before; a field being typed in stays put.
+  const el = focused ? document.getElementById(focused) : null;
+  if (el && !el.disabled) { el.focus(); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ } return; }
+  if (state.lastFocus && !app.contains(document.activeElement)) {
+    const back = state.lastFocus === "h1" ? heading : document.getElementById(state.lastFocus);
+    if (back?.disabled && state.busy) return; // a button that disables while working: keep the memory, restore when it ends
+    (back && !back.disabled ? back : heading)?.focus();
   }
 }
+const focusKey = (el) => (el.tagName === "H1" ? "h1" : el.id || null);
+document.addEventListener("focusin", (e) => { if (app.contains(e.target)) state.lastFocus = focusKey(e.target); });
 
 // Escape = Back on the forms.
 document.addEventListener("keydown", (e) => {
