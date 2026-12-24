@@ -160,7 +160,7 @@ function gcpPanel(mode) {
       h("div", { class: "field" }, h("label", { for: `${key}-machine` }, "Machine type"), input(key, "machine", { placeholder: state.defaults.vm.machineType })),
       h("div", { class: "field" }, h("label", { for: `${key}-disk` }, "Disk (GB)"), input(key, "disk", { placeholder: String(state.defaults.vm.diskGb), inputmode: "numeric" }))) : null,
     mode === "create" ? h("p", { class: "hint" }, "The VM gets no open ports: SSH only from Google's IAP range, and the portal through Tailscale (or an IAP tunnel). Creating it is billed to the project.") : null,
-    mode === "create" ? h("details", { class: "advanced", open: f.advancedOpen || undefined, ontoggle: (e) => { f.advancedOpen = e.target.open; } },
+    mode === "create" ? h("details", { id: "adv-toggle", class: "advanced", open: f.advancedOpen || undefined, ontoggle: (e) => { f.advancedOpen = e.target.open; } },
       h("summary", null, "Advanced"),
       h("div", { class: "field" }, h("label", { for: `${key}-repoUrl` }, "agentbox repository"), input(key, "repoUrl", { value: state.settings.repoUrl }), h("span", { class: "hint" }, "What gets installed on the new VM."))) : null);
   const run = h("div", { class: "row" },
@@ -214,15 +214,15 @@ function jobPanel() {
     j.state === "done" && j.kind === "connect" ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => act(() => A.setup.open(m.box)) }, `Open “${m.box}”`)) : null,
     j.state === "done" && j.kind === "update" ? h("div", { class: "row" }, h("span", null, `“${m.box}” is up to date.`), h("button", { class: "btn", onclick: () => window.close() }, "Close")) : null,
     j.state === "done" && j.kind === "login" ? h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => { state.cloud = null; const b = state.back; if (b?.kind === "retry") void startJob(b.run); else go(b ?? addHome(state.home)); } }, "Continue")) : null,
-    h("details", { class: "output", open: state.outputOpen || undefined, ontoggle: (e) => { state.outputOpen = e.target.open; } }, h("summary", null, "Show output"), log));
+    h("details", { id: "out-toggle", class: "output", open: state.outputOpen || undefined, ontoggle: (e) => { state.outputOpen = e.target.open; } }, h("summary", null, "Show output"), log));
 }
 
 // --- render ------------------------------------------------------------------------------------------------------
 function render() {
   const el0 = document.activeElement;
   if (el0 && app.contains(el0)) state.lastFocus = focusKey(el0);
-  const focused = el0?.id;
-  const sel = focused ? [el0.selectionStart, el0.selectionEnd] : null;
+  const focused = el0 ? focusKey(el0) : null;
+  const sel = focused && el0.id ? [el0.selectionStart, el0.selectionEnd] : null;
   const v = state.view;
   app.replaceChildren(v.kind === "welcome" ? welcome() : v.kind === "add" ? addPanel() : v.kind === "add-url" ? addUrlPanel()
     : v.kind === "add-gcp" ? gcpPanel(v.mode) : v.kind === "job" ? jobPanel() : welcome());
@@ -230,18 +230,20 @@ function render() {
   const key = viewKey(v);
   const heading = app.querySelector("h1");
   if (heading) heading.tabIndex = -1;
-  if (key !== state.shownKey) { state.shownKey = key; state.lastFocus = null; heading?.focus(); return; }
+  if (key !== state.shownKey) { if (!heading) return; /* still loading: no heading yet */ state.shownKey = key; state.lastFocus = null; heading?.focus(); return; }
   // Same view re-rendered: put focus back where it was (the element is rebuilt, so find it by id), else on the heading.
   // Focus the user left (body) is only reclaimed if it was in this window's content before; a field being typed in stays put.
-  const el = focused ? document.getElementById(focused) : null;
+  const el = focused && focused !== "h1" ? focusTarget(focused) : null;
   if (el && !el.disabled) { el.focus(); try { if (sel && el.setSelectionRange) el.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ } return; }
   if (state.lastFocus && !app.contains(document.activeElement)) {
-    const back = state.lastFocus === "h1" ? heading : document.getElementById(state.lastFocus);
+    const back = state.lastFocus === "h1" ? heading : focusTarget(state.lastFocus);
     if (back?.disabled && state.busy) return; // a button that disables while working: keep the memory, restore when it ends
     (back && !back.disabled ? back : heading)?.focus();
   }
 }
-const focusKey = (el) => (el.tagName === "H1" ? "h1" : el.id || null);
+// A focused <summary> (Show output, Advanced) is remembered as its <details>' id.
+const focusKey = (el) => (el.tagName === "H1" ? "h1" : el.id || el.closest("details[id]")?.id || "h1");
+const focusTarget = (key) => { const e = document.getElementById(key); return e?.tagName === "DETAILS" ? e.querySelector("summary") : e; };
 document.addEventListener("focusin", (e) => { if (app.contains(e.target)) state.lastFocus = focusKey(e.target); });
 
 // Escape = Back on the forms.
