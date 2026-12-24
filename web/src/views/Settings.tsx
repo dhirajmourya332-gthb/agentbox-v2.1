@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../store.tsx";
 import { api, type Settings as SettingsData } from "../api.ts";
+import { desktop } from "../desktop.ts";
+import { DevicesSection } from "./DevicesSection.tsx";
 
 /**
  * The owner's settings (server/src/settings.ts). How many tasks may be live at once (the
@@ -140,6 +142,8 @@ export function Settings() {
             While it's on, agentbox also checks your Claude plan limits every 15 minutes. Turning it off hides the page; nothing is deleted.
           </span>
         </div>
+
+        {desktop() && <DevicesSection app={desktop()!} />}
       </div>
     </div>
   );

@@ -1,9 +1,12 @@
-import { BrowserWindow, WebContentsView, session, shell } from "electron";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, WebContentsView, session, shell } from "electron";
 
 /**
- * The portals, shown inside the app. A portal is the agentbox's own web page, so it gets NOTHING of
- * the app's privileges: no preload, no Node, sandboxed, its own cookie jar per agentbox, and it can't
- * navigate away from its own address (other links open in the default browser). Microphone and
+ * The portals, shown inside the app. A portal is the agentbox's own web page, so it gets none of
+ * the app's privileges: no Node, sandboxed, its own cookie jar per agentbox, and it can't
+ * navigate away from its own address (other links open in the default browser). Its only privilege is
+ * window.agentboxDesktop (preload/portal.cjs: switch device sharing for its own agentbox). Microphone and
  * clipboard are allowed (voice input, Copy buttons); everything else is refused.
  */
 
@@ -16,11 +19,13 @@ function lockDown(contents, origin) {
     if (/^https?:/.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  contents.on("will-navigate", (e, url) => {
+  const keepInside = (e, url) => {
     try { if (new URL(url).origin === origin) return; } catch { /* not a URL */ }
     e.preventDefault();
     if (/^https?:/.test(url)) void shell.openExternal(url);
-  });
+  };
+  contents.on("will-navigate", keepInside);
+  contents.on("will-redirect", keepInside);
   contents.on("will-attach-webview", (e) => e.preventDefault());
 }
 
@@ -43,9 +48,18 @@ export function boxSession(box) {
   return prepareSession(partitionOf(box.name), new URL(box.url).origin);
 }
 
+const PORTAL_PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), "../preload/portal.cjs");
+
 const views = new Map(); // name → { view, url }
 let host = null;
 let shown = null;
+
+/** The agentbox whose portal view this is (null for anything else); the portal API's sender check. */
+export function boxOfPortal(contents) {
+  for (const v of views.values()) if (v.view.webContents === contents) return v.box;
+  return null;
+}
+export const portalContents = (name) => views.get(name)?.view.webContents ?? null;
 
 let hooks = {};
 /** `onLoaded(name)` / `onError(name, error)`: the portal view's first load (the window shows its own status until then). */
@@ -58,10 +72,10 @@ export function showPortal(box, bounds, route) {
   if (!v) {
     boxSession(box);
     const view = new WebContentsView({
-      webPreferences: { partition: partitionOf(box.name), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
+      webPreferences: { partition: partitionOf(box.name), preload: PORTAL_PRELOAD, additionalArguments: [`--agentbox-desktop-version=${app.getVersion()}`], sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
     });
     lockDown(view.webContents, origin);
-    v = { view, url: box.url, loaded: false };
+    v = { view, url: box.url, loaded: false, box };
     view.webContents.on("did-fail-load", (_e, code, desc, url, isMain) => {
       if (isMain && code !== -3) { v.loaded = false; if (shown === box.name) detach(v); hooks.onError?.(box.name, `${desc} (${url})`); }
     });

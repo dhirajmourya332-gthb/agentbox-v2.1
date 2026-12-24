@@ -3,14 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, shell, Tray } from "electron";
-import { fixPath, isMac } from "./env.mjs";
+import { fixPath, isMac, isWin } from "./env.mjs";
 import * as store from "./store.mjs";
 import * as gcloud from "./gcloud.mjs";
 import * as tunnels from "./tunnels.mjs";
 import * as flows from "./flows.mjs";
 import { bridgeEvents, bridgeStatus, initBridges, startBridge, stopAllBridges, stopBridge } from "./bridge.mjs";
 import { cancelJob, getJob, jobEvents, listJobs, runJob } from "./jobs.mjs";
-import { boxSession, closePortal, hidePortal, initViews, resizePortal, showGuide, showPortal, shownPortal } from "./views.mjs";
+import { registerPortalApi } from "./portal-api.mjs";
+import { boxOfPortal, boxSession, closePortal, portalContents, hidePortal, initViews, reloadPortal, resizePortal, showGuide, showPortal, shownPortal } from "./views.mjs";
 import { startNotifier } from "./notify.mjs";
 import { aboutText, menuTemplate, removeDialog, trayTemplate, trayTooltip, windowTitle } from "./menu.mjs";
 
@@ -253,6 +254,31 @@ handle("boxes:test", async (url) => {
 });
 /** Done in the Setup window: open the agentbox in the main window and close this one. */
 handle("setup:open", (name) => { mustBox(name); void openBox(name); live(setupWin)?.close(); return true; });
+
+// The portal's own switch (Settings → Devices on this computer): same effect as bridge:set, for its own agentbox only.
+registerPortalApi({
+  owner: boxOfPortal,
+  viewOf: portalContents,
+  bridgeEvents,
+  getStatus: (name) => bridgeStatus(name),
+  // First time on for this agentbox: ask, natively (the page can't fake or skip it); Allow is remembered per agentbox + address.
+  consent: async (box) => {
+    const origin = new URL(box.url).origin;
+    if (store.settings().deviceConsent?.[box.name] === origin) return true;
+    const { response } = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+      type: "question", buttons: ["Allow", "Cancel"], defaultId: 1, cancelId: 1, noLink: true,
+      message: `Let agents on “${box.name}” use this computer's USB devices?`,
+      detail: "They can read and write to boards and serial devices plugged into this computer while sharing is on. You can switch it off in Settings at any time.",
+    });
+    if (response !== 0) return false;
+    store.updateSettings({ deviceConsent: { ...store.settings().deviceConsent, [box.name]: origin } });
+    return true;
+  },
+  setDevices: async (box, on) => {
+    store.updateSettings({ bridges: { ...store.settings().bridges, [box.name]: on } });
+    return on ? startBridge(box, fetcherFor(box)) : stopBridge(box.name);
+  },
+});
 
 handle("cloud:status", () => gcloud.status());
 handle("cloud:login", () => startLogin());
