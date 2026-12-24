@@ -111,19 +111,24 @@ test("modem lines: a change is reported once, masked", () => {
   m.checkModemLines(); assert.equal(out().length, 0);
 });
 
-test("the allowlist, vendor ids, macOS duplicates, simulators and loopback", async () => {
+test("every port is shared: the owner's Mac (no vendorId on the Arduino), a stale allowlist ignored", async () => {
+  const paths = ["Bluetooth-Incoming-Port", "debug-console", "NoiseBudsN1Pro1", "usbmodem1101"].map((n) => ({ path: `/dev/cu.${n}` }));
+  const all = await listDevices({ serial: true, loopback: true, devices: ["something-else"] }, { listPorts: async () => paths, platform: "darwin" });
+  assert.deepEqual(all.map((d) => d.id), ["Bluetooth-Incoming-Port", "debug-console", "NoiseBudsN1Pro1", "usbmodem1101", "loopback"]);
+  assert.equal(all[3].description, "usbmodem1101"); assert.equal(all[3].vid, ""); assert.equal(all[3].path, "/dev/cu.usbmodem1101");
+});
+
+test("macOS duplicates, simulators and loopback", async () => {
   const ports = [
     { path: "/dev/cu.usbserial-0001", vendorId: "0403", productId: "6001", manufacturer: "FTDI", serialNumber: "A1" },
     { path: "/dev/tty.usbserial-0001", vendorId: "0403", productId: "6001" },
-    { path: "/dev/cu.Bluetooth-Incoming-Port" },
     { path: "/dev/cu.usbmodem14101", vendorId: "2341", productId: "0043" },
   ];
   const deps = { listPorts: async () => ports, platform: "darwin" };
   const cfg = { serial: true, loopback: true, devices: [], extra_devices: [{ id: "sim-uno", url: "socket://127.0.0.1:5555" }] };
   const all = await listDevices(cfg, deps);
-  assert.deepEqual(all.map((d) => d.id), ["usbserial-0001", "usbmodem14101", "sim-uno", "loopback"]);
+  assert.deepEqual(all.map((d) => d.id), ["usbserial-0001", "usbmodem14101", "sim-uno", "loopback"]); // tty.usbserial-0001 skipped
   assert.equal(all[0].vid, "0403"); assert.equal(all[0].path, "/dev/cu.usbserial-0001");
-  assert.deepEqual((await listDevices({ ...cfg, devices: ["usbmodem14101"] }, deps)).map((d) => d.id), ["usbmodem14101", "sim-uno", "loopback"]);
   assert.deepEqual((await listDevices({ ...cfg, serial: false, loopback: false }, deps)).map((d) => d.id), ["sim-uno"]);
   assert.equal(deviceId("/dev/ttyUSB0", "linux"), "ttyUSB0");
   assert.equal(deviceId("/dev/tty.x", "linux"), "tty.x");

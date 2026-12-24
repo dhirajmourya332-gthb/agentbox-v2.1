@@ -6,6 +6,10 @@ Arduino, USB-UART adapters) and a **loopback** test port that echoes what it get
 
 - It works only **while the bridge runs** on the owner's computer. Check before you rely on it:
   `agentbox api /bench/status` (connected, and the devices with their ports).
+- Not connected: tell the owner in one line to turn on *Settings → Devices on this computer* in the
+  agentbox app (the Python script is only the fallback without the app). Connected but the board isn't
+  listed: the computer doesn't see it; say so in one line (data cable, another USB port) and carry on.
+  Every serial port the computer has is shared, so never call `request_setup` for the device bridge.
 - Each device is a **normal serial port here**: `/dev/bench/<id>` (→ `/dev/ttyBENCH<n>`). Use it like a
   board plugged into this machine: avrdude, arduino-cli, PlatformIO, esptool, pyserial, screen.
   (Underneath it's `rfc2217://127.0.0.1:<port>`, which pyserial-based tools also accept.)

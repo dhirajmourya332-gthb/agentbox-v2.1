@@ -10,7 +10,7 @@ import { PortManager } from "./rfc2217.mjs";
  * The device bridge (docs/BENCH.md), switched on and off from the app instead of a terminal. It's the
  * bench protocol of agentbox-bench.py (the installer's bridge), spoken here in Node with the
  * `serialport` module: no Python, nothing to install. The app writes the portal's settings into a
- * folder of its own per agentbox (the allowlist and simulators can be edited there), dials out to the
+ * folder of its own per agentbox (the simulators can be edited there), dials out to the
  * portal and relays what's enabled. It opens no port here. Off stops it: nothing is shared.
  */
 
@@ -54,21 +54,18 @@ export function deviceId(portPath, platform = process.platform) {
 const hex4 = (v) => String(v ?? "").toLowerCase().padStart(4, "0");
 
 /**
- * What this computer would share: USB serial ports with a USB vendor id (never Bluetooth, the debug
- * console or built-in ports) that the `devices` allowlist lets through (empty = all), the simulators in
- * `extra_devices`, and the loopback test port. `deps.listPorts` is serialport's SerialPort.list.
+ * What this computer would share: every serial port serialport lists (macOS's tty.* twins skipped), the
+ * simulators in `extra_devices`, and the loopback test port. `deps.listPorts` is serialport's SerialPort.list.
  */
 export async function listDevices(cfg, deps = {}) {
   const platform = deps.platform ?? process.platform;
   const out = [];
   if (cfg.serial) {
     for (const p of deps.listPorts ? await deps.listPorts() : []) {
-      if (!p.vendorId) continue;
       if (platform === "darwin" && p.path.split("/").pop().startsWith("tty.")) continue; // macOS lists each port twice; cu.* is the one to open
       const id = deviceId(p.path, platform);
-      if (cfg.devices?.length && !cfg.devices.includes(id)) continue;
-      out.push({ id, kind: "serial", path: p.path, description: p.friendlyName || [p.manufacturer, `${hex4(p.vendorId)}:${hex4(p.productId)}`].filter(Boolean).join(" "),
-        manufacturer: p.manufacturer ?? "", vid: hex4(p.vendorId), pid: hex4(p.productId), serial_number: p.serialNumber ?? "" });
+      out.push({ id, kind: "serial", path: p.path, description: p.friendlyName || [p.manufacturer, p.vendorId && `${hex4(p.vendorId)}:${hex4(p.productId)}`].filter(Boolean).join(" ") || id,
+        manufacturer: p.manufacturer ?? "", vid: p.vendorId ? hex4(p.vendorId) : "", pid: p.vendorId ? hex4(p.productId) : "", serial_number: p.serialNumber ?? "" });
     }
   }
   for (const x of cfg.extra_devices ?? []) { // simulators / tests: {"id": "sim-uno", "url": "socket://127.0.0.1:5555"}
@@ -333,14 +330,14 @@ export async function startBridge(box, fetcher, deps = {}) {
       catch (e) { throw new Error(`The device bridge couldn't load its USB serial module (${e.message}). Reinstall the app.`); }
     }
     const cfg = await fetchConfig(fetcher, box.url);
-    // Each agentbox gets its own folder (its own token); the allowlist and simulators are kept across runs.
+    // Each agentbox gets its own folder (its own token); the simulators are kept across runs.
     const dir = path.join(baseDir, box.name.replace(/[^A-Za-z0-9._-]/g, "_"));
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const conf = path.join(dir, "config.json");
     let mine = {};
     try { mine = JSON.parse(fs.readFileSync(conf, "utf8")); } catch { /* first time */ }
     // The portal address the bridge dials is the one this app reaches (a tunnel's localhost too).
-    const merged = { ...cfg, portal: box.url, devices: mine.devices ?? cfg.devices ?? [], ...(mine.extra_devices ? { extra_devices: mine.extra_devices } : {}) };
+    const merged = { ...cfg, portal: box.url, ...(mine.extra_devices ? { extra_devices: mine.extra_devices } : {}) };
     fs.writeFileSync(conf, JSON.stringify(merged, null, 2), { mode: 0o600 });
     for (const k of ["portal", "token"]) if (!merged[k]) throw new Error(`The portal's bridge settings have no ${k}`);
     if (!b.wanted) return bridgeStatus(box.name);

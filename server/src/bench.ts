@@ -200,7 +200,7 @@ export async function benchTest() {
   add("enabled", benchOn(), benchOn() ? "the Device bridge integration is on" : "connect the Device bridge integration first");
   add("token", !!readToken(), readToken() ? "bridge token present" : "no bridge token (re-run the integration's install step)");
   const b = bridge;
-  add("bridge", !!b, b ? `${b.host} (${b.os}), connected since ${b.since}` : "no bridge connected: run agentbox-bench on your computer");
+  add("bridge", !!b, b ? `${b.host} (${b.os}), connected since ${b.since}` : "no bridge connected: turn on Settings → Devices on this computer in the agentbox app (or run agentbox-bench)");
   if (b) {
     try { add("round trip", true, `${await ping(b)} ms`); } catch (e: any) { add("round trip", false, e.message); }
     const loop = b.devices.get("loopback");
