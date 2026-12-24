@@ -28,7 +28,7 @@ agent on the VM ── /dev/bench/<id> ──▶ agentbox-bench-tty (CUSE) ─�
   deleted when it's disconnected). The downloaded installer carries the token: don't share it.
 - **The owner decides what's shared, twice:** on the computer (`~/.agentbox-bench/config.json`:
   `serial`, `loopback`) and on the portal (the integration's settings). Only
-  what both allow is shared. Every serial port the computer lists is shared (Bluetooth and debug ports too; on macOS the `tty.*` twins are skipped, `cu.*` is the one opened).
+  what both allow is shared. Every serial port the computer lists is shared (Bluetooth and debug ports too; on macOS each port is opened as `cu.*`, never `tty.*`).
 - **Only devices, nothing else:** the bridge has no shell, file or port-forwarding feature. The worst
   an agent can do is flash a board.
 - **Off means off:** stopping the bridge (Ctrl+C) shares nothing; disconnecting the integration (or
