@@ -12,6 +12,7 @@ let timer = null;
 export function startNotifier({ boxes, fetcherFor, enabled, onOpen, onCount }) {
   const tick = async () => {
     let total = 0;
+    const byBox = {};
     for (const box of boxes()) {
       try {
         const r = await fetcherFor(box)(`${box.url}/api/attention`, { signal: AbortSignal.timeout(15_000) });
@@ -19,6 +20,7 @@ export function startNotifier({ boxes, fetcherFor, enabled, onOpen, onCount }) {
         const items = (await r.json()) ?? [];
         const needs = (Array.isArray(items) ? items : items.items ?? []).filter((i) => !i.seen_at && i.kind !== "reply");
         total += needs.length;
+        byBox[box.name] = needs.length;
         const known = seen.get(box.name);
         seen.set(box.name, new Set(needs.map((i) => i.id)));
         if (!known || !enabled()) continue; // the first look only learns what's there
@@ -29,7 +31,7 @@ export function startNotifier({ boxes, fetcherFor, enabled, onOpen, onCount }) {
         }
       } catch { /* not reachable right now */ }
     }
-    onCount(total);
+    onCount(total, byBox);
   };
   timer = setInterval(tick, 60_000);
   setTimeout(tick, 5000);

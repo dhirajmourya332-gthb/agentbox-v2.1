@@ -10,6 +10,22 @@ export const jobEvents = new EventEmitter();
 const jobs = new Map();
 const MAX_LINES = 4000;
 
+/** What a job is called to the owner: the Setup window's heading and the menus' "Updating “lab”…". */
+export function jobHeading(kind, meta = {}) {
+  const n = meta.box ? `“${meta.box}”` : "";
+  switch (kind) {
+    case "create": return `Creating ${n}`.trim();
+    case "connect": return `Connecting ${n}`.trim();
+    case "update": return `Updating ${n}`.trim();
+    case "guide": return `Setting up ${n}`.trim();
+    case "login": return "Signing in to Google Cloud";
+    default: return "Working";
+  }
+}
+
+/** A failure that signing in to Google Cloud again would fix (gcloud's login expired or is missing). */
+export const needsSignIn = (error) => /reauthenticat|gcloud auth login|Sign in to Google Cloud first|not signed in|credentials? .*(expired|invalid)|invalid_grant|login required/i.test(String(error ?? ""));
+
 export function createJob(kind, title, meta = {}) {
   const job = {
     id: randomUUID(), kind, title, meta, state: "running", step: null, steps: [], lines: [], error: null, result: null,
@@ -59,7 +75,7 @@ export function createJob(kind, title, meta = {}) {
 
 export function view(job, withLines = false) {
   return {
-    id: job.id, kind: job.kind, title: job.title, meta: job.meta, state: job.state, steps: job.steps, error: job.error, result: job.result,
+    id: job.id, kind: job.kind, title: job.title, heading: jobHeading(job.kind, job.meta), signin: job.state === "failed" && needsSignIn(job.error), meta: job.meta, state: job.state, steps: job.steps, error: job.error, result: job.result,
     started_at: job.started_at, finished_at: job.finished_at, ...(withLines ? { lines: job.lines.map((l) => l.text) } : {}),
   };
 }

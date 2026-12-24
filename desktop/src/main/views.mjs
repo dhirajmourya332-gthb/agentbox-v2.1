@@ -47,7 +47,9 @@ const views = new Map(); // name → { view, url }
 let host = null;
 let shown = null;
 
-export function initViews(win) { host = win; }
+let hooks = {};
+/** `onLoaded(name)` / `onError(name, error)`: the portal view's first load (the window shows its own status until then). */
+export function initViews(win, h = {}) { host = win; hooks = h; }
 
 export function showPortal(box, bounds, route) {
   const origin = new URL(box.url).origin;
@@ -59,21 +61,25 @@ export function showPortal(box, bounds, route) {
       webPreferences: { partition: partitionOf(box.name), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
     });
     lockDown(view.webContents, origin);
+    v = { view, url: box.url, loaded: false };
     view.webContents.on("did-fail-load", (_e, code, desc, url, isMain) => {
-      if (isMain && code !== -3) host?.webContents.send("portal:error", { name: box.name, error: `${desc} (${url})` });
+      if (isMain && code !== -3) { v.loaded = false; if (shown === box.name) detach(v); hooks.onError?.(box.name, `${desc} (${url})`); }
     });
-    view.webContents.on("did-finish-load", () => host?.webContents.send("portal:loaded", { name: box.name }));
+    view.webContents.on("did-finish-load", () => { v.loaded = true; if (shown === box.name) attach(v); hooks.onLoaded?.(box.name); });
     void view.webContents.loadURL(box.url + "/" + (route ?? ""));
-    v = { view, url: box.url };
     views.set(box.name, v);
   } else if (route) {
     void v.view.webContents.loadURL(box.url + "/" + route);
   }
-  if (shown && shown !== box.name) { const old = views.get(shown); if (old) host.contentView.removeChildView(old.view); }
-  host.contentView.addChildView(v.view);
+  if (shown && shown !== box.name) { const old = views.get(shown); if (old) detach(old); }
   v.view.setBounds(roundBounds(bounds));
   shown = box.name;
+  // Over the window's own status page (loading, error) only once the portal has loaded.
+  if (v.loaded) attach(v); else detach(v);
 }
+
+const attach = (v) => { host.contentView.addChildView(v.view); };
+const detach = (v) => { try { host.contentView.removeChildView(v.view); } catch { /* not attached */ } };
 
 const roundBounds = (b) => ({ x: Math.round(b.x), y: Math.round(b.y), width: Math.max(0, Math.round(b.width)), height: Math.max(0, Math.round(b.height)) });
 
@@ -85,7 +91,7 @@ export function resizePortal(bounds) {
 export function hidePortal() {
   if (!shown) return;
   const v = views.get(shown);
-  if (v) host.contentView.removeChildView(v.view);
+  if (v) detach(v);
   shown = null;
 }
 
