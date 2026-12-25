@@ -14,13 +14,19 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState("");
+  const [runSaved, setRunSaved] = useState(false);
+  const [runBusy, setRunBusy] = useState(false);
 
-  const load = () => api.settings().then((d) => { setS(d); setLimit(String(d.max_live_tasks)); }, (e) => setError(e.message));
+  const load = () => api.settings().then((d) => { setS(d); setLimit(String(d.max_live_tasks)); setRunning(String(d.max_running_turns)); }, (e) => setError(e.message));
   useEffect(() => { load(); }, []);
 
   const n = Number(limit);
   const valid = !!s && Number.isInteger(n) && n >= s.min_live_tasks && n <= s.limit_live_tasks;
   const changed = !!s && valid && n !== s.max_live_tasks;
+  const rn = Number(running);
+  const runValid = !!s && Number.isInteger(rn) && rn >= s.min_running_turns && rn <= s.limit_running_turns;
+  const runChanged = !!s && runValid && rn !== s.max_running_turns;
 
 
   // The store follows settings.updated, so a change made on the phone shows here too.
@@ -81,6 +87,23 @@ export function Settings() {
     }
   }
 
+  async function saveRunning() {
+    if (!runChanged) return;
+    setRunBusy(true);
+    setError(null);
+    setRunSaved(false);
+    try {
+      const d = await api.saveSettings({ max_running_turns: rn });
+      setS(d);
+      setRunning(String(d.max_running_turns));
+      setRunSaved(true);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setRunBusy(false);
+    }
+  }
+
   return (
     <div className="page">
       <div className="page-inner" style={{ maxWidth: 680, display: "flex", flexDirection: "column", gap: 20 }}>
@@ -104,8 +127,27 @@ export function Settings() {
             <span className="hint">
               {s.live_tasks} live now. Every task that hasn't been finished counts, including helpers an agent started, routines and groups.
               A waiting task costs nothing but its folder (and repo checkouts) on disk: Claude only runs while a task takes a turn, and at
-              most 6 turns run at once (the rest queue), whatever this limit is. Default {s.default_max_live_tasks}; from {s.min_live_tasks} to {s.limit_live_tasks}.
+              most {s.max_running_turns} turns run at once (the rest queue; see Agents running at once), whatever this limit is. Default {s.default_max_live_tasks}; from {s.min_live_tasks} to {s.limit_live_tasks}.
               {!valid && limit !== "" ? ` Enter a whole number from ${s.min_live_tasks} to ${s.limit_live_tasks}.` : ""}
+            </span>
+          )}
+        </div>
+
+        <div className="field">
+          <label htmlFor="s-running" style={{ fontWeight: 500 }}>Agents running at once</label>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input id="s-running" className="text" type="number" inputMode="numeric" style={{ width: 120 }}
+              min={s?.min_running_turns} max={s?.limit_running_turns} value={running}
+              onChange={(e) => { setRunning(e.target.value); setRunSaved(false); }}
+              onKeyDown={(e) => { if (e.key === "Enter") saveRunning(); }} disabled={!s || s.running_turns_pinned} />
+            <button className="btn primary" onClick={saveRunning} disabled={!runChanged || runBusy || !!s?.running_turns_pinned}>{runBusy ? "Saving…" : "Save"}</button>
+            {runSaved && <span className="hint" role="status">Saved. It applies at once.</span>}
+          </div>
+          {s && (
+            <span className="hint">
+              {s.running_turns} running now.{s.running_turns_pinned ? " Set by AGENTBOX_MAX_RUNNING." : ""} Each running agent is a Claude process using memory on this
+              computer; raise it only if the VM has room. Lowering it lets running turns finish and holds new ones. Default {s.default_max_running_turns}; from {s.min_running_turns} to {s.limit_running_turns}.
+              {!s.running_turns_pinned && !runValid && running !== "" ? ` Enter a whole number from ${s.min_running_turns} to ${s.limit_running_turns}.` : ""}
             </span>
           )}
         </div>

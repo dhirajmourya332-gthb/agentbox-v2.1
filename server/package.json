@@ -23,6 +23,7 @@
     "test:group-workspaces": "node --disable-warning=ExperimentalWarning --import tsx --test test/group-workspaces.test.ts",
     "test:compact-group": "node --disable-warning=ExperimentalWarning --import tsx --test test/compact-group.test.ts",
     "test:group-pause": "node --disable-warning=ExperimentalWarning --import tsx --test test/group-pause.test.ts",
+    "test:running-limit": "node --disable-warning=ExperimentalWarning --import tsx --test test/running-limit.test.ts",
     "test:pause-slots": "node --disable-warning=ExperimentalWarning --import tsx --test test/pause-slots.test.ts",
     "test:replies": "node --disable-warning=ExperimentalWarning --import tsx --test test/replies.test.ts",
     "test:token-usage": "node --disable-warning=ExperimentalWarning --import tsx --test test/token-usage.test.ts",

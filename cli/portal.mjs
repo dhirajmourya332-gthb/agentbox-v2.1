@@ -357,15 +357,20 @@ cmd("pause", "pause [--keep-running]                     Pause all: no new turns
   out("Paused. agentbox resume to carry on.");
 });
 cmd("resume", "resume                                     resume after Pause all", async (api) => { await api.post("/api/resume"); out("Resumed."); });
-cmd("settings", "settings [--json] | settings set max-live-tasks <n>  the owner's settings (live task limit)", async (api, argv) => {
+cmd("settings", "settings [--json] | settings set max-live-tasks|max-running-turns <n>  the owner's settings (live task limit, agents running at once)", async (api, argv) => {
   if (argv[0] === "set") {
-    if (argv[1] !== "max-live-tasks" || !argv[2]) throw new Error("Usage: agentbox settings set max-live-tasks <n>");
+    if (argv[1] === "max-running-turns" && argv[2]) {
+      const d = await api.put("/api/settings", { max_running_turns: Number(argv[2]) });
+      return out(`Agents running at once: ${d.max_running_turns} (${d.running_turns} running now${d.running_turns_pinned ? "; set by AGENTBOX_MAX_RUNNING" : ""}).`);
+    }
+    if (argv[1] !== "max-live-tasks" || !argv[2]) throw new Error("Usage: agentbox settings set max-live-tasks|max-running-turns <n>");
     const d = await api.put("/api/settings", { max_live_tasks: Number(argv[2]) });
     return out(`Live tasks at once: ${d.max_live_tasks} (${d.live_tasks} live now).`);
   }
   const d = await api.get("/api/settings");
   if (argv.includes("--json")) return json(d);
-  out(`${bold("Live tasks at once")}: ${d.max_live_tasks} ${dim(`(${d.live_tasks} live now; default ${d.default_max_live_tasks}, ${d.min_live_tasks}–${d.limit_live_tasks})`)}`);
+  out(`${bold("Live tasks at once")}: ${d.max_live_tasks} ${dim(`(${d.live_tasks} live now; default ${d.default_max_live_tasks}, ${d.min_live_tasks}–${d.limit_live_tasks})`)}
+${bold("Agents running at once")}: ${d.max_running_turns} ${dim(`(${d.running_turns} running now${d.running_turns_pinned ? "; set by AGENTBOX_MAX_RUNNING" : ""}; default ${d.default_max_running_turns}, ${d.min_running_turns}–${d.limit_running_turns})`)}`);
 });
 cmd("health", "health [--json]                            modules, integrations and tools on the VM", async (api, argv) => {
   const h = await api.get("/api/health");
