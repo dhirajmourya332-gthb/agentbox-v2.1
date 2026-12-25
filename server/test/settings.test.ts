@@ -52,6 +52,24 @@ test("the live task limit: default, validation, and the error the portal links t
   assert.ok(A.spawnInstance(lead.id, { label: "now fine", createdBy: "owner" }).id);
 });
 
+test("the running agents limit: default, validation, env var wins", () => {
+  assert.equal(ST.runningTurnLimit(), 6);
+  const v = ST.settingsView();
+  assert.deepEqual([v.max_running_turns, v.default_max_running_turns, v.min_running_turns, v.limit_running_turns, v.running_turns, v.running_turns_pinned], [6, 6, 1, 20, 0, false]);
+  assert.throws(() => ST.updateSettings({ max_running_turns: 0 }), /from 1 to 20/);
+  assert.throws(() => ST.updateSettings({ max_running_turns: 21 }), /from 1 to 20/);
+  assert.throws(() => ST.updateSettings({ max_running_turns: 2.5 }), /whole number/);
+  assert.equal(ST.updateSettings({ max_running_turns: 12 }).max_running_turns, 12);
+  assert.equal(ST.runningTurnLimit(), 12);
+  process.env.AGENTBOX_MAX_RUNNING = "0"; // throwaway copies
+  try {
+    assert.equal(ST.runningTurnLimit(), 0);
+    assert.equal(ST.settingsView().running_turns_pinned, true);
+  } finally { delete process.env.AGENTBOX_MAX_RUNNING; }
+  assert.equal(ST.runningTurnLimit(), 12);
+  ST.updateSettings({ max_running_turns: 6 });
+});
+
 test("show_group_workspaces: default true, validated, stored, and the Work list is not filtered", async () => {
   const W = await import("../src/work.ts");
   const g1 = A.spawnInstance(lead.id, { label: "group ws", createdBy: "glead:g1" });

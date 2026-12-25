@@ -2,7 +2,7 @@ import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { all, get, newId, now, run } from "./db.ts";
-import { publish, type AgentStatus } from "./bus.ts";
+import { publish, subscribe, type AgentStatus } from "./bus.ts";
 import { rulesGuard, rulesNote } from "./rules.ts";
 import { capStep } from "./work.ts";
 import { attachmentsForAgent, displayWithAttachments } from "./uploads.ts";
@@ -17,6 +17,7 @@ import { sharedNote } from "./shares.ts";
 import { afterAgentReply, groupPrompt, holdingGroupOf, isNoReply } from "./groups.ts";
 import { quoteFor, replyInstanceOf, withPreview } from "./replies.ts";
 import { displayState, releaseDisplay, isPaused, setPaused, useDisplay, whenGroupRunning, whenRunning } from "./control.ts";
+import { runningTurnLimit, setRunningCounter } from "./settings.ts";
 import { heartbeat } from "./progress.ts";
 import { config, enabled, paths } from "./config.ts";
 import fs from "node:fs";
@@ -64,10 +65,15 @@ export const currentUsage = () => usage;
 const chains = new Map<string, Promise<void>>();
 
 // At most this many turns run at once across all agents: each running turn is a Claude process
-// (plus a browser bridge) in a 6 GB VM. Idle instances cost nothing.
-const MAX_RUNNING = Number(process.env.AGENTBOX_MAX_RUNNING ?? 6);
+// (plus a browser bridge) in a 6 GB VM. Idle instances cost nothing. The limit is the owner's setting (Settings →
+// Agents running at once), read on every check; AGENTBOX_MAX_RUNNING pins it.
 let runningTurns = 0;
+setRunningCounter(() => runningTurns);
 const waitingForSlot: (() => void)[] = [];
+/** The limit changed: wake waiters up to the free slots (a lowered limit wakes none; they re-check and wait again). */
+export function wakeSlotWaiters() {
+  for (let free = runningTurnLimit() - runningTurns; free > 0 && waitingForSlot.length; free--) waitingForSlot.shift()!();
+}
 /**
  * Wait for pause all and the turn's group pause to lift, then for a free slot, and check both again once the slot is
  * ours: a pause that came while the turn waited for a slot holds it (the slot goes back to the next waiter).
@@ -77,7 +83,7 @@ async function withSlot(agentId: string, threadId: string, fn: () => Promise<voi
   for (;;) {
     await whenRunning();
     await whenGroupRunning(holdingGroupOf(agentId, threadId));
-    while (runningTurns >= MAX_RUNNING) await new Promise<void>((r) => waitingForSlot.push(r));
+    while (runningTurns >= runningTurnLimit()) await new Promise<void>((r) => waitingForSlot.push(r));
     if (!held()) break;
     waitingForSlot.shift()?.();
   }
@@ -89,6 +95,7 @@ async function withSlot(agentId: string, threadId: string, fn: () => Promise<voi
     waitingForSlot.shift()?.();
   }
 }
+subscribe((e: any) => { if (e.type === "settings.updated") wakeSlotWaiters(); });
 const aborts = new Map<string, AbortController>();
 
 export const taskRow = (id: string) => get(`SELECT * FROM tasks WHERE id = ?`, id);
